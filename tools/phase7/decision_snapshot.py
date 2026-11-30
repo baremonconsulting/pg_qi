@@ -256,7 +256,7 @@ def parse_v2(text: str) -> dict[str, str | int]:
         raise SnapshotError("invalid V2 incarnation")
     _u64(values["g"], "generation", 1)
     _u64(values["e"], "event sequence", 1)
-    _one_of(values["mode"], "mode", {"off", "allowlist", "shadow_p0", "bound"})
+    _one_of(values["mode"], "mode", {"off", "allowlist", "shadow_p0", "bound", "shadow"})
     _one_of(values["enabled"], "enabled", {"on", "off"})
     if values["context"] != "proven_client":
         raise SnapshotError("V2 event context is not proven")
@@ -296,6 +296,8 @@ def parse_v2(text: str) -> dict[str, str | int]:
             raise SnapshotError("V2 bound delegation request lacks gate evidence")
     if values["force"] == "qi_stack" and values["policy"] != "request_delegation":
         raise SnapshotError("V2 owned force lacks a delegation request")
+    if values["mode"] == "shadow" and values["barrier"] != "closed":
+        raise SnapshotError("V2 shadow activation barrier is open")
     _validate_decision(values)
     return values
 

@@ -73,6 +73,7 @@ extern void qi_record_nested_plan(bool has_duckdb_scan);
 extern void qi_record_completed_plan(bool has_duckdb_scan);
 extern void qi_record_planner_timing(uint64 elapsed_us);
 extern void qi_preflight_force_execution(void);
+extern bool qi_force_execution_available(void);
 extern void qi_set_force_execution(bool enabled);
 #if PG_QI_TESTING
 extern PGDLLEXPORT Datum qi_test_force_meta(PG_FUNCTION_ARGS);

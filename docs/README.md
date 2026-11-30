@@ -19,6 +19,9 @@
   and error handling.
 - [Production decision contract](production-decision-contract.md) defines
   the decisions and guarantees available to clients.
+- [Plan selection interface](plan-selection-interface.md) records when
+  qualified routing selects the engine, how that compares with the original
+  goal's exit condition, and the options for the owner's decision.
 - [V2 decision contract](phase7/PQ7-1-v2-decision-contract.md) describes the
   decision record and its reason codes.
 - [Editions](editions.md) explains the scope of the extension and the planned

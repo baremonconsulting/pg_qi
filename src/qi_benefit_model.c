@@ -6,6 +6,7 @@
 #include "pg_qi/qi_benefit_model.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 
 static bool
@@ -56,6 +57,182 @@ qi_computed_unknown(QiBenefitResult result, QiBenefitReason reason)
     return result;
 }
 
+static bool
+qi_saving_exceeds_margin(uint64_t postgres_ns, uint64_t duckdb_ns,
+                         uint64_t absolute_margin_ns, uint32_t margin_ppm,
+                         bool *sufficient)
+{
+    uint64_t left;
+    uint64_t right;
+
+    if (!qi_add(duckdb_ns, absolute_margin_ns, &left) ||
+        !qi_mul(left, QI_BENEFIT_PPM, &left) ||
+        !qi_mul(postgres_ns, QI_BENEFIT_PPM - margin_ppm, &right))
+        return false;
+    *sufficient = left < right;
+    return true;
+}
+
+QiBenefitResult
+qi_benefit_model_evaluate_envelope(const QiBenefitEnvelope *envelope)
+{
+    const QiBenefitLatencyBounds *metrics[3];
+    QiBenefitResult result = {0};
+    bool proven = true;
+    size_t metric;
+    size_t metric_count;
+
+    if (envelope == NULL || envelope->margin_ppm == 0 ||
+        envelope->margin_ppm > QI_BENEFIT_PPM)
+        return qi_unknown(QI_BENEFIT_INPUT_INVALID);
+    if (!envelope->calibrated)
+        return qi_unknown(QI_BENEFIT_PROFILE_UNKNOWN);
+    if (!envelope->stats_confident)
+        return qi_unknown(QI_BENEFIT_STATS_UNCONFIDENT);
+    if (envelope->first_row.postgres_low_ns > envelope->completion.postgres_high_ns ||
+        envelope->first_row.duckdb_low_ns > envelope->completion.duckdb_high_ns)
+        return qi_unknown(QI_BENEFIT_INPUT_INVALID);
+
+    result.postgres_ns_low = envelope->completion.postgres_low_ns;
+    result.duckdb_ns_high = envelope->completion.duckdb_high_ns;
+    result.absolute_margin_ns = envelope->absolute_margin_ns;
+    metrics[0] = &envelope->first_row;
+    metrics[1] = &envelope->completion;
+    metrics[2] = &envelope->partial;
+    metric_count = envelope->has_partial ? 3 : 2;
+    if (envelope->has_partial &&
+        (envelope->first_row.postgres_low_ns > envelope->partial.postgres_high_ns ||
+         envelope->first_row.duckdb_low_ns > envelope->partial.duckdb_high_ns ||
+         envelope->partial.postgres_low_ns > envelope->completion.postgres_high_ns ||
+         envelope->partial.duckdb_low_ns > envelope->completion.duckdb_high_ns))
+        return qi_computed_unknown(result, QI_BENEFIT_INPUT_INVALID);
+    for (metric = 0; metric < metric_count; metric++)
+    {
+        const QiBenefitLatencyBounds *bounds = metrics[metric];
+
+        if (bounds->postgres_low_ns > bounds->postgres_high_ns ||
+            bounds->duckdb_low_ns > bounds->duckdb_high_ns)
+            return qi_computed_unknown(result, QI_BENEFIT_INPUT_INVALID);
+    }
+    for (metric = 0; metric < metric_count; metric++)
+    {
+        const QiBenefitLatencyBounds *bounds = metrics[metric];
+        bool possible;
+        bool assured;
+
+        if (!qi_saving_exceeds_margin(bounds->postgres_high_ns, bounds->duckdb_low_ns,
+                                      envelope->absolute_margin_ns, envelope->margin_ppm,
+                                      &possible))
+            return qi_computed_unknown(result, QI_BENEFIT_ARITHMETIC_OVERFLOW);
+        if (!possible)
+        {
+            result.state = QI_BENEFIT_VETO;
+            result.reason = QI_BENEFIT_UNFAVOURABLE;
+            return result;
+        }
+        if (!qi_saving_exceeds_margin(bounds->postgres_low_ns, bounds->duckdb_high_ns,
+                                      envelope->absolute_margin_ns, envelope->margin_ppm,
+                                      &assured))
+            return qi_computed_unknown(result, QI_BENEFIT_ARITHMETIC_OVERFLOW);
+        proven = proven && assured;
+    }
+    if (!envelope->limits_verified)
+        return qi_computed_unknown(result, QI_BENEFIT_LIMITS_UNVERIFIED);
+    if (!proven)
+        return qi_computed_unknown(result, QI_BENEFIT_WITHIN_MARGIN);
+    result.state = QI_BENEFIT_PASS;
+    result.reason = QI_BENEFIT_FAVOURABLE;
+    return result;
+}
+
+static bool
+qi_window_coverage_verified(const QiBenefitWindow *window)
+{
+    uint64_t total = window->validation_samples;
+    uint64_t misses = window->validation_misses;
+    long double coverage;
+    long double significance;
+    long double log_odds;
+    long double log_term;
+    long double probability = 0;
+    uint64_t k;
+
+    if (total == 0 || misses > total || window->minimum_coverage_ppm < QI_BENEFIT_MIN_COVERAGE_PPM ||
+        window->minimum_coverage_ppm >= QI_BENEFIT_PPM ||
+        window->confidence_ppm < QI_BENEFIT_MIN_CONFIDENCE_PPM || window->confidence_ppm >= QI_BENEFIT_PPM ||
+        (total - misses) * QI_BENEFIT_PPM < total * window->minimum_coverage_ppm)
+        return false;
+
+    coverage = (long double) window->minimum_coverage_ppm / QI_BENEFIT_PPM;
+    significance = (long double) (QI_BENEFIT_PPM - window->confidence_ppm) / QI_BENEFIT_PPM;
+    log_odds = logl((1 - coverage) / coverage);
+    log_term = total * logl(coverage);
+    /* One-sided exact binomial test of the claimed validation coverage. */
+    for (k = 0; k <= misses; k++)
+    {
+        probability += expl(log_term);
+        if (probability >= significance)
+            return false;
+        if (k < misses)
+            log_term += logl((long double) (total - k) / (k + 1)) + log_odds;
+    }
+    return true;
+}
+
+static bool
+qi_workload_in_window(const QiBenefitWindow *window, const QiBenefitWorkload *workload)
+{
+    size_t axis;
+
+    for (axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
+        if ((qi_benefit_axis_is_categorical(axis) && window->lower[axis] != window->upper[axis]) ||
+            workload->axis[axis] < window->lower[axis] || workload->axis[axis] > window->upper[axis])
+            return false;
+    return true;
+}
+
+QiBenefitResult
+qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int window_count,
+                                  const QiBenefitWorkload *workload, const QiBenefitWindow **evidence)
+{
+    const QiBenefitWindow *matched = NULL;
+    QiBenefitEnvelope intervals;
+    unsigned int i;
+
+    *evidence = NULL;
+    if (windows == NULL || workload == NULL ||
+        workload->axis[QI_BENEFIT_CONCURRENT_QUERIES] == 0 ||
+        workload->axis[QI_BENEFIT_NATIVE_STRUCTURE] == 0 ||
+        workload->axis[QI_BENEFIT_PROVIDER_STRUCTURE] == 0 ||
+        workload->axis[QI_BENEFIT_RUNTIME_IDENTITY] == 0 ||
+        workload->axis[QI_BENEFIT_CACHE_RESIDENT_PPM] > QI_BENEFIT_PPM)
+        return qi_unknown(QI_BENEFIT_INPUT_INVALID);
+    if (!workload->stats_confident)
+        return qi_unknown(QI_BENEFIT_STATS_UNCONFIDENT);
+    for (i = 0; i < window_count; i++)
+    {
+        const QiBenefitWindow *window = &windows[i];
+        if (window->version != QI_BENEFIT_WORKLOAD_VERSION ||
+            window->evidence_id == NULL || *window->evidence_id == '\0' ||
+            window->training_samples == 0 ||
+            (workload->axis[QI_BENEFIT_FETCH_ROWS] != 0 && !window->intervals.has_partial) ||
+            !qi_workload_in_window(window, workload) ||
+            !qi_window_coverage_verified(window))
+            continue;
+        if (matched != NULL)
+            return qi_unknown(QI_BENEFIT_PROFILE_UNKNOWN);
+        matched = window;
+    }
+    if (matched == NULL)
+        return qi_unknown(QI_BENEFIT_PROFILE_UNKNOWN);
+    *evidence = matched;
+    intervals = matched->intervals;
+    intervals.calibrated = true;
+    intervals.stats_confident = workload->stats_confident;
+    intervals.limits_verified = workload->limits_verified;
+    return qi_benefit_model_evaluate_envelope(&intervals);
+}
+
 QiBenefitResult
 qi_benefit_model_evaluate(const QiBenefitModelInput *input)
 {
@@ -72,9 +249,7 @@ qi_benefit_model_evaluate(const QiBenefitModelInput *input)
     uint64_t contention_factor;
     uint64_t output_bytes;
     uint64_t output_ns;
-    uint64_t left;
-    uint64_t right;
-    uint64_t relative_factor;
+    bool sufficient;
 
     if (input == NULL || input->block_kb == 0 || input->threads == 0 ||
         input->concurrency == 0 || input->postgres_ns_per_cost == 0 ||
@@ -120,12 +295,11 @@ qi_benefit_model_evaluate(const QiBenefitModelInput *input)
         return qi_computed_unknown(result, QI_BENEFIT_LIMITS_UNVERIFIED);
     if (result.duckdb_ns_high >= result.postgres_ns_low)
         return qi_computed_unknown(result, QI_BENEFIT_UNFAVOURABLE);
-    relative_factor = QI_BENEFIT_PPM - input->margin_ppm;
-    if (!qi_add(result.duckdb_ns_high, result.absolute_margin_ns, &left) ||
-        !qi_mul(left, QI_BENEFIT_PPM, &left) ||
-        !qi_mul(result.postgres_ns_low, relative_factor, &right))
+    if (!qi_saving_exceeds_margin(result.postgres_ns_low, result.duckdb_ns_high,
+                                  result.absolute_margin_ns, input->margin_ppm,
+                                  &sufficient))
         return qi_computed_unknown(result, QI_BENEFIT_ARITHMETIC_OVERFLOW);
-    if (left < right)
+    if (sufficient)
     {
         result.state = QI_BENEFIT_PASS;
         result.reason = QI_BENEFIT_FAVOURABLE;

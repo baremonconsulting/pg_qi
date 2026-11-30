@@ -1,0 +1,57 @@
+{
+  "purpose": "Overhead limits for cheap TAO-style point reads on heap tables under qualified routing. The check passes only if every limit holds for every query kind and protocol on every PostgreSQL major.",
+  "fixed_on": "2026-11-30, before any point read was measured; revised on 2026-11-30 after round 9, after the PostgreSQL 16 pre-flight on pg_qi c63fee3 and after round 10, each time before the next measurement (see method.revisions)",
+  "limits": {
+    "median_overhead_us": 20,
+    "median_overhead_ratio": 0.15,
+    "p99_overhead_us": 100,
+    "delegated_reads": 0
+  },
+  "owner_decision": {
+    "limit": "median_overhead_ratio, raised from 0.10 to 0.15",
+    "words": "zvyš limit na 15%, to na betaverzi stačí, performance se bude řešit potom",
+    "translation": "raise the limit to 15%, that is enough for the beta version, performance will be dealt with later",
+    "source": "the owner's Telegram message to the agent, received 2026-11-30T10:01:32Z, after the PostgreSQL 17 obj_get/bind cell had measured 14.5% against the earlier 10% limit"
+  },
+  "definitions": {
+    "overhead": "for each run, query kind and protocol: the median over blocks of the routed lane's block median minus the native lane's block median; the ratio divides it by the median of the native lane's block medians; the p99 overhead is the routed lane's p99 minus the native lane's p99 over the run's reads. The check uses, per statistic, the median of the runs' values. The pooled overhead, each lane's median over all of the run's reads, is reported too",
+    "latency": "client-side time from sending the request to ReadyForQuery, one statement per request",
+    "native lane": "pg_qi.enabled=off in the same backend, server, binaries, settings and site library: pg_qi makes no routing decision and attaches no carrier. In the production build it still observes each statement as routing off does, with a decision snapshot and a SHA-256 digest of the plan, but without the eligibility walk, so this lane is the closest to PostgreSQL's own path that one backend can run, not that path itself. Round 9's profile of routing off for PG17 obj_get/bind put about 2.0 us of a 37.4 us read into that observation (pg_qi.so 3.17 percent and SHA256_Transform 2.31 percent of the backend's samples); overheads over PostgreSQL without pg_qi are larger than the reported ones by about that much",
+    "observing lane": "pg_qi.enabled=on with pg_qi.routing_mode=off, pg_qi's default mode, which classifies each statement, prepares a decision snapshot and arms the plan lifecycle with a SHA-256 digest of the plan; the earlier runs' native lane. Its overheads are reported, not limited",
+    "routed lane": "pg_qi.routing_mode=qualified with pg_duckdb registered and the measured site's confirmed calibration for the same binaries",
+    "delegated_reads": "routed reads whose receipt names engine=duckdb, summed over all runs; a cheap point read must stay in PostgreSQL"
+  },
+  "workload": {
+    "tables": {
+      "tao_objects": "id bigint primary key, otype integer, version integer, data varchar(150); 1000000 rows",
+      "tao_assocs": "id1 bigint, atype integer, id2 bigint, atime bigint, data varchar(64), primary key (id1, atype, id2), index (id1, atype, atime desc); 4000000 rows, four per (id1, atype) on average"
+    },
+    "queries": {
+      "obj_get": "SELECT id, otype, version, data FROM tao_objects WHERE id = $1",
+      "assoc_range": "SELECT id2, atime, data FROM tao_assocs WHERE id1 = $1 AND atype = $2 ORDER BY atime DESC LIMIT 10",
+      "assoc_count": "SELECT count(*) FROM tao_assocs WHERE id1 = $1 AND atype = $2"
+    },
+    "protocols": [
+      "simple Query with literal keys",
+      "extended protocol with a named prepared statement and typed Bind values, custom plans"
+    ],
+    "keys": "uniform over existing keys from the fixed seed 20261130; within a block every lane reads the same keys"
+  },
+  "method": {
+    "runs": 3,
+    "blocks": 24,
+    "reads_per_block": 200,
+    "order": "for each run, query kind and protocol, one warm connection runs all three lanes: each block sets the lane's settings, reads its keys, and does the same for the other two lanes; the lane order cycles through all six orders, so each order runs four times per run",
+    "settings": "the measured site's scope: two connections allowed, work_mem 4 MB, read-only transactions, no parallel workers, jit off",
+    "cache": "the tables are read before each query kind",
+    "samples": "every read's latency is kept with its run, block, position in the block, lane and key, in point-read-samples.csv.gz",
+    "revisions": [
+      "First method (2026-11-30, PG16 only): each lane had its own connection, so lane and backend coincided. Those runs showed overheads from -7.5 to +28.7 us. Their reports stay in the evidence.",
+      "Second method (2026-11-30): one warm connection ran both lanes, native meaning pg_qi.routing_mode=off. Its note said the routed lane does strictly more work; that was wrong, because routing off still observes each statement (eligibility walk, decision snapshot, plan lifecycle with SHA-256), which the routed lane skips. The final chain on pg_qi 2ce229e failed the 10% ratio limit in the PostgreSQL 17 obj_get/bind cell (14.5%) and kept only per-lane summaries.",
+      "Third method (2026-11-30, after round 9): native now means pg_qi disabled, routing off is reported as the observing lane, three runs per major with the median of the runs' overheads, all six lane orders, raw samples kept, and the ratio limit at 0.15 by the owner's decision. Fixed before any read was measured with it.",
+      "Fourth method (2026-11-30, after the PostgreSQL 16 pre-flight on pg_qi c63fee3 and pg_duckdb 27f940c, perfwork/16/perf/b.Osg3kF): the latencies switched between two regimes, for assoc_count/simple about 67-75 us and 95-104 us, each lasting several lane blocks and affecting every lane alike, while within a block the lanes differed by a few us. A lane's median over a run then depended on how many of its blocks fell in the slow regime: the third method's pooled overhead for assoc_count/simple was 20.6, 16.8 and 0.1 us in the three runs, and the pre-flight failed with 21.1 percent. The block is now the unit of pairing, as the overhead definition says. The limits are unchanged. Fixed before the final chain measured any read with it; the pre-flight's report and samples stay in the evidence.",
+      "Fifth method (2026-11-30, after round 10): round 10 found that pg_qi.enabled=off is not PostgreSQL's own path in the production build, as the native lane's definition had said; the definition now says what the lane does and how much of a read the observation took in round 9's profile. It also found that the first lane of each block read the block's pages cold, which dominated p99 in some cells: in assoc_range/simple run 0, 81 to 85 percent of the first lane's reads took over 250 us on every major. Each block now reads its keys once, untimed, before its lanes. The limits are unchanged. Fixed before the final chain measured any read with it."
+    ],
+    "warm-up": "before its lanes, each block reads its keys once, untimed, with the native lane's settings, so that no lane pays for the block's cold pages"
+  }
+}

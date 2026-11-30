@@ -1,0 +1,116 @@
+"""Fit two workload windows and check them against independent pairs."""
+import hashlib
+import json
+import sys
+from math import comb
+from pathlib import Path
+
+root = Path(sys.argv[1])
+training_source = (root / "training-samples.json").read_bytes()
+validation_source = (root / "validation-samples.json").read_bytes()
+prior_path = root / "previous-calibration.json"
+# Without an earlier calibration on this site, the prior leaves every bound to the fitting pairs.
+neutral = {"first_row_ms": [2 ** 63, 0, 0, 0], "completion_ms": [2 ** 63, 0, 0, 0]}
+previous = (json.loads(prior_path.read_text())["profiles"] if prior_path.exists()
+            else {form: {"latency": neutral} for form in ("literal", "bind")})
+rows = json.loads(training_source)
+validation_rows = json.loads(validation_source)
+evidence = hashlib.sha256(training_source + validation_source).hexdigest()
+metrics = ("first_row_ms", "completion_ms")
+features = ("native_startup_cost", "native_total_cost", "native_rows", "provider_rows",
+            "source_rows", "source_bytes", "result_bytes", "physical_operators",
+            "cache_resident_ppm", "concurrent_queries", "memory_bytes", "spill_bytes",
+            "provider_workers", "fetch_rows", "delivery", "invocation", "proposal_ns",
+            "native_structure", "provider_structure", "runtime_identity", "output_formats")
+# The fitted windows keep the site scope that the measurements ran under.
+scope = tuple(f"#define {name} " for name in
+              ("SITE_MAX_CONNECTIONS", "SITE_WORK_MEM", "SITE_RLIMIT_AS", "SITE_SPILL_BYTES"))
+caps = tuple(line for line in (root / "fixture-windows.h").read_text().splitlines() if line.startswith(scope))
+assert len(caps) == len(scope), caps
+windows = []
+report = {
+    "sample_sha256": evidence,
+    "training_sha256": hashlib.sha256(training_source).hexdigest(),
+    "validation_sha256": hashlib.sha256(validation_source).hexdigest(),
+    "axes": features,
+    "profiles": {},
+}
+for form in ("literal", "bind"):
+    fit = [row for row in rows if row["form"] == form]
+    validate = [row for row in validation_rows if row["form"] == form]
+    validation_ids = {row["block"] for row in validate}
+    assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24
+
+    def workload(row):
+        observed = dict(field.split("=", 1) for field in row["witness"].split(";"))
+        return tuple(map(int, observed["workload"].split(",")))
+
+    axes = [workload(row) for row in fit if row["lane"] == "adopt"]
+    assert len(axes[0]) == len(features)
+    lower = list(map(min, zip(*axes)))
+    upper = list(map(max, zip(*axes)))
+    # Proposal cost enters elapsed time directly. Give it a 100ms live range
+    # beyond fitting observations and add the same allowance to the upper time.
+    proposal_padding_ns = 100_000_000
+    proposal_axis = features.index("proposal_ns")
+    lower[proposal_axis] = 0
+    upper[proposal_axis] += proposal_padding_ns
+    profile = {}
+    for metric in metrics:
+        native = [row[metric] * 1e6 for row in fit if row["lane"] == "native"]
+        provider = [row[metric] * 1e6 for row in fit if row["lane"] == "adopt"]
+        prior = previous[form]["latency"][metric]
+        profile[metric] = [min(prior[0], int(min(native) * .90)),
+                           max(prior[1], int(max(native) * 1.3)),
+                           0,
+                           max(prior[3], int(max(provider) * 1.08 + proposal_padding_ns))]
+    misses = set()
+    for row in validate:
+        index = 0 if row["lane"] == "native" else 2
+        if any(not (profile[metric][index] <= row[metric] * 1e6 <= profile[metric][index + 1])
+               for metric in metrics):
+            misses.add(row["block"])
+        if row["lane"] == "adopt" and any(not lo <= val <= hi for lo, val, hi in zip(lower, workload(row), upper)):
+            misses.add(row["block"])
+    coverage = .8
+    confidence = .9
+    heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
+                    (1 - coverage) ** miss for miss in range(len(misses) + 1))
+    assert heldout_p < 1 - confidence, (form, misses, heldout_p)
+    for axis in ("delivery", "invocation", "native_structure", "provider_structure",
+                 "runtime_identity", "output_formats"):
+        at = features.index(axis)
+        assert lower[at] == upper[at], (form, axis)
+    absolute = 30_000_000
+    ppm = 50_000
+    assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
+    report["profiles"][form] = {
+        "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
+        "heldout_blocks": sorted(validation_ids), "coverage_test_p": heldout_p, "lower": lower, "upper": upper, "latency": profile,
+        "absolute_margin_ns": absolute, "margin_ppm": ppm
+    }
+
+    def numbers(values):
+        return "{" + ", ".join(f"{value}ULL" for value in values) + "}"
+
+    windows.append(f"""
+    {{
+        .version = QI_BENEFIT_WORKLOAD_VERSION,
+        .evidence_id = "{form}-{evidence[:16]}",
+        .lower = {numbers(lower)},
+        .upper = {numbers(upper)},
+        .training_samples = {len(fit) // 2},
+        .validation_samples = {len(validation_ids)},
+        .validation_misses = {len(misses)},
+        .minimum_coverage_ppm = {int(coverage * 1e6)},
+        .confidence_ppm = {int(confidence * 1e6)},
+        .intervals = {{
+            .first_row = {numbers(profile["first_row_ms"])},
+            .completion = {numbers(profile["completion_ms"])},
+            .absolute_margin_ns = {absolute},
+            .margin_ppm = {ppm},
+        }},
+    }}""")
+(root / "windows.h").write_text("\n".join(caps) + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
+                                ",\n".join(windows) + "\n};\n")
+(root / "calibration.json").write_text(json.dumps(report, indent=2) + "\n")

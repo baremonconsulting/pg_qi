@@ -25,6 +25,7 @@
 #define QI_PROFILE_EVIDENCE_RENDER_BYTES 512
 #define QI_BENEFIT_EVIDENCE_RENDER_BYTES 512
 #define QI_SPILL_EVIDENCE_RENDER_BYTES 512
+#define QI_SELECT_EVIDENCE_RENDER_BYTES 512
 
 typedef struct QiV2SnapshotEvent
 {
@@ -62,6 +63,8 @@ static char qi_benefit_evidence_render_buffer[
 static char *qi_spill_evidence_placeholder = NULL;
 static char qi_spill_evidence_render_buffer[QI_SPILL_EVIDENCE_RENDER_BYTES];
 static char *qi_bound_key_placeholder = NULL;
+static char *qi_select_evidence_placeholder = NULL;
+static char qi_select_evidence_render_buffer[QI_SELECT_EVIDENCE_RENDER_BYTES];
 
 static void
 qi_snapshot_initialize(void)
@@ -127,6 +130,8 @@ qi_mode_name(QiRoutingMode mode)
         case QI_ROUTING_ALLOWLIST: return "allowlist";
         case QI_ROUTING_SHADOW_P0: return "shadow_p0";
         case QI_ROUTING_BOUND: return "bound";
+        case QI_ROUTING_SHADOW: return "shadow";
+        case QI_ROUTING_QUALIFIED: return "qualified";
     }
     return "invalid";
 }
@@ -687,6 +692,67 @@ qi_bound_key_show(void)
     return candidate->bound_key;
 }
 
+static const char *
+qi_select_evidence_show(void)
+{
+    const QiV2SnapshotEvent *event;
+    const QiSelectEvidence *select;
+    char incarnation[QI_SNAPSHOT_INCARNATION_BYTES * 2 + 1];
+    char startup_cost[DOUBLE_SHORTEST_DECIMAL_LEN] = "unknown";
+    char total_cost[DOUBLE_SHORTEST_DECIMAL_LEN] = "unknown";
+    char rows[DOUBLE_SHORTEST_DECIMAL_LEN] = "unknown";
+    char width[16] = "unknown";
+    int written;
+
+    qi_snapshot_initialize();
+    if (!qi_snapshot_authorized())
+        return "v=1;s=denied";
+    if (qi_snapshot_store.exhausted)
+        return "v=1;s=exhausted";
+    if (!qi_snapshot_store.available)
+        return "v=1;s=unavailable";
+    if (!qi_snapshot_store.has_event)
+        return "v=1;s=none";
+
+    event = &qi_snapshot_store.slots[qi_snapshot_store.active_slot];
+    if (event->candidate.token.effective_user != GetUserId() ||
+        event->candidate.token.session_user != GetSessionUserId())
+        return "v=1;s=withheld";
+    select = &event->candidate.select;
+    if (select->preflight == QI_SELECT_NOT_OBSERVED)
+        return "v=1;s=none";
+
+    if (select->native_estimate.known)
+    {
+        const QiSelectNativeEstimate *estimate = &select->native_estimate;
+
+        double_to_shortest_decimal_buf(estimate->startup_cost, startup_cost);
+        double_to_shortest_decimal_buf(estimate->total_cost, total_cost);
+        double_to_shortest_decimal_buf(estimate->rows, rows);
+        snprintf(width, sizeof(width), "%d", estimate->width);
+    }
+
+    qi_snapshot_incarnation_hex(incarnation, sizeof(incarnation));
+    written = snprintf(qi_select_evidence_render_buffer,
+        sizeof(qi_select_evidence_render_buffer),
+        "v=1;s=complete;cid=%s;g=" UINT64_FORMAT ";e=" UINT64_FORMAT
+        ";preflight=%s;nodes=%u;depth=%u;relations=%u;literals=%u;binds=%u"
+        ";in_block=%s;root=%s;origin=%s;exec_snapshot=%s;exact_plan=%s"
+        ";startup_cost=%s;total_cost=%s;rows=%s;width=%s"
+        ";type_uses=%u;type_rules=%u;transport_revision=%u",
+        incarnation, event->candidate.token.generation, event->event_sequence,
+        qi_select_reason_name(select->preflight), select->nodes,
+        select->max_depth, select->relations, select->literal_slots,
+        select->bound_slots, select->transaction_block ? "on" : "off",
+        qi_select_native_root_name(select->native_root),
+        qi_select_origin_name(select->origin), select->execution_snapshot ? "on" : "off",
+        select->exact_plan ? "on" : "off", startup_cost, total_cost, rows, width,
+        select->type_uses, select->supported_type_uses, select->transport_revision);
+    if (written < 0 || (Size) written >= sizeof(qi_select_evidence_render_buffer))
+        return "v=1;s=invalid";
+    return qi_select_evidence_render_buffer;
+}
+
 void
 qi_snapshot_init_guc(void)
 {
@@ -731,6 +797,11 @@ qi_snapshot_init_guc(void)
                                NULL, &qi_bound_key_placeholder, "", PGC_INTERNAL,
                                GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE,
                                NULL, NULL, qi_bound_key_show);
+    DefineCustomStringVariable("pg_qi.select_evidence",
+                               "Reports private preflight and plan facts for SELECT routing.",
+                               NULL, &qi_select_evidence_placeholder, "",
+                               PGC_INTERNAL, GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE,
+                               NULL, NULL, qi_select_evidence_show);
 }
 
 QiV2SnapshotToken
@@ -765,23 +836,37 @@ qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
                     QiProfileEvidence profile_evidence,
                     QiBenefitResult benefit,
                     QiSpillEvidence spill,
-                    const QiBoundAssessment *bound)
+                    const QiBoundAssessment *bound,
+                    const QiSelectEvidence *select)
 {
     QiV2Decision decision;
+    QiGateState eligible = QI_GATE_NOT_EVALUATED;
+    QiGateState safe = qi_semantic_gate_state(&semantic);
+    QiGateState beneficial = qi_benefit_gate_state(&benefit);
+    QiV2ActivationBarrier barrier = QI_V2_ACTIVATION_CLOSED;
 
     if (candidate == NULL || !token.valid ||
         mode_at_decision < QI_ROUTING_OFF ||
-        mode_at_decision > QI_ROUTING_BOUND ||
+        mode_at_decision > QI_ROUTING_SHADOW ||
+        (bound != NULL && mode_at_decision != QI_ROUTING_BOUND) ||
+        (select != NULL && mode_at_decision != QI_ROUTING_SHADOW) ||
         context != QI_SHADOW_CONTEXT_PROVEN_CLIENT)
         return false;
 
-    decision = qi_v2_evaluate(bound == NULL ? QI_GATE_NOT_EVALUATED : bound->eligible,
-                              bound == NULL ? qi_semantic_gate_state(&semantic) :
-                                  bound->semantically_safe,
-                              bound == NULL ? qi_benefit_gate_state(&benefit) :
-                                  bound->beneficial,
-                              bound == NULL ? QI_V2_ACTIVATION_CLOSED :
-                                  QI_V2_ACTIVATION_OPEN,
+    if (bound != NULL)
+    {
+        eligible = bound->eligible;
+        safe = bound->semantically_safe;
+        beneficial = bound->beneficial;
+        barrier = QI_V2_ACTIVATION_OPEN;
+    }
+    else if (select != NULL)
+    {
+        eligible = select->eligible;
+        safe = select->safe;
+        beneficial = select->beneficial;
+    }
+    decision = qi_v2_evaluate(eligible, safe, beneficial, barrier,
                               QI_DECISION_V2_RULE_VERSION,
                               QI_DECISION_V2_MODEL_VERSION,
                               QI_DECISION_V2_CERTIFICATE_VERSION);
@@ -809,6 +894,8 @@ qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
     candidate->spill = spill;
     if (bound != NULL)
         memcpy(candidate->bound_key, bound->key, sizeof(candidate->bound_key));
+    if (select != NULL)
+        candidate->select = *select;
     candidate->lifecycle = QI_PLAN_LIFECYCLE_UNPROVED;
     candidate->valid = true;
     return true;
@@ -883,29 +970,32 @@ qi_snapshot_commit(const QiV2SnapshotCandidate *candidate)
     return true;
 }
 
-void
-qi_snapshot_handle_utility(Node *utility_stmt)
+bool
+qi_snapshot_utility_resets(const Node *utility_stmt)
 {
     if (utility_stmt == NULL)
-        return;
-    if (IsA(utility_stmt, DiscardStmt) &&
-        ((DiscardStmt *) utility_stmt)->target == DISCARD_ALL)
+        return false;
+    if (IsA(utility_stmt, DiscardStmt))
+        return ((const DiscardStmt *) utility_stmt)->target == DISCARD_ALL;
+    if (IsA(utility_stmt, VariableSetStmt))
+    {
+        const VariableSetStmt *set = (const VariableSetStmt *) utility_stmt;
+
+        return set->kind == VAR_RESET_ALL ||
+            (set->name != NULL &&
+             (pg_strcasecmp(set->name, "role") == 0 ||
+              pg_strcasecmp(set->name, "session_authorization") == 0));
+    }
+    return false;
+}
+
+void
+qi_snapshot_handle_utility(bool reset)
+{
+    if (reset)
     {
         qi_lifecycle_reset();
         qi_snapshot_reset_lifetime();
-    }
-    else if (IsA(utility_stmt, VariableSetStmt))
-    {
-        VariableSetStmt *set = (VariableSetStmt *) utility_stmt;
-
-        if (set->kind == VAR_RESET_ALL ||
-            (set->name != NULL &&
-            (strcmp(set->name, "role") == 0 ||
-             strcmp(set->name, "session_authorization") == 0)))
-        {
-            qi_lifecycle_reset();
-            qi_snapshot_reset_lifetime();
-        }
     }
 }
 
@@ -945,7 +1035,7 @@ qi_test_v2_snapshot_contract(PG_FUNCTION_ARGS)
         qi_profile_not_observed(),
         (QiBenefitResult) {QI_BENEFIT_NOT_EVALUATED,
                            QI_BENEFIT_NOT_OBSERVED, 0, 0, 0},
-        (QiSpillEvidence) {0}, NULL);
+        (QiSpillEvidence) {0}, NULL, NULL);
     unproved_rejected = !qi_snapshot_commit(&candidate);
     candidate.lifecycle = QI_PLAN_LIFECYCLE_FRESH_EXECUTION;
     first_commit = first_commit && qi_snapshot_commit(&candidate);

@@ -14,6 +14,7 @@
 #include "pg_qi/qi_decision_v2.h"
 #include "pg_qi/qi_plan_features.h"
 #include "pg_qi/qi_profile.h"
+#include "pg_qi/qi_select.h"
 #include "pg_qi/qi_semantic.h"
 #include "pg_qi/qi_shadow_p0.h"
 #include "pg_qi/qi_stats_confidence.h"
@@ -26,7 +27,9 @@ typedef enum QiRoutingMode
     QI_ROUTING_OFF = 0,
     QI_ROUTING_ALLOWLIST,
     QI_ROUTING_SHADOW_P0,
-    QI_ROUTING_BOUND
+    QI_ROUTING_BOUND,
+    QI_ROUTING_SHADOW,
+    QI_ROUTING_QUALIFIED
 } QiRoutingMode;
 
 typedef enum QiPlanLifecycle
@@ -60,6 +63,7 @@ typedef struct QiV2SnapshotCandidate
     QiProfileEvidence profile_evidence;
     QiBenefitResult benefit;
     QiSpillEvidence spill;
+    QiSelectEvidence select;
     char bound_key[QI_BOUND_KEY_LENGTH + 1];
     QiPlanLifecycle lifecycle;
     bool valid;
@@ -85,11 +89,13 @@ extern bool qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
                                 QiProfileEvidence profile_evidence,
                                 QiBenefitResult benefit,
                                 QiSpillEvidence spill,
-                                const QiBoundAssessment *bound);
+                                const QiBoundAssessment *bound,
+                                const QiSelectEvidence *select);
 extern bool qi_snapshot_commit(const QiV2SnapshotCandidate *candidate);
 extern void qi_snapshot_confirm_count(QiV2SnapshotCandidate *candidate,
                                       const QueryDesc *query_desc);
-extern void qi_snapshot_handle_utility(Node *utility_stmt);
+extern bool qi_snapshot_utility_resets(const Node *utility_stmt);
+extern void qi_snapshot_handle_utility(bool reset);
 
 #if PG_QI_TESTING
 extern PGDLLEXPORT Datum qi_test_v2_snapshot_contract(PG_FUNCTION_ARGS);

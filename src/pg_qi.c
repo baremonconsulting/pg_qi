@@ -29,6 +29,7 @@
 #include "pg_qi/qi_lifecycle.h"
 #include "pg_qi/qi_plan_features.h"
 #include "pg_qi/qi_profile.h"
+#include "pg_qi/qi_select_route.h"
 #include "pg_qi/qi_shadow_p0.h"
 #include "pg_qi/qi_semantic.h"
 #include "pg_qi/qi_snapshot.h"
@@ -42,6 +43,7 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/memutils.h"
+#include "utils/plancache.h"
 #include "utils/timestamp.h"
 
 PG_MODULE_MAGIC;
@@ -69,6 +71,8 @@ static const struct config_enum_entry pg_qi_routing_mode_options[] = {
     {"shadow_p0", QI_ROUTING_SHADOW_P0, false},
 #if !PG_QI_TESTING
     {"bound", QI_ROUTING_BOUND, false},
+    {"shadow", QI_ROUTING_SHADOW, false},
+    {"qualified", QI_ROUTING_QUALIFIED, false},
 #endif
     {NULL, 0, false}
 };
@@ -102,6 +106,26 @@ pg_qi_call_downstream(Query *parse, const char *query_string,
 }
 
 #if !PG_QI_TESTING
+bool
+qi_select_route_enabled(void)
+{
+    return pg_qi_enabled && pg_qi_routing_mode == QI_ROUTING_QUALIFIED;
+}
+
+static void
+qi_assign_routing_mode(int mode, void *extra)
+{
+    if (IsUnderPostmaster && mode == QI_ROUTING_QUALIFIED && pg_qi_routing_mode != mode)
+        ResetPlanCache();
+}
+
+static void
+qi_assign_enabled(bool enabled, void *extra)
+{
+    if (IsUnderPostmaster && enabled && !pg_qi_enabled && pg_qi_routing_mode == QI_ROUTING_QUALIFIED)
+        ResetPlanCache();
+}
+
 static void
 pg_qi_bound_copy_origins(List *original, List *delegated)
 {
@@ -361,6 +385,8 @@ done:
     bool shadow_p0_facts_observed = false;
     bool inspect_spill = false;
     QiBoundAssessment bound = {0};
+    QiSelectEvidence select = {0};
+    List *qualified_select = NIL;
     bool bound_assessed = false;
     bool bound_attempted;
     QiRoutingMode mode_at_decision = (QiRoutingMode) pg_qi_routing_mode;
@@ -434,12 +460,38 @@ done:
 
         if (!pg_qi_enabled)
             reason = QI_SHADOW_CONTROL_DISABLED;
+        else if (mode_at_decision == QI_ROUTING_QUALIFIED && planner_hook == pg_qi_planner &&
+                 !qi_select_route_inside_engine())
+        {
+            /* Only the outermost planner call plans the client's statement. */
+            bool client_carrier = pg_qi_shadow_planner_depth == 1 && qi_context_carrier_allowed(query_string);
+            bool nested_carrier = !client_carrier && qi_context_nested_carrier_allowed(query_string);
+
+            if (client_carrier || nested_carrier)
+                qualified_select = qi_select_route_capture(parse, bound_params != NULL, nested_carrier);
+            eligibility.candidate = qualified_select != NULL;
+            if (eligibility.candidate)
+                classifier_status = QI_SHADOW_CLASSIFIER_CANDIDATE;
+            reason = qualified_select != NULL
+                ? QI_SHADOW_DECISION_ONLY : QI_SHADOW_NO_COMPLETED_PLAN;
+        }
         else if (context == QI_SHADOW_CONTEXT_NESTED)
             reason = QI_SHADOW_CONTEXT_NESTED_REASON;
         else if (force_origin == QI_FORCE_EXTERNAL)
             reason = QI_SHADOW_FORCE_EXTERNAL;
         else if (!context_proven)
             reason = QI_SHADOW_CONTEXT_UNPROVED_REASON;
+        else if (mode_at_decision == QI_ROUTING_SHADOW)
+        {
+            select = qi_select_preflight(parse, bound_params);
+            eligibility.candidate = select.preflight == QI_SELECT_PREFLIGHT_PASSED;
+            if (!eligibility.candidate)
+                eligibility.reason = QI_ELIGIBILITY_UNSUPPORTED_EXPRESSION;
+            classifier_status = eligibility.candidate
+                ? QI_SHADOW_CLASSIFIER_CANDIDATE : QI_SHADOW_CLASSIFIER_REJECTED;
+            reason = eligibility.candidate
+                ? QI_SHADOW_DECISION_ONLY : QI_SHADOW_CLASSIFIER_REJECTED_REASON;
+        }
         else
         {
             /*
@@ -457,6 +509,7 @@ done:
             }
 
             if (mode_at_decision == QI_ROUTING_BOUND &&
+                qi_force_execution_available() &&
                 qi_context_policy_request_allowed())
             {
                 bound = qi_bound_assess(parse, query_string, bound_params);
@@ -483,6 +536,11 @@ done:
                         break;
                     case QI_ROUTING_ALLOWLIST:
                     case QI_ROUTING_BOUND:
+                        if (!qi_force_execution_available())
+                        {
+                            reason = QI_SHADOW_POLICY_MISSING;
+                            break;
+                        }
                         if (!qi_context_policy_request_allowed() ||
                             (mode_at_decision == QI_ROUTING_BOUND &&
                              (bound.semantically_safe != QI_GATE_PASS ||
@@ -575,6 +633,15 @@ done:
             }
         }
 
+        if (select.preflight != QI_SELECT_NOT_OBSERVED)
+            qi_select_observe_plan(&select, (PlannedStmt *) planned_stmt,
+                                   observed_engine);
+
+        /* A plan that a provider's own planner already runs keeps no carrier. */
+        if (qualified_select != NULL &&
+            qi_select_route_planned_engine((const PlannedStmt *) planned_stmt) == NULL)
+            qi_select_route_attach(qualified_select, (PlannedStmt *) planned_stmt);
+
         if (request_applied)
         {
             reason = verification == QI_VERIFICATION_VERIFIED &&
@@ -583,7 +650,8 @@ done:
                 : QI_SHADOW_DELEGATION_DECLINED;
         }
 
-        if (context_proven && pg_qi_shadow_planner_depth == 1)
+        if (context_proven && pg_qi_shadow_planner_depth == 1 &&
+            mode_at_decision != QI_ROUTING_QUALIFIED)
             v2_candidate_ready = qi_snapshot_prepare(
                 &v2_candidate, v2_token, mode_at_decision,
                 enabled_at_decision, context, policy_intent,
@@ -594,7 +662,8 @@ done:
                 shadow_p0_facts_observed ? shadow_p0_facts.reason :
                     QI_SHADOW_P0_FACTS_NO_QUERY,
                 plan_features, stats_confidence, profile_evidence, benefit, spill,
-                bound_assessed ? &bound : NULL);
+                bound_assessed ? &bound : NULL,
+                select.preflight != QI_SELECT_NOT_OBSERVED ? &select : NULL);
 
         /* Nested observations never replace the completed outer snapshot. */
         if (pg_qi_shadow_planner_depth == 1)
@@ -647,19 +716,27 @@ _PG_init(void)
                              PGC_SUSET,
                              0,
                              NULL,
+#if !PG_QI_TESTING
+                             qi_assign_enabled,
+#else
                              NULL,
+#endif
                              NULL);
 
     DefineCustomEnumVariable("pg_qi.routing_mode",
                              "Selects the pg_qi routing policy.",
-                             "The allowlist and bound modes may request delegation. Shadow observations only record evidence.",
+                             "The qualified mode uses an eligible and safe plan with verified cost and capacity evidence.",
                              &pg_qi_routing_mode,
                              QI_ROUTING_OFF,
                              pg_qi_routing_mode_options,
                              PGC_SUSET,
                              0,
                              NULL,
+#if !PG_QI_TESTING
+                             qi_assign_routing_mode,
+#else
                              NULL,
+#endif
                              NULL);
 
     qi_shadow_init_gucs();
@@ -717,6 +794,9 @@ _PG_init(void)
         return;
 
     qi_preflight_force_execution();
+#if !PG_QI_TESTING
+    qi_select_route_init(planner_hook);
+#endif
     pg_qi_preloaded = true;
     previous_planner_hook = planner_hook;
 #if PG_QI_TESTING

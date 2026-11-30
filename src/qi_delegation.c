@@ -300,6 +300,8 @@ qi_current_force_origin(void)
     if (qi_backend_state.depth > 0)
         return qi_backend_state.frames[qi_backend_state.depth - 1]
             .effective_origin;
+    if (!qi_force_preflight_passed)
+        return QI_FORCE_OFF;
 
     value = GetConfigOption(QI_FORCE_GUC, false, false);
     if (!parse_bool(value, &enabled))
@@ -390,6 +392,13 @@ qi_record_planner_timing(uint64 elapsed_us)
 void
 qi_preflight_force_execution(void)
 {
+#if !PG_QI_TESTING
+    /* The legacy force modes need this provider. Qualified SELECT does not. */
+    if (GetConfigOption(QI_FORCE_GUC, true, false) == NULL ||
+        (GetConfigOptionFlags(QI_FORCE_GUC, true) &
+         (GUC_CUSTOM_PLACEHOLDER | GUC_NO_RESET)) != 0)
+        return;
+#endif
 #if PG_VERSION_NUM >= 170000
     qi_force_handle = get_config_handle(QI_FORCE_GUC);
     if (qi_force_handle == NULL)
@@ -415,6 +424,12 @@ qi_preflight_force_execution(void)
                         QI_FORCE_GUC)));
 
     qi_force_preflight_passed = true;
+}
+
+bool
+qi_force_execution_available(void)
+{
+    return qi_force_preflight_passed;
 }
 
 void

@@ -7,6 +7,8 @@ production/test split and the PostgreSQL 19.0 compatibility target. The
 project remains pre-alpha. The production build installs planner, executor and
 utility hooks, evaluates a conservative allow-list and records local plan
 evidence. Experimental routing is explicit, `SUSET` and disabled by default.
+The planner-time sections below describe the earlier lab modes. The
+execution-time `qualified` mode has its own section.
 
 The [production decision contract](production-decision-contract.md) defines
 the required behaviour and [PGQI-4B](phase4/PGQI-4B-controlled-routing.md)
@@ -129,9 +131,12 @@ distinction must remain visible in future decision records. Consequently,
 "fallback to PostgreSQL" means that `pg_qi` does not initiate delegation; it
 does not mean that `pg_qi` overrides an external force request.
 
-Preload fails when `duckdb.force_execution` is missing, is a placeholder or is
-not resettable. The pinned `pg_duckdb` dependency declares it as Boolean; the
-current preflight does not independently validate the GUC type. The adapter is
+The testing build fails to preload when `duckdb.force_execution` is missing,
+is a placeholder or is not resettable. The production build then loads with
+the adapter disabled, so the planner-time modes cannot request DuckDB; the
+`qualified` mode does not use the adapter. The pinned `pg_duckdb` dependency
+declares the setting as Boolean; the current preflight does not independently
+validate the GUC type. The adapter is
 validated only against the pinned dependency identities recorded in the test
 reports.
 
@@ -181,6 +186,57 @@ architecture.
 There is no automatic retry, executor fallback or second planning attempt
 after a planner or execution error.
 
+## Qualified execution-time routing
+
+The `qualified` mode is separate from the planner-time classifiers and the
+decision time above:
+
+- **Carrier.** While planning a SELECT, `pg_qi` keeps the analysed query in a
+  carrier node next to the native plan (`src/qi_select_route.c`), unless the
+  native plan's cost and rows are outside every registered calibration
+  window, which gives `reason=uncalibrated` and asks no site or provider. At
+  `ExecutorStart` it restores the native plan before PostgreSQL initialises
+  the executor.
+- **Classification.** Each executor invocation is classified as the client's
+  statement or as nested work from the current call stack
+  (`src/qi_context.c`).
+- **Decision.** At the first `ExecutorRun`, `pg_qi` asks the registered
+  providers one at a time, most recently registered first. Each provider
+  proposes a candidate, for the actual snapshot and typed inputs, under each
+  site calibration that matches its build and attestation. `pg_qi` checks the
+  candidate's capability proofs, descriptor, plan evidence, directional
+  transport records, resource grant and calibrated benefit. It delegates only
+  when eligibility, safety and benefit all pass. The first candidate that
+  passes runs the statement, and no later provider is asked. The full rule is
+  in [the production decision contract](production-decision-contract.md#provider-order).
+- **Interfaces.** Providers implement `src/include/pg_qi/qi_select_provider.h`
+  and sites implement the calibration interface in
+  `src/include/pg_qi/qi_select_route.h`. pg_qi has no list of types,
+  operators, functions, plan shapes or providers of its own.
+- **Fallback.** A refusal keeps the native plan, and so does an approved
+  materialisation that the provider discards before exposing rows because it
+  ran out of capacity or met a stored value it cannot convert. Other provider
+  errors propagate with their SQLSTATE. `pg_qi.qualified_evidence` and DEBUG1
+  traces record the engine, the reason and the number of initialised provider
+  scans.
+- **Prerequisites.** Delegation needs a provider that implements the provider
+  interface, such as the pg_duckdb provider branch this work is developed
+  with, and a site module with a calibration for the exact binaries, such as
+  the reference measured site in `tools/phase7/select_site`. `pg_qi` must own
+  the outermost planner hook, and pg_duckdb's planner must run directly below
+  it with no other planner or path hook. Without a current provider every
+  SELECT reports `reason=provider`, without a captured carrier
+  `reason=capture`, outside every calibrated window `reason=uncalibrated`,
+  and without a matching calibration `reason=calibration`.
+  The [preconditions](production-decision-contract.md#preconditions) list
+  the configuration, session and transaction conditions that keep every read
+  native and the reason each gives; the reason codes explain each decision. A plan that a provider's own
+  planner integration already runs, recognised by the custom scans the
+  provider declares, is recorded with that provider's engine.
+
+The [decision contract](production-decision-contract.md#qualification-of-general-select-routing)
+is normative for this mode.
+
 ## Observed execution engine
 
 Policy intent and observed plan are separate facts. The detector recognises a
@@ -196,12 +252,24 @@ as `unknown`, not as PostgreSQL.
 
 ## Production and test surfaces
 
-The default build exposes only:
+The default build exposes:
 
 - planner, executor and utility integration;
-- `pg_qi.enabled`;
-- `pg_qi.routing_mode`;
-- read-only `pg_qi.shadow_*` decision fields;
+- the operator controls `pg_qi.enabled` and `pg_qi.routing_mode`;
+- decision records that only report: the read-only `pg_qi.shadow_*` fields;
+  `pg_qi.decision_v2`, `pg_qi.select_evidence`, `pg_qi.plan_features`,
+  `pg_qi.stats_confidence`, `pg_qi.profile_evidence`,
+  `pg_qi.benefit_evidence`, `pg_qi.spill_evidence` and `pg_qi.bound_key` of
+  the planner-time modes; and `pg_qi.qualified_evidence` with
+  `pg_qi.qualified_evidence_version` of the `qualified` mode;
+- settings of the planner-time lab modes: `pg_qi.bound_policy`,
+  `pg_qi.bound_min_saving_ms` and `pg_qi.bound_min_saving_percent` for bound
+  routing; `pg_qi.site_build_id` and `pg_qi.model_profile` for model
+  profiles; `pg_qi.count_certificate`,
+  `pg_qi.count_certificate_approved_sha256` and
+  `pg_qi.count_certificate_attestation` for the COUNT(*) certificate; and
+  `pg_qi.spill_sort_threshold`, `pg_qi.spill_group_threshold` and
+  `pg_qi.spill_distinct_threshold` for spill warnings;
 - `qi.version()`; and
 - `qi.is_preloaded()`.
 
