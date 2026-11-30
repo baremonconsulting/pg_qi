@@ -157,7 +157,7 @@ if os.getenv("PG_QI_EXPECT_LOCAL_TYPES") == "1":
     assert int(type_fact["transport_revision"]) > 0, type_fact
 if int(type_fact["transport_revision"]) > 0:
     # UUID, JSON, integer comparison inputs. Stored numeric and timestamptz
-    # need proof of a narrower domain than their declared catalog types.
+    # need proof of a narrower domain than their declared catalogue types.
     assert type_fact["type_rules"] == "4", type_fact
 else:
     assert type_fact["type_rules"] == "0", type_fact

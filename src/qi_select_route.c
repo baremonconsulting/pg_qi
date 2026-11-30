@@ -552,7 +552,7 @@ qi_select_route_attach(List *captured, PlannedStmt *native)
 
     /*
      * Only carry the analyzed query across cached planning and Bind. The
-     * original tree is restored before PostgreSQL initializes the executor.
+     * original tree is restored before PostgreSQL initialises the executor.
      * Portal code can inspect the original result descriptor and scrollability
      * before ExecutorStart.
      */
@@ -1133,7 +1133,7 @@ qi_select_structure_word(uint64 hash, uint64 value)
 }
 
 /*
- * Skips one serialized value: a token or a balanced node or list. outToken
+ * Skips one serialised value: a token or a balanced node or list. outToken
  * escapes spaces, parentheses and braces wherever they occur in a token, and
  * a String node is a token in quotes that are not escaped inside it, so only
  * backslashes need tracking.

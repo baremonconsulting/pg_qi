@@ -6,7 +6,7 @@ preserves the native plan, PostgreSQL cost and permissions. At executor
 start it restores the original plan in a portal-local `PlannedStmt`.
 The test verifies that the typed tree survives custom planning and generic
 cache copies, that native results and the active snapshot agree, and that
-column authorization still fails with SQLSTATE 42501 for a pruned scan.
+column authorisation still fails with SQLSTATE 42501 for a pruned scan.
 
 ```sh
 PG_CONFIG=/path/to/private/prefix/bin/pg_config \
@@ -27,7 +27,7 @@ result in the inspection test.
 
 The adoption test keeps the carrier at the top of the executor for its
 fixture. The executor checks the ordinary PostgreSQL permissions at Bind.
-The saved heap path initializes at Bind and retains its usual relation
+The saved heap path initialises at Bind and retains its usual relation
 reference and built-in function permission checks.
 The first Execute gives the provider the active snapshot and typed inputs.
 The pinned DuckDB result collector sees the exact plan retained for
@@ -61,7 +61,7 @@ with both DuckDB instances, that a portal read again after `SAVEPOINT` or
 cursor `WHERE CURRENT OF` can reach stays native.
 
 The local-read provider attests transport for the retained scan, each typed
-parameter and the physical output. Its type catalog is exposed through a
+parameter and the physical output. Its type catalogue is exposed through a
 versioned rendezvous variable. In shadow, `type_uses` and `type_rules` count
 visited type sites and advertised transport rules. A partial walk can
 report a prefix of the query.

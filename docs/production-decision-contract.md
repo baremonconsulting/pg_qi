@@ -108,11 +108,11 @@ relation identity provide provenance for the evidence. Admission depends on
 the properties of those inputs and objects within the qualified range.
 
 A cooperating provider must expose the plan it is about to execute and
-support a decision before it initializes any scan. The ordinary planner
+support a decision before it initialises any scan. The ordinary planner
 chain runs once and supplies the preserved plan, costs, permissions and
 dependencies. PostgreSQL checks the original permissions at executor
 startup and retains the ordinary relation references through Execute. The
-carrier initializes the ordinary executor state at this boundary and
+carrier initialises the ordinary executor state at this boundary and
 accounts for that time and memory. Selection uses the portal's actual
 snapshot and typed inputs before either branch reads. A decline proceeds
 with the preserved plan. A private read approved for materialization can

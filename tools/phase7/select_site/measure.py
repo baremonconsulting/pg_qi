@@ -111,7 +111,7 @@ for block, (form, value) in enumerate(pairs):
     randomizer.shuffle(lanes)
     measurements = []
     for lane in lanes:
-        # Hold the OS cache cohort constant while initializing a fresh backend.
+        # Hold the OS cache cohort constant while initialising a fresh backend.
         for path in files:
             with path.open("rb", buffering=0) as source:
                 while source.readinto(page_buffer):

@@ -5,11 +5,12 @@
 This directory holds the provider that pg_qi is developed and qualified with, as a series of patches against
 pg_duckdb 1.2.2.
 
-- `patches/0001-…` to `patches/0041-…` are `git format-patch` output of the provider branch `qualified-select-provider`,
-  from pg_duckdb v1.2.2 (`4e921ffbe4a16b3caec6cf24ca0151fa9d88032d`) to `a8a82bd9a11059bd9570b0e404094bac4d4087aa`.
+- `patches/0001-…` to `patches/0042-…` are `git format-patch` output of the provider branch `qualified-select-provider`,
+  from pg_duckdb v1.2.2 (`4e921ffbe4a16b3caec6cf24ca0151fa9d88032d`) to `b4df1b0c42776dafd8093f5c7a9aee46043af242`.
+  The beta was qualified at `a8a82bd` (patch 0041); patch 0042 changes only comments in the interface header.
   The DuckDB submodule is unchanged: DuckDB v2.0.1, `8d78114e90a53823803660bf821f6073ac87da8c`.
-- Applied to v1.2.2, the series gives the tree `3244e2327bc7c5f318148e34417f66161e7c9b6c`, which is the tree of
-  `a8a82bd`.
+- Applied to v1.2.2, the series gives the tree `a0250d60ae4efd6566710d1cfc5e984b7eb911b7`, which is the tree of
+  `b4df1b0`.
 - The provider attests `pg_duckdb.local_select.32`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's; the qualified suite checks this.
 
@@ -21,7 +22,7 @@ cd pg_duckdb
 git checkout v1.2.2
 git submodule update --init --recursive
 git am /path/to/pg_qi/providers/pg_duckdb/patches/*.patch
-git rev-parse 'HEAD^{tree}'    # 3244e2327bc7c5f318148e34417f66161e7c9b6c
+git rev-parse 'HEAD^{tree}'    # a0250d60ae4efd6566710d1cfc5e984b7eb911b7
 ERROR_ON_WARNING=1 make -j4 PG_CONFIG=/path/to/pg_config install
 ```
 

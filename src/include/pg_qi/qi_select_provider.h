@@ -155,7 +155,7 @@ typedef struct QiSelectTransportRecord
     QiSelectTransportDirection direction;
     /* Zero-based scan identity for SOURCE, zero otherwise. */
     unsigned int scan;
-    /* Zero-based position in the normalized input, source or result layout. */
+    /* Zero-based position in the normalised input, source or result layout. */
     unsigned int position;
     QiSelectColumn postgres;
     Oid mapped_type;
@@ -192,7 +192,7 @@ typedef enum QiSelectOperationKind
     QI_SELECT_FUNCTION
 } QiSelectOperationKind;
 
-/* The provider checked the catalog identity and signature at this use. */
+/* The provider checked the catalogue identity and signature at this use. */
 typedef struct QiSelectOperationRecord
 {
     QiSelectOperationIdentity module;
@@ -314,7 +314,7 @@ struct QiSelectProvider
     bool (*next)(void *cursor, TupleTableSlot *slot, ScanDirection direction);
     unsigned int (*scan_count)(void *cursor);
     void (*close)(void *cursor);
-    /* These providers prove the initialized native plan without a Query. */
+    /* These providers prove the initialised native plan without a Query. */
     bool attests_native_plan;
     /* Required to advertise QI_SELECT_SCROLL. Restore the initial position. */
     bool (*rewind)(void *cursor);

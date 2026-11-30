@@ -202,7 +202,7 @@ that provider, so they run in the lab matrix, not in repository CI.
 for the superuser session. Nested decisions appear only in DEBUG1 traces,
 which also reach a session of any role that sets `client_min_messages` to
 `debug1`, for its own statements. A decision includes the selected engine, the
-number of initialized provider scans, the protocol, the invocation, and
+number of initialised provider scans, the protocol, the invocation, and
 the matched calibration evidence when available. The current pg_duckdb
 attestation requires a finite Linux process address-space limit (`RLIMIT_AS`),
 an explicit DuckDB memory limit and a site capacity lease. A read runs DuckDB

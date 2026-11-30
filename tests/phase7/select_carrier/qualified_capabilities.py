@@ -920,7 +920,7 @@ if __name__ == "__main__":
         assert threads(wire) == 1
         assert one_value(wire, "SHOW pg_qi.qualified_evidence_version") == b"1"
         query(wire, "SET duckdb.force_execution=on")
-        # The first DuckDB statement of a session also runs pg_duckdb's own catalog queries through SPI, which
+        # The first DuckDB statement of a session also runs pg_duckdb's own catalogue queries through SPI, which
         # are nested statements. The second runs only DuckDB's scans.
         query(wire, "SELECT count(*) FROM cap_left")
         query(wire, "SET client_min_messages=debug1")
