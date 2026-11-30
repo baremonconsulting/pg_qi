@@ -1,0 +1,114 @@
+From a31f56ef4aa55763e9eff588bbce1202025c1726 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 12:29:17 +0000
+Subject: [PATCH 37/41] Leave a read's DuckDB objects alone when the process
+ exits inside DuckDB
+
+DuckDB holds a read's client context lock while it runs the read's
+pipeline, and the PostgreSQL scan in that pipeline can end the process
+without unwinding: a wait for buffer I/O exits when the postmaster
+dies, and from PostgreSQL 18 every read that misses shared buffers waits
+for an I/O worker. Process exit then closed the stream, which took the
+lock again, and the backend hung, still attached to shared memory, so
+the server could not start until the backend was killed by hand.
+
+Count the DuckDB calls that run a read's pipeline. When the process
+exits inside one, Close keeps the cursor, reachable from a static
+array, instead of destroying it, and the stream's peak is not read.
+---
+ src/pgduckdb_local_read.cpp | 44 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 540faeb..c06e725 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -75,6 +75,7 @@ extern "C" {
+ #include "pgduckdb/pgduckdb_ruleutils.h"
+ #include "pgduckdb/qi_select_provider.h"
+ #if PG_VERSION_NUM >= 170000
++#include "storage/ipc.h"
+ #include "storage/proc.h"
+ #endif
+ #include "storage/bufmgr.h"
+@@ -159,6 +160,32 @@ struct LocalReadInterruptHoldoff {
+ 	const PgInterruptHoldoffState previous {};
+ };
+ 
++// DuckDB holds a read's client context lock while it runs the read's pipeline, and the PostgreSQL scan in it can end
++// the process without unwinding, as a wait does when the postmaster dies. These count the DuckDB calls in progress.
++static int local_read_duckdb_calls = 0;
++
++struct LocalReadDuckdbCall {
++	LocalReadDuckdbCall() {
++		local_read_duckdb_calls++;
++	}
++
++	~LocalReadDuckdbCall() {
++		local_read_duckdb_calls--;
++	}
++
++	LocalReadDuckdbCall(const LocalReadDuckdbCall &) = delete;
++	LocalReadDuckdbCall &operator=(const LocalReadDuckdbCall &) = delete;
++};
++
++// The process is exiting from inside such a call. Destroying the read's DuckDB objects would take the lock that the
++// abandoned call still holds and hang the exit, so they are kept, reachable from here, until the process ends.
++static bool
++LocalReadExitInsideDuckdb() {
++	return proc_exit_inprogress && local_read_duckdb_calls > 0;
++}
++
++static PgDuckdbLocalReadCursor *abandoned_cursors[8] = {};
++
+ bool
+ LocalReadInterruptPending() {
+ #if PG_VERSION_NUM >= 170000
+@@ -1593,7 +1620,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			bool finished = false;
+ 			while (!LocalReadInterruptPending()) {
+ 				ServiceLocalReadSignals();
+-				const auto state = cursor->result->ExecuteTask();
++				const auto state = [&] {
++					LocalReadDuckdbCall call;
++					return cursor->result->ExecuteTask();
++				}();
+ 				if (duckdb::IsTerminal(state)) {
+ 					finished = state == duckdb::QueryResultState::FINISHED;
+ 					break;
+@@ -1722,6 +1752,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 		if (cursor->stream) {
+ 			LocalReadScanScope scope(*cursor);
+ 			try {
++				LocalReadDuckdbCall call;
+ 				cursor->chunk = cursor->stream->Fetch();
+ 			} catch (const duckdb::InterruptException &) {
+ 				if (!LocalReadInterruptPending()) {
+@@ -1777,6 +1808,15 @@ NextFromPostgres(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 
+ static void
+ Close(PgDuckdbLocalReadCursor *cursor) noexcept {
++	if (LocalReadExitInsideDuckdb()) {
++		for (auto &slot : abandoned_cursors) {
++			if (!slot) {
++				slot = cursor;
++				break;
++			}
++		}
++		return;
++	}
+ 	if (cursor->stream) {
+ 		LocalReadScanScope scope(*cursor);
+ 		delete cursor;
+@@ -2534,7 +2574,7 @@ NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
+ static void
+ CloseQualified(void *cursor) {
+ 	auto *local = static_cast<PgDuckdbLocalReadCursor *>(cursor);
+-	if (local->stream_buffer) {
++	if (local->stream_buffer && !LocalReadExitInsideDuckdb()) {
+ 		const uint64 peak = local->stream_buffer->PeakStreamingBytes();
+ 		ereport(peak > local->declared_stream_peak_bytes ? WARNING : DEBUG1,
+ 		        (errmsg_internal("pg_duckdb local stream buffered peak=%llu declared=%llu",
+-- 
+2.34.1
+

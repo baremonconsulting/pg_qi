@@ -1,0 +1,126 @@
+From 4e630a6425b3e25d401c23fa28fff6322e5c0b0a Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 02:24:26 +0000
+Subject: [PATCH 21/41] Attest read-only SPI SELECTs and preserve extended
+ error context once
+
+---
+ include/pgduckdb/qi_select_provider.h    |  9 ++++++---
+ include/pgduckdb/utility/cpp_wrapper.hpp | 12 +++++++++++-
+ src/pgduckdb_local_read.cpp              | 21 ++++++++++++++++-----
+ 3 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index c9976b6..3c6b203 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -11,8 +11,8 @@
+ #include "executor/execdesc.h"
+ #include "optimizer/planner.h"
+ 
+-#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.11"
+-#define QI_SELECT_PROVIDER_VERSION 11U
++#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.12"
++#define QI_SELECT_PROVIDER_VERSION 12U
+ #define QI_SELECT_TRANSPORT_VERSION 2U
+ #define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+ #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+@@ -58,7 +58,8 @@ typedef enum QiSelectInvocation
+     QI_SELECT_INVOKE_CUSTOM_BIND,
+     QI_SELECT_INVOKE_GENERIC_BIND,
+     QI_SELECT_INVOKE_CURSOR,
+-    QI_SELECT_INVOKE_SQL_EXECUTE
++    QI_SELECT_INVOKE_SQL_EXECUTE,
++    QI_SELECT_INVOKE_SPI
+ } QiSelectInvocation;
+ 
+ typedef enum QiSelectRefusal
+@@ -304,6 +305,8 @@ struct QiSelectProvider
+     bool attests_native_plan;
+     /* Required to advertise QI_SELECT_SCROLL. Restore the initial position. */
+     bool (*rewind)(void *cursor);
++    /* The original Query is carried through an executor-bearing nested plan. */
++    bool (*nested_carrier)(const Query *query);
+ };
+ 
+ #endif
+diff --git a/include/pgduckdb/utility/cpp_wrapper.hpp b/include/pgduckdb/utility/cpp_wrapper.hpp
+index 6cd80aa..6e78012 100644
+--- a/include/pgduckdb/utility/cpp_wrapper.hpp
++++ b/include/pgduckdb/utility/cpp_wrapper.hpp
+@@ -129,7 +129,17 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
+ 		restored.filename = file_name;
+ 		restored.lineno = line;
+ 		restored.funcname = func_name;
+-		ThrowErrorData(&restored);
++		PG_TRY();
++		{
++			// The PostgreSQL error already includes the context callbacks.
++			error_context_stack = nullptr;
++			ThrowErrorData(&restored);
++		}
++		PG_CATCH();
++		{
++			PG_RE_THROW();
++		}
++		PG_END_TRY();
+ 		pg_unreachable();
+ 	}
+ 
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 7cc6b74..5ef98a4 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -2181,9 +2181,13 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	*receipt = {};
+ 	receipt->refusal = QI_SELECT_REFUSAL_CONTEXT;
+ 	constexpr uint32_t unsupported =
+-	    QI_SELECT_NESTED | QI_SELECT_SCROLL | QI_SELECT_HOLD | QI_SELECT_POSITIONED |
++	    QI_SELECT_SCROLL | QI_SELECT_HOLD | QI_SELECT_POSITIONED |
+ 	    QI_SELECT_SUBTRANSACTION | QI_SELECT_ROLE_CHANGED;
+-	if (!request->query || (request->context & unsupported) || !(request->context & QI_SELECT_PORTAL) ||
++	const bool nested = (request->context & QI_SELECT_NESTED) != 0;
++	const bool attested_invocation = nested ?
++	    request->invocation == QI_SELECT_INVOKE_SPI && (request->context & QI_SELECT_READ_ONLY) != 0 :
++	    (request->context & QI_SELECT_PORTAL) != 0;
++	if (!request->query || (request->context & unsupported) || !attested_invocation ||
+ 	    !ScanDirectionIsForward(request->direction) ||
+ 	    ExecutorCheckPerms_hook || object_access_hook || needs_fmgr_hook ||
+ 	    request->executor->crosscheck_snapshot) {
+@@ -2198,7 +2202,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	if (bindings.refused) {
+ 		return nullptr;
+ 	}
+-	const bool streaming = request->fetch_count == 0 && !query->hasAggs;
++	const bool streaming = !nested && request->fetch_count == 0 && !query->hasAggs;
+ 	QualifiedReadVote approval = {provider, *request, *grant, vote, argument, *receipt, streaming,
+ 	                             bindings.operations, bindings.slots};
+ 	PgDuckdbLocalReadProbeResult result {};
+@@ -2251,6 +2255,13 @@ QualifiedScanCount(void *opaque) {
+ 	return cursor.decision ? cursor.decision->receipt.scan_initializations : cursor.scan_initializations;
+ }
+ 
++static bool
++QualifiedNestedCarrier(const Query *query) {
++	// PL/pgSQL can take an expression directly from its cached plan when the
++	// analyzed query has no range table. A carrier needs ExecutorStart.
++	return XactReadOnly && query->rtable != NIL;
++}
++
+ static QiSelectProvider &
+ QualifiedReadProvider() {
+ 	static char provider_build[QI_BUILD_ID_CAPACITY];
+@@ -2258,8 +2269,8 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.23", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+-	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
++	    "pg_duckdb.local_select.24", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	};
+ 	return provider;
+ }
+-- 
+2.34.1
+

@@ -1,0 +1,36 @@
+From 2abfa080c9b24e9cae0dd91d8dbe56e2b52078f7 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 12:36:38 +0000
+Subject: [PATCH 40/41] Test the TOAST read's volatile flags directly after its
+ error
+
+A copy of them in a non-volatile local could be clobbered by longjmp,
+which GCC reports as an error with -Werror=clobbered on PostgreSQL 16.
+---
+ src/pgduckdb_types.cpp | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index b7f8adc..6e91bf8 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -2447,7 +2447,6 @@ DetoastOutOfLineValue(varlena *value) {
+ 	CurrentMemoryContext = caller_context;
+ 	holdoff_state.Restore();
+ 	const bool source_value = reading;
+-	const bool rollback = reading || locking;
+ 	ErrorData *edata = nullptr;
+ 	{ // PG_CATCH
+ 		PgExceptionGuard guard;
+@@ -2456,7 +2455,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			PG_exception_stack = &local_sigjmp_buf;
+ 			edata = CopyErrorData();
+ 			FlushErrorState();
+-			if (rollback) {
++			if (reading || locking) {
+ 				RollbackAndReleaseCurrentSubTransaction();
+ 			}
+ 			MemoryContextSwitchTo(caller_context);
+-- 
+2.34.1
+

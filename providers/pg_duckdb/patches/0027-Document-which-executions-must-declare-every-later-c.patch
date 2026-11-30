@@ -1,0 +1,32 @@
+From 09aa9365f335ddd881cad6f58852c801957d42ce Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 17:09:49 +0000
+Subject: [PATCH 27/41] Document which executions must declare every later
+ context
+
+The provider interface header now states that an execution that can run
+again, which is a portal read in parts or any executor outside a portal, must
+declare every context of a later run. The header is a copy of pg_qi's.
+---
+ include/pgduckdb/qi_select_provider.h | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 46da255..3d20c43 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -19,8 +19,9 @@
+ 
+ /*
+  * Bits describe the actual execution, independently of the SQL syntax. A
+- * candidate for a portal that can be read again must also declare every
+- * context of a later run: TOP_LEVEL, NESTED, UTILITY, TRANSACTION, READ_ONLY,
++ * candidate for an execution that can run again, which is a portal read in
++ * parts or any executor outside a portal, must also declare every context of
++ * a later run: TOP_LEVEL, NESTED, UTILITY, TRANSACTION, READ_ONLY,
+  * SUBTRANSACTION and ROLE_CHANGED, and TEXT and BINARY when the formats can
+  * change. pg_qi keeps an execution that WHERE CURRENT OF can reach native, so
+  * no request carries POSITIONED and declaring it has no effect.
+-- 
+2.34.1
+

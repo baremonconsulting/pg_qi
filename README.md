@@ -188,7 +188,8 @@ capacity is missing.
 as packages. One is a provider that implements
 [`qi_select_provider.h`](src/include/pg_qi/qi_select_provider.h). The stock
 pg_duckdb 1.2.2 release does not; the pg_duckdb provider branch this work is
-developed with does. The other is a site module with a calibration for the
+developed with does, and [`providers/pg_duckdb`](providers/pg_duckdb/README.md)
+holds it as patches against pg_duckdb 1.2.2. The other is a site module with a calibration for the
 exact PostgreSQL, pg_qi, provider and engine binaries, such as the reference
 [measured site](tools/phase7/select_site/README.md). Without a current
 provider every SELECT reports `reason=provider`, a plan whose native cost and

@@ -1,0 +1,201 @@
+From c8e2648a6750151fbe9afa425f93cb3d9027dc8c Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 00:50:50 +0000
+Subject: [PATCH 15/41] Use native detoasting for bounded provider values and
+ reserve conversion buffers
+
+---
+ src/pgduckdb_local_read.cpp | 64 +++++++++++++++++++++++++++++--------
+ src/pgduckdb_types.cpp      |  8 +++++
+ src/scan/postgres_scan.cpp  |  7 +++-
+ 3 files changed, 64 insertions(+), 15 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 528d377..481b06c 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -116,6 +116,7 @@ struct LocalReadPlanProof {
+ 	duckdb::vector<QiSelectPlanNode> nodes;
+ 	duckdb::vector<QiSelectSourceEvidence> sources;
+ 	uint64 result_rows_upper = 1;
++	uint64 scan_chunk_bytes = 0;
+ };
+ 
+ using LocalReadPlanVote = bool (*)(const PgDuckdbLocalReadProbeResult &receipt,
+@@ -490,9 +491,19 @@ CheckLocalSourceCatalog(const duckdb::vector<Oid> *relations) {
+ 	return true;
+ }
+ 
++static bool
++BoundedVarcharDatum(const FormData_pg_attribute &attribute, uint64 &bytes) {
++	if (attribute.atttypid != VARCHAROID || attribute.atttypmod <= VARHDRSZ) {
++		return false;
++	}
++	bytes = static_cast<uint64>(attribute.atttypmod - VARHDRSZ) *
++	    pg_encoding_max_length(GetDatabaseEncoding()) + VARHDRSZ;
++	return true;
++}
++
+ static bool
+ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int scan_index,
+-                         LocalReadTransportProof &proof) {
++                         LocalReadTransportProof &proof, LocalReadPlanProof &physical) {
+ 	auto relation = scan.bind_data->Cast<PostgresScanFunctionData>().rel;
+ 	const auto &form = *relation->rd_rel;
+ 	if (!SupportedLocalBaseRelation(form) || scan.column_ids.empty()) {
+@@ -506,6 +517,7 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 		                                           ACLMASK_ANY) == ACLCHECK_OK);
+ 	}
+ 	auto descriptor = RelationGetDescr(relation);
++	uint64 row_bytes = 0;
+ 	for (const auto &column : scan.column_ids) {
+ 		const auto index = column.GetPrimaryIndex();
+ 		if (column.HasChildren() || index >= static_cast<duckdb::idx_t>(descriptor->natts)) {
+@@ -517,14 +529,23 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 			return false;
+ 		}
+ 		const auto *attribute = TupleDescAttr(descriptor, index);
+-		if (attribute->attisdropped ||
+-		    (attribute->attlen < 0 && OidIsValid(relation->rd_rel->reltoastrelid))
++		if (attribute->attisdropped || attribute->attlen == 0 || attribute->attlen < -1
+ #if PG_VERSION_NUM >= 180000
+ 		    || attribute->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL
+ #endif
+ 		) {
+ 			return false;
+ 		}
++		uint64 datum_bytes;
++		if (attribute->attlen > 0) {
++			datum_bytes = attribute->attlen;
++		} else if (!BoundedVarcharDatum(*attribute, datum_bytes)) {
++			if (OidIsValid(form.reltoastrelid) || attribute->attstorage != TYPSTORAGE_PLAIN) {
++				return false;
++			}
++			datum_bytes = BLCKSZ;
++		}
++		row_bytes += datum_bytes + 64;
+ 		const auto transport = LocalReadTransportType(attribute->atttypid, attribute->atttypmod,
+ 		                                              attribute->attcollation, true);
+ 		if (transport == duckdb::LogicalType::INVALID ||
+@@ -534,6 +555,11 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 			return false;
+ 		}
+ 	}
++	// Reserve a vector of converted values and space for native detoasting.
++	if (row_bytes > (PG_UINT64_MAX - physical.scan_chunk_bytes) / (2 * STANDARD_VECTOR_SIZE)) {
++		return false;
++	}
++	physical.scan_chunk_bytes += row_bytes * (2 * STANDARD_VECTOR_SIZE);
+ 	return true;
+ }
+ 
+@@ -554,7 +580,7 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+ 		const auto position = std::find(expected.begin(), expected.end(), RelationGetRelid(binding.rel));
+ 		if (position == expected.end() || binding.snapshot != snapshot ||
+ 		    !PostgresFunctionGuard(CheckRelationLockedByMe, binding.rel, AccessShareLock, true) ||
+-		    !SupportsBoundScanColumns(*scan, i, proof)) {
++		    !SupportsBoundScanColumns(*scan, i, proof, physical)) {
+ 			return false;
+ 		}
+ 		expected.erase(position);
+@@ -1676,13 +1702,19 @@ static bool
+ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 &bytes) {
+ 	uint64 row_bytes = 64;
+ 	for (int slot = 0; slot < executor.tupDesc->natts; ++slot) {
+-		const auto length = TupleDescAttr(executor.tupDesc, slot)->attlen;
++		const auto &attribute = *TupleDescAttr(executor.tupDesc, slot);
++		const auto length = attribute.attlen;
+ 		if (length == 0 || length < -1) {
+ 			return false;
+ 		}
+-		// Value binding limits variable datums to 64 KiB and this
+-		// provider's source proof excludes TOAST-backed values.
+-		row_bytes += 64 + (length == -1 ? 64 * 1024 : length);
++		uint64 datum_bytes;
++		if (length > 0) {
++			datum_bytes = length;
++		} else if (!BoundedVarcharDatum(attribute, datum_bytes)) {
++			// Variable datums come from bounded Bind values or native sources.
++			datum_bytes = 64 * 1024;
++		}
++		row_bytes += 64 + datum_bytes;
+ 	}
+ 	// Account for an engine row and its copy into the PostgreSQL receiver.
+ 	const auto rows = std::max<uint64>(retained_rows, 1);
+@@ -1710,10 +1742,14 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	uint64 result_bytes;
+ 	if (!LocalAddressSpaceHeadroom(address_space) ||
+ 	    !LocalResultBound(*approval.request.executor, rows, result_bytes) ||
+-	    memory_in_use >= memory_limit || result_bytes > address_space ||
+-	    memory_limit - memory_in_use > address_space - result_bytes ||
+-	    result_bytes > approval.grant.result_bytes || result_bytes > approval.grant.memory_bytes ||
+-	    memory_limit > approval.grant.memory_bytes - result_bytes) {
++	    physical.scan_chunk_bytes > PG_UINT64_MAX - result_bytes ||
++	    result_bytes > approval.grant.result_bytes) {
++		return false;
++	}
++	const uint64 extra_bytes = physical.scan_chunk_bytes + result_bytes;
++	if (memory_in_use >= memory_limit || extra_bytes > address_space ||
++	    memory_limit - memory_in_use > address_space - extra_bytes ||
++	    extra_bytes > approval.grant.memory_bytes || memory_limit > approval.grant.memory_bytes - extra_bytes) {
+ 		return false;
+ 	}
+ 	uint64 spill_bytes = 0;
+@@ -1726,7 +1762,7 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 		}
+ 		spill_bytes = spill.GetIndex();
+ 	}
+-	resources = {memory_limit + result_bytes, spill_bytes, result_bytes, 0};
++	resources = {memory_limit + extra_bytes, spill_bytes, result_bytes, 0};
+ 	return true;
+ }
+ 
+@@ -1919,7 +1955,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.17", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.18", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 2beaf4a..9d32bb6 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -2354,6 +2354,14 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 		} else {
+ 			auto attr = TupleDescAttr(slot->tts_tupleDescriptor, duckdb_output_index);
+ 			if (attr->attlen == -1) {
++				if (scan_global_state->bound_scan) {
++					auto *original = reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]);
++					auto *detoasted = PostgresFunctionGuard(pg_detoast_datum, original);
++					std::unique_ptr<varlena, decltype(&pfree)> copy(detoasted == original ? nullptr : detoasted, pfree);
++					ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
++					                           scan_local_state.output_vector_size);
++					continue;
++				}
+ 				bool should_free = false;
+ 				Datum detoasted_value = DetoastPostgresDatum(
+ 				    reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]), &should_free);
+diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
+index c2b7054..435f2db 100644
+--- a/src/scan/postgres_scan.cpp
++++ b/src/scan/postgres_scan.cpp
+@@ -574,7 +574,12 @@ ScanSingleTuple(duckdb::DataChunk &output, PostgresScanLocalState &local_state)
+ 	// actual tuple to survive until the next call to GetNextTuple(), to be able to do index scans.
+ 	// Cf. issue 796 and 802
+ 	MemoryContext old_context = pg::MemoryContextSwitchTo(local_state.global_state->duckdb_scan_memory_ctx);
+-	InsertTupleIntoChunk(output, local_state, slot);
++	try {
++		InsertTupleIntoChunk(output, local_state, slot);
++	} catch (...) {
++		pg::MemoryContextSwitchTo(old_context);
++		throw;
++	}
+ 	pg::MemoryContextSwitchTo(old_context);
+ 	return true;
+ }
+-- 
+2.34.1
+

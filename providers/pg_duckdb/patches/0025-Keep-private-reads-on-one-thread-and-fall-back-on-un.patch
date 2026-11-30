@@ -1,0 +1,413 @@
+From 32d7a9df5cc776c619714020f508205d208a0c89 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 11:57:37 +0000
+Subject: [PATCH 25/41] Keep private reads on one thread and fall back on
+ unreadable stored values
+
+- A shared DuckDB instance now qualifies only with no background worker:
+  one thread in total and external_threads = 1. SET external_threads = 0
+  left NumberOfThreads() at 1 while a worker could run the PostgreSQL scan
+  away from the backend's thread.
+- A materialised result is declared at vector granularity, as DuckDB keeps it
+  in a ColumnDataCollection outside its buffer manager, together with the
+  chunk the cursor copies from and the rowid vector of a count-only scan.
+- A stream carries only fixed-width values that DuckDB does not check. Text
+  must be valid UTF-8 in DuckDB, and a variable-width value may need
+  detoasting for a row that a later filter drops, so such reads materialise.
+- When a materialising read cannot convert a stored value, it returns to
+  PostgreSQL before exposing any row (pg_qi provider interface 14).
+
+Attestation pg_duckdb.local_select.27.
+---
+ include/pgduckdb/pgduckdb_local_read.h   |   5 +-
+ include/pgduckdb/pgduckdb_local_read.hpp |   3 +
+ include/pgduckdb/qi_select_provider.h    |  11 +-
+ src/pgduckdb_local_read.cpp              | 154 ++++++++++++++++++++---
+ src/pgduckdb_types.cpp                   |  38 ++++--
+ 5 files changed, 177 insertions(+), 34 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
+index 70b58b1..2ad2d2e 100644
+--- a/include/pgduckdb/pgduckdb_local_read.h
++++ b/include/pgduckdb/pgduckdb_local_read.h
+@@ -6,7 +6,7 @@
+ #include "pgduckdb/pgduckdb_local_types.h"
+ 
+ #define PGDUCKDB_LOCAL_READ_PROBE_SLOT "pg_duckdb.local_read_probe"
+-#define PGDUCKDB_LOCAL_READ_PROBE_VERSION 4U
++#define PGDUCKDB_LOCAL_READ_PROBE_VERSION 5U
+ #define PGDUCKDB_LOCAL_READ_TRANSPORT_REVISION 2U
+ #define PGDUCKDB_LOCAL_READ_MAX_COLUMNS 64
+ 
+@@ -16,7 +16,8 @@ typedef enum PgDuckdbLocalReadProbeStatus {
+ 	PGDUCKDB_LOCAL_READ_PREPARE_DECLINED,
+ 	PGDUCKDB_LOCAL_READ_DESCRIPTOR,
+ 	PGDUCKDB_LOCAL_READ_UNPROVED_SELECT,
+-	PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION
++	PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION,
++	PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION
+ } PgDuckdbLocalReadProbeStatus;
+ 
+ typedef struct PgDuckdbLocalReadProbeResult {
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+index b793af3..dbf55ed 100644
+--- a/include/pgduckdb/pgduckdb_local_read.hpp
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -31,5 +31,8 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input);
+ bool LocalReadInterruptPending();
++// A bound scan met a stored value it could not convert, such as text that is not valid UTF-8 or an unreadable TOAST
++// value. A materialising read can then return to PostgreSQL before it exposes any row.
++void NoteLocalReadSourceValueError();
+ 
+ } // namespace pgduckdb
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index d859c68..f7a409d 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -11,8 +11,8 @@
+ #include "executor/execdesc.h"
+ #include "optimizer/planner.h"
+ 
+-#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.13"
+-#define QI_SELECT_PROVIDER_VERSION 13U
++#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.14"
++#define QI_SELECT_PROVIDER_VERSION 14U
+ #define QI_SELECT_TRANSPORT_VERSION 2U
+ #define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+ #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+@@ -72,7 +72,12 @@ typedef enum QiSelectRefusal
+     QI_SELECT_REFUSAL_PLAN,
+     QI_SELECT_REFUSAL_RESOURCE,
+     /* An approved private materialization ran out of capacity before exposing rows. */
+-    QI_SELECT_REFUSAL_RESOURCE_COMPLETION
++    QI_SELECT_REFUSAL_RESOURCE_COMPLETION,
++    /*
++     * An approved private materialization met a stored value it could not
++     * read or convert before exposing rows. PostgreSQL may not need it.
++     */
++    QI_SELECT_REFUSAL_SOURCE_COMPLETION
+ } QiSelectRefusal;
+ 
+ typedef struct QiSelectResources
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 6b686a5..fed001a 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -688,6 +688,12 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 	const auto relid = RelationGetRelid(relation);
+ 	const bool table_select = PostgresFunctionGuard(pg_class_aclcheck, relid, GetUserId(), ACL_SELECT) == ACLCHECK_OK;
+ 	if (scan.column_ids.size() == 1 && scan.column_ids[0].GetPrimaryIndex() == UINT64_MAX) {
++		// A rowid scan still fills a vector of row identifiers.
++		constexpr uint64 rowid_bytes = 2 * STANDARD_VECTOR_SIZE * sizeof(int64_t);
++		if (physical.scan_chunk_bytes > PG_UINT64_MAX - rowid_bytes) {
++			return false;
++		}
++		physical.scan_chunk_bytes += rowid_bytes;
+ 		return !scan.column_ids[0].HasChildren() &&
+ 		    (table_select || PostgresFunctionGuard(pg_attribute_aclcheck_all, relid, GetUserId(), ACL_SELECT,
+ 		                                           ACLMASK_ANY) == ACLCHECK_OK);
+@@ -738,6 +744,12 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 		                     {attribute->atttypid, attribute->atttypmod, attribute->attcollation}, transport)) {
+ 			return false;
+ 		}
++		// A stream has already sent rows when a later stored value fails to convert. It carries only fixed-width
++		// values that DuckDB does not check: text must be valid UTF-8 there, and a variable-width value may need
++		// detoasting for a row that a later filter drops.
++		if (attribute->attlen == -1 || transport.InternalType() == duckdb::PhysicalType::VARCHAR) {
++			physical.bounded_stream = false;
++		}
+ 	}
+ 	// Reserve a vector of converted values and space for native detoasting.
+ 	if (row_bytes > (PG_UINT64_MAX - physical.scan_chunk_bytes) / (2 * STANDARD_VECTOR_SIZE)) {
+@@ -1198,6 +1210,29 @@ LocalReadContextCanSubmit(duckdb::ClientContext &context) {
+ 	        duckdb::DebugStatementVerification::NONE;
+ }
+ 
++// Local reads run on the backend's thread only, so one flag serves the read in progress.
++static bool local_read_source_value_error = false;
++
++void
++NoteLocalReadSourceValueError() {
++	local_read_source_value_error = true;
++}
++
++static bool
++TakeLocalReadSourceValueError() {
++	const bool noted = local_read_source_value_error;
++	local_read_source_value_error = false;
++	return noted;
++}
++
++// A PostgreSQL scan may only run on the backend's own thread. DuckDB then needs one thread in total, and that one
++// the external thread that calls it: its regular pool has NumberOfThreads() - external_threads background workers.
++static bool
++LocalReadSingleThreaded(duckdb::ClientContext &context) {
++	return duckdb::TaskScheduler::GetScheduler(context).NumberOfThreads() == 1 &&
++	    duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(context) == 1;
++}
++
+ static bool
+ CanInitializeLocalRead() {
+ 	return IsExtensionRegistered() && IsDuckdbExecutionAllowedFromCache();
+@@ -1396,7 +1431,8 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	auto *shared = LocalReadSharedConnection(query);
+ 	if ((!shared && (!qualified || DuckDBManager::IsInitialized() || IsSubTransaction() ||
+ 	                 !PostgresFunctionGuard(CanInitializeLocalRead))) ||
+-	    (shared && duckdb::TaskScheduler::GetScheduler(*shared->context).NumberOfThreads() != 1)) {
++	    (shared && !LocalReadSingleThreaded(*shared->context))) {
++		output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
+ 		return nullptr;
+ 	}
+ 	LocalSelectProof native_proof;
+@@ -1459,6 +1495,12 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		*failed_plan = choice->plan_token;
+ 		return nullptr;
+ 	};
++	const auto source_completion = [&]() -> PgDuckdbLocalReadCursor * {
++		auto *declined = resource_completion();
++		output->status = PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION;
++		return declined;
++	};
++	TakeLocalReadSourceValueError();
+ 	try {
+ 		cursor->result = connection->Submit(std::move(statement));
+ 		config.get_result_collector = nullptr;
+@@ -1521,11 +1563,18 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	} catch (const duckdb::Exception &error) {
+ 		// PostgreSQL scan errors are EXECUTOR exceptions and retain their SQLSTATE.
+ 		const auto type = duckdb::ErrorData(error).Type();
+-		if ((type != duckdb::ExceptionType::OUT_OF_MEMORY && type != duckdb::ExceptionType::IO) ||
+-		    !can_fall_back()) {
++		const bool source_value = TakeLocalReadSourceValueError();
++		if (!can_fall_back()) {
+ 			throw;
+ 		}
+-		return resource_completion();
++		if (type == duckdb::ExceptionType::OUT_OF_MEMORY || type == duckdb::ExceptionType::IO) {
++			return resource_completion();
++		}
++		// PostgreSQL reads only the values its own plan needs, and returns stored text unchecked.
++		if (source_value) {
++			return source_completion();
++		}
++		throw;
+ 	} catch (const std::bad_alloc &) {
+ 		if (!can_fall_back()) {
+ 			throw;
+@@ -2030,12 +2079,25 @@ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 variabl
+ 	return true;
+ }
+ 
+-// DuckDB counts a streamed unit by its allocations: each column's fixed-width values and validity mask,
+-// and the arena blocks of its string heap. The blocks double from 4 KiB, so a heap of at most `rows`
+-// strings of at most L bytes allocates at most 4 KiB + 4 * rows * L. Transport keeps string bytes, so
+-// L is the PostgreSQL datum bound. Nested results are not streamed.
++// The bytes DuckDB allocates for one vector of rows outside its buffer manager, such as a streamed unit or the
++// chunk a cursor copies from: each column's fixed-width values and validity mask, and the arena blocks of its
++// string heap. The blocks double from 4 KiB, so a heap of at most `rows` strings of at most L bytes allocates at
++// most 4 KiB + 4 * rows * L. Transport keeps string bytes, so L is the PostgreSQL datum bound. Nested results are
++// not supported.
+ static bool
+-LocalStreamUnitBound(const QueryDesc &executor, const duckdb::vector<duckdb::LogicalType> &types, uint64 rows,
++LocalStringBound(const FormData_pg_attribute &attribute, uint64 variable_bytes, uint64 &bytes) {
++	if (attribute.attlen > 0) {
++		bytes = attribute.attlen;
++	} else if (attribute.attlen != -1) {
++		return false;
++	} else if (!BoundedVarcharDatum(attribute, bytes)) {
++		bytes = variable_bytes;
++	}
++	return true;
++}
++
++static bool
++LocalVectorBound(const QueryDesc &executor, const duckdb::vector<duckdb::LogicalType> &types, uint64 rows,
+                      uint64 variable_bytes, uint64 &bytes) {
+ 	const auto columns = executor.tupDesc->natts;
+ 	if (types.size() != static_cast<duckdb::idx_t>(columns) || rows == 0 || rows > STANDARD_VECTOR_SIZE) {
+@@ -2049,14 +2111,9 @@ LocalStreamUnitBound(const QueryDesc &executor, const duckdb::vector<duckdb::Log
+ 		}
+ 		uint64 column = duckdb::GetTypeIdSize(physical) * rows + duckdb::ValidityMask::ValidityMaskSize(rows);
+ 		if (physical == duckdb::PhysicalType::VARCHAR) {
+-			const auto &attribute = *TupleDescAttr(executor.tupDesc, slot);
+ 			uint64 datum_bytes;
+-			if (attribute.attlen > 0) {
+-				datum_bytes = attribute.attlen;
+-			} else if (attribute.attlen != -1) {
++			if (!LocalStringBound(*TupleDescAttr(executor.tupDesc, slot), variable_bytes, datum_bytes)) {
+ 				return false;
+-			} else if (!BoundedVarcharDatum(attribute, datum_bytes)) {
+-				datum_bytes = variable_bytes;
+ 			}
+ 			if (datum_bytes > duckdb::string_t::INLINE_LENGTH) {
+ 				if (datum_bytes > (PG_UINT64_MAX - 4096) / (4 * rows)) {
+@@ -2073,6 +2130,53 @@ LocalStreamUnitBound(const QueryDesc &executor, const duckdb::vector<duckdb::Log
+ 	return true;
+ }
+ 
++// The bytes of a materialised result, which DuckDB keeps in one ColumnDataCollection on its default allocator when
++// it runs on one thread. Each column of each 2048-row vector takes one request for the whole vector and its
++// validity mask. The collection's blocks are powers of two of at least 4 KiB that grow by at most 256 KiB, so n
++// requests of at most r bytes that total S use at most 2S + n(2r + 4 KiB). Strings go to the collection's one
++// arena, whose blocks double, so n strings of at most L bytes that total P use at most 4 KiB + 2P + 2nL.
++static bool
++LocalCollectionBound(const QueryDesc &executor, const duckdb::vector<duckdb::LogicalType> &types, uint64 rows,
++                     uint64 variable_bytes, uint64 &bytes) {
++	const auto columns = executor.tupDesc->natts;
++	if (types.size() != static_cast<duckdb::idx_t>(columns) || rows > PG_UINT64_MAX / 2) {
++		return false;
++	}
++	using wide = unsigned __int128;
++	const wide vectors = (std::max<uint64>(rows, 1) + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
++	wide requests = 0, largest_request = 0, strings = 0, string_bytes = 0, longest_string = 0;
++	for (int slot = 0; slot < columns; ++slot) {
++		const auto physical = types[slot].InternalType();
++		if (physical != duckdb::PhysicalType::VARCHAR && !duckdb::TypeIsConstantSize(physical)) {
++			return false;
++		}
++		const wide request = static_cast<wide>(duckdb::GetTypeIdSize(physical)) * STANDARD_VECTOR_SIZE +
++		    duckdb::ValidityMask::STANDARD_MASK_SIZE;
++		requests += request;
++		largest_request = std::max(largest_request, request);
++		uint64 datum_bytes;
++		if (physical == duckdb::PhysicalType::VARCHAR) {
++			if (!LocalStringBound(*TupleDescAttr(executor.tupDesc, slot), variable_bytes, datum_bytes)) {
++				return false;
++			}
++			if (datum_bytes > duckdb::string_t::INLINE_LENGTH) {
++				strings += rows;
++				string_bytes += static_cast<wide>(rows) * datum_bytes;
++				longest_string = std::max<wide>(longest_string, datum_bytes);
++			}
++		}
++	}
++	wide total = vectors * (2 * requests + columns * (2 * largest_request + 4096));
++	if (strings != 0) {
++		total += 4096 + 2 * string_bytes + 2 * strings * longest_string;
++	}
++	if (total > PG_UINT64_MAX) {
++		return false;
++	}
++	bytes = static_cast<uint64>(total);
++	return true;
++}
++
+ static bool
+ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
+                    const LocalReadTransportProof &transport, const LocalReadPlanProof &physical,
+@@ -2097,14 +2201,27 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	}
+ 	stream_buffer_bytes = 0;
+ 	stream_peak_bytes = 0;
+-	if (approval.streaming) {
++	if (!approval.streaming) {
++		// The retained result, and the chunk the cursor copies rows from.
++		uint64 collection_bytes;
++		uint64 chunk_bytes;
++		if (!LocalCollectionBound(*approval.request.executor, types, rows, variable_bytes, collection_bytes) ||
++		    !LocalVectorBound(*approval.request.executor, types,
++		                      std::min<uint64>(std::max<uint64>(rows, 1), STANDARD_VECTOR_SIZE), variable_bytes,
++		                      chunk_bytes) ||
++		    collection_bytes > PG_UINT64_MAX - result_bytes ||
++		    chunk_bytes > PG_UINT64_MAX - result_bytes - collection_bytes) {
++			return false;
++		}
++		result_bytes += collection_bytes + chunk_bytes;
++	} else {
+ 		// DuckDB queues streamed units ahead of the fetches. With the queue capped at one unit's bound, it
+ 		// holds at most two units, each producer parks at most one more, and the cursor keeps the unit it
+ 		// is copying.
+ 		uint64 unit_bytes;
+ 		const uint64 producers =
+ 		    std::max<duckdb::idx_t>(duckdb::TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
+-		if (!LocalStreamUnitBound(*approval.request.executor, types, rows, variable_bytes, unit_bytes) ||
++		if (!LocalVectorBound(*approval.request.executor, types, rows, variable_bytes, unit_bytes) ||
+ 		    producers > 1024 || unit_bytes > (PG_UINT64_MAX - result_bytes) / (producers + 3)) {
+ 			return false;
+ 		}
+@@ -2305,6 +2422,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 			break;
+ 		case PGDUCKDB_LOCAL_READ_UNPROVED_SELECT: receipt->refusal = QI_SELECT_REFUSAL_SEMANTICS; break;
+ 		case PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_RESOURCE_COMPLETION; break;
++		case PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_SOURCE_COMPLETION; break;
+ 		}
+ 	}
+ 	return cursor;
+@@ -2360,7 +2478,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.26", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.27", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 482ed93..7b0312e 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -41,6 +41,7 @@ extern "C" {
+ }
+ 
+ #include "pgduckdb/pgduckdb_detoast.hpp"
++#include "pgduckdb/pgduckdb_local_read.hpp"
+ #include "pgduckdb/pgduckdb_process_lock.hpp"
+ 
+ namespace pgduckdb {
+@@ -2347,18 +2348,9 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
+ 	}
+ }
+ 
+-void
+-InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
+-
++static void
++InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
+ 	auto scan_global_state = scan_local_state.global_state;
+-
+-	if (scan_global_state->count_tuples_only) {
+-		/* COUNT(*) returned tuple will have only one value returned as first tuple element. */
+-		scan_global_state->total_row_count += slot->tts_values[0];
+-		scan_local_state.output_vector_size += slot->tts_values[0];
+-		return;
+-	}
+-	/* Write tuple columns in output vector. */
+ 	for (int duckdb_output_index = 0; duckdb_output_index < slot->tts_tupleDescriptor->natts; duckdb_output_index++) {
+ 		auto &result = output.data[duckdb_output_index];
+ 		if (slot->tts_isnull[duckdb_output_index]) {
+@@ -2389,6 +2381,30 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 			}
+ 		}
+ 	}
++}
++
++void
++InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
++
++	auto scan_global_state = scan_local_state.global_state;
++
++	if (scan_global_state->count_tuples_only) {
++		/* COUNT(*) returned tuple will have only one value returned as first tuple element. */
++		scan_global_state->total_row_count += slot->tts_values[0];
++		scan_local_state.output_vector_size += slot->tts_values[0];
++		return;
++	}
++	/* Write tuple columns in output vector. */
++	if (scan_global_state->bound_scan) {
++		try {
++			InsertTupleColumns(output, scan_local_state, slot);
++		} catch (...) {
++			NoteLocalReadSourceValueError();
++			throw;
++		}
++	} else {
++		InsertTupleColumns(output, scan_local_state, slot);
++	}
+ 
+ 	scan_local_state.output_vector_size++;
+ 	scan_global_state->total_row_count++;
+-- 
+2.34.1
+

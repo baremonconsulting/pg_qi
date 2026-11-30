@@ -1,0 +1,31 @@
+From cdba971da50d25610a3c64da577051fa1134e528 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 12:35:24 +0000
+Subject: [PATCH 39/41] Include storage/ipc.h on every PostgreSQL major
+
+The include for proc_exit_inprogress landed inside the PostgreSQL 17
+and later block, so the local read did not compile against PostgreSQL
+16.
+---
+ src/pgduckdb_local_read.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 236ad8f..7f44a76 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -75,10 +75,10 @@ extern "C" {
+ #include "pgduckdb/pgduckdb_ruleutils.h"
+ #include "pgduckdb/qi_select_provider.h"
+ #if PG_VERSION_NUM >= 170000
+-#include "storage/ipc.h"
+ #include "storage/proc.h"
+ #endif
+ #include "storage/bufmgr.h"
++#include "storage/ipc.h"
+ #include "storage/lmgr.h"
+ #include "storage/procsignal.h"
+ #include "tcop/tcopprot.h"
+-- 
+2.34.1
+

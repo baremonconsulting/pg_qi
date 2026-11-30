@@ -1,0 +1,49 @@
+From 27f940c8d26d2d3c4fe236b1330f33afc8666187 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 10:14:11 +0000
+Subject: [PATCH 36/41] Keep filters over every variable-width column above the
+ scan
+
+Filters over a variable-width column with PLAIN storage were still
+pushed into the bound PostgreSQL scan, which evaluates them outside the
+protected value read. PLAIN storage only steers later TOAST decisions:
+an inline compressed value is stored as it is given, and an unchanged
+out-of-line value survives an UPDATE. A damaged value that the native
+plan never reads then failed the delegated read with XX001 instead of
+returning it to PostgreSQL. Push only filters over fixed-width columns.
+---
+ src/pgduckdb_local_read.cpp | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index fc179f2..540faeb 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -204,9 +204,11 @@ ServiceLocalReadSignals() {
+ 	}
+ }
+ 
+-// A qual over a column whose stored values can be compressed or stored out of line would read them outside the
+-// protected value read, so a damaged value would fail the read instead of returning it to PostgreSQL. DuckDB keeps
+-// such a filter above the scan and evaluates it on the converted values.
++// A qual over a variable-width column would read its stored values outside the protected value read, so a damaged
++// value would fail the read instead of returning it to PostgreSQL. Any such column can hold compressed or out-of-line
++// values: PLAIN storage only steers later TOAST decisions, so an inline compressed value is stored as it is given and
++// an unchanged out-of-line value survives an UPDATE. DuckDB keeps such a filter above the scan and evaluates it on the
++// converted values.
+ bool
+ LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t column) {
+ 	/* TupleDescAttr takes a non-const TupleDesc from PostgreSQL 18. */
+@@ -214,8 +216,7 @@ LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t colum
+ 	if (column >= static_cast<duckdb::idx_t>(descriptor->natts)) {
+ 		return true;
+ 	}
+-	const auto *attribute = TupleDescAttr(descriptor, column);
+-	return attribute->attlen != -1 || attribute->attstorage == TYPSTORAGE_PLAIN;
++	return TupleDescAttr(descriptor, column)->attlen > 0;
+ }
+ 
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+-- 
+2.34.1
+

@@ -1,0 +1,697 @@
+From 5bb54a091e564c61303c9700bffcca12ad34eb01 Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 01:34:35 +0000
+Subject: [PATCH 18/41] Attest physical operator identities and stage bounded
+ materialization
+
+---
+ include/pgduckdb/pgduckdb_local_read.h        |   3 +-
+ .../pgduckdb/pgduckdb_local_select_proof.hpp  |   5 +
+ include/pgduckdb/qi_select_provider.h         |  19 +-
+ src/pgduckdb_local_read.cpp                   | 220 +++++++++++-------
+ src/pgduckdb_local_select_proof.cpp           |  40 +++-
+ 5 files changed, 197 insertions(+), 90 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
+index 6ddb059..70b58b1 100644
+--- a/include/pgduckdb/pgduckdb_local_read.h
++++ b/include/pgduckdb/pgduckdb_local_read.h
+@@ -15,7 +15,8 @@ typedef enum PgDuckdbLocalReadProbeStatus {
+ 	PGDUCKDB_LOCAL_READ_BINDING,
+ 	PGDUCKDB_LOCAL_READ_PREPARE_DECLINED,
+ 	PGDUCKDB_LOCAL_READ_DESCRIPTOR,
+-	PGDUCKDB_LOCAL_READ_UNPROVED_SELECT
++	PGDUCKDB_LOCAL_READ_UNPROVED_SELECT,
++	PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION
+ } PgDuckdbLocalReadProbeStatus;
+ 
+ typedef struct PgDuckdbLocalReadProbeResult {
+diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+index cf43305..095ace6 100644
+--- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
++++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+@@ -36,6 +36,7 @@ struct LocalSelectOrder {
+ };
+ 
+ struct LocalSelectProof {
++	uint64_t structure = 14695981039346656037ULL;
+ 	unsigned int aggregates = 0;
+ 	unsigned int distinct_aggregates = 0;
+ 	bool scalar = false;
+@@ -44,6 +45,10 @@ struct LocalSelectProof {
+ 	duckdb::vector<LocalPredicate> predicates {};
+ 	duckdb::vector<LocalSelectOrder> order {};
+ 	duckdb::vector<std::pair<const duckdb::PhysicalTableScan *, LocalPredicate>> pushdowns {};
++
++	void RecordStructure(uint64_t word) {
++		structure = (structure ^ word) * 1099511628211ULL;
++	}
+ };
+ 
+ bool ProveLocalSelect(const Query *query, LocalSelectProof *result);
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 4b2e8a4..c9976b6 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -11,10 +11,10 @@
+ #include "executor/execdesc.h"
+ #include "optimizer/planner.h"
+ 
+-#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.10"
+-#define QI_SELECT_PROVIDER_VERSION 10U
++#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.11"
++#define QI_SELECT_PROVIDER_VERSION 11U
+ #define QI_SELECT_TRANSPORT_VERSION 2U
+-#define QI_SELECT_PLAN_EVIDENCE_VERSION 1U
++#define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+ #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+ 
+ /* Bits describe the actual execution, independently of the SQL syntax. */
+@@ -69,7 +69,9 @@ typedef enum QiSelectRefusal
+     QI_SELECT_REFUSAL_TRANSPORT,
+     QI_SELECT_REFUSAL_SEMANTICS,
+     QI_SELECT_REFUSAL_PLAN,
+-    QI_SELECT_REFUSAL_RESOURCE
++    QI_SELECT_REFUSAL_RESOURCE,
++    /* An approved private materialization ran out of capacity before exposing rows. */
++    QI_SELECT_REFUSAL_RESOURCE_COMPLETION
+ } QiSelectRefusal;
+ 
+ typedef struct QiSelectResources
+@@ -224,6 +226,8 @@ typedef struct QiSelectPlanEvidence
+     unsigned int node_count;
+     const QiSelectSourceEvidence *sources;
+     unsigned int source_count;
++    /* Normalized operator payloads and relevant provider execution state. */
++    uint64 structure;
+ } QiSelectPlanEvidence;
+ 
+ typedef struct QiSelectProvider QiSelectProvider;
+@@ -265,8 +269,11 @@ typedef bool (*QiSelectVote)(const QiSelectCandidate *candidate, void *argument)
+  * Preloaded modules prepend static registrations to the rendezvous list.
+  * The engine, build and attestation strings identify a deployed implementation
+  * and its proof rules. A vote is synchronous and precedes every scan and other
+- * observable work. A decline before commitment leaves PostgreSQL runnable.
+- * After commitment, errors retain SQLSTATE and there is no retry in PostgreSQL.
++ * observable work. Approved private materialization may report a resource
++ * completion refusal with the approved plan token and the number of scans
++ * attempted before exposure. It must leave the original PostgreSQL snapshot,
++ * executor and receiver untouched. Committed executions propagate errors with
++ * their SQLSTATE and cannot be retried in PostgreSQL.
+  *
+  * The memory context current during adopt remains live until decline or
+  * cursor close. The provider owns its cursor and copies any borrowed request,
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 3752c75..34244d0 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -122,8 +122,10 @@ struct LocalReadPlanProof {
+ 	QiSelectPlanMeasurements measurements {};
+ 	duckdb::vector<QiSelectPlanNode> nodes;
+ 	duckdb::vector<QiSelectSourceEvidence> sources;
++	uint64 structure = 0;
+ 	uint64 result_rows_upper = 1;
+ 	uint64 scan_chunk_bytes = 0;
++	bool bounded_stream = true;
+ };
+ 
+ using LocalReadPlanVote = bool (*)(const PgDuckdbLocalReadProbeResult &receipt,
+@@ -422,6 +424,10 @@ RecordPostgresScans(const duckdb::PhysicalOperator &node, PgDuckdbLocalReadProbe
+ 	if (physical) {
+ 		physical->nodes.push_back({static_cast<uint64>(node.type) + 1, parent,
+ 		                           static_cast<unsigned int>(children.size()), 0});
++		// Only these operators retain at most a bounded number of chunks.
++		using duckdb::PhysicalOperatorType;
++		physical->bounded_stream &= node.type == PhysicalOperatorType::TABLE_SCAN ||
++		    node.type == PhysicalOperatorType::FILTER || node.type == PhysicalOperatorType::PROJECTION;
+ 	}
+ 	if (node.type == duckdb::PhysicalOperatorType::TABLE_SCAN) {
+ 		const auto &scan = node.Cast<duckdb::PhysicalTableScan>();
+@@ -512,8 +518,36 @@ BoundedVarcharDatum(const FormData_pg_attribute &attribute, uint64 &bytes) {
+ 	return true;
+ }
+ 
++static bool
++OctetLengthSource(const Node *node, const FormData_pg_attribute &attribute) {
++	if (IsA(node, CoerceViaIO)) {
++		// json_out returns the stored text bytes and textin preserves them.
++		// A normalization through jsonb, for example, would not bound them.
++		const auto &cast = *reinterpret_cast<const CoerceViaIO *>(node);
++		Oid output, input, parameter;
++		bool varlena;
++		if (attribute.atttypid != JSONOID || cast.resulttype != TEXTOID) {
++			return false;
++		}
++		getTypeOutputInfo(attribute.atttypid, &output, &varlena);
++		getTypeInputInfo(cast.resulttype, &input, &parameter);
++		if (output != F_JSON_OUT || input != F_TEXTIN || !varlena) {
++			return false;
++		}
++		node = reinterpret_cast<const Node *>(cast.arg);
++	} else if (attribute.atttypid != TEXTOID) {
++		return false;
++	}
++	if (!IsA(node, Var)) {
++		return false;
++	}
++	const auto &variable = *reinterpret_cast<const Var *>(node);
++	return variable.varno == 1 && variable.varlevelsup == 0 && variable.varattno == attribute.attnum &&
++	    variable.vartype == attribute.atttypid && variable.vartypmod == attribute.atttypmod;
++}
++
+ static uint64
+-OctetLengthConstraintBound(const Node *node, AttrNumber attribute) {
++OctetLengthConstraintBound(const Node *node, const FormData_pg_attribute &attribute) {
+ 	if (!node || !IsA(node, OpExpr)) {
+ 		return 0;
+ 	}
+@@ -533,21 +567,15 @@ OctetLengthConstraintBound(const Node *node, AttrNumber attribute) {
+ 	    limit.consttype != INT4OID || limit.constisnull) {
+ 		return 0;
+ 	}
+-	const auto *input = static_cast<const Node *>(linitial(length.args));
+-	if (!IsA(input, Var)) {
+-		return 0;
+-	}
+-	const auto &variable = *reinterpret_cast<const Var *>(input);
+ 	const int64 octets = static_cast<int64>(DatumGetInt32(limit.constvalue)) - (procedure == F_INT4LT);
+-	if (variable.varno != 1 || variable.varlevelsup != 0 || variable.varattno != attribute ||
+-	    variable.vartype != TEXTOID || octets < 0) {
++	if (octets < 0 || !OctetLengthSource(static_cast<const Node *>(linitial(length.args)), attribute)) {
+ 		return 0;
+ 	}
+ 	return static_cast<uint64>(octets) + VARHDRSZ;
+ }
+ 
+ static uint64
+-LocalTextDatumBound(Oid relation, AttrNumber attribute) {
++LocalVarlenaDatumBound(Oid relation, const FormData_pg_attribute *attribute) {
+ 	// Read the version of the constraint visible to the same MVCC snapshot
+ 	// that will read table data. A later validation cannot certify old rows.
+ 	Relation catalog = table_open(ConstraintRelationId, AccessShareLock);
+@@ -568,7 +596,7 @@ LocalTextDatumBound(Oid relation, AttrNumber attribute) {
+ 		auto expression = heap_getattr(tuple, Anum_pg_constraint_conbin, RelationGetDescr(catalog), &is_null);
+ 		if (!is_null) {
+ 			auto *node = static_cast<Node *>(stringToNode(TextDatumGetCString(expression)));
+-			const auto bytes = OctetLengthConstraintBound(node, attribute);
++			const auto bytes = OctetLengthConstraintBound(node, *attribute);
+ 			if (bytes != 0 && (bound == 0 || bytes < bound)) {
+ 				bound = bytes;
+ 			}
+@@ -618,8 +646,7 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 		if (attribute->attlen > 0) {
+ 			datum_bytes = attribute->attlen;
+ 		} else if (!BoundedVarcharDatum(*attribute, datum_bytes)) {
+-			datum_bytes = attribute->atttypid == TEXTOID ?
+-			    PostgresFunctionGuard(LocalTextDatumBound, relid, static_cast<AttrNumber>(index + 1)) : 0;
++			datum_bytes = PostgresFunctionGuard(LocalVarlenaDatumBound, relid, attribute);
+ 			if (datum_bytes == 0) {
+ 				return false;
+ 			}
+@@ -835,13 +862,16 @@ RequiredTableFiltersMatch(const duckdb::TableFilterSet *expected, const duckdb::
+ 	return runtime_hints || after.empty();
+ }
+ 
++enum class LocalReadStartup { SHARED, PRIVATE_NEW, PRIVATE_REUSED };
++
+ class LocalReadAdoption : public LocalReadPreviewContext {
+ public:
+ 	LocalReadAdoption(Snapshot snapshot_p, const Query &query_p,
+ 	                  const List *values_p, const List *origins_p, duckdb::vector<duckdb::Value> bound_slots_p,
+-	                  LocalSelectProof native_proof_p, bool pushdown)
++	                  LocalSelectProof native_proof_p, bool pushdown, LocalReadStartup startup_p)
+ 	    : snapshot(snapshot_p), query(query_p), bound_slots(std::move(bound_slots_p)),
+-	      native_proof(std::move(native_proof_p)), values(values_p), origins(origins_p), allows_pushdown(pushdown), role(GetUserId()),
++	      native_proof(std::move(native_proof_p)), values(values_p), origins(origins_p),
++	      allows_pushdown(pushdown), startup(startup_p), role(GetUserId()),
+ 	      command_id(GetCurrentCommandId(false)), snapshot_command_id(snapshot_p->curcid) {
+ 		receipt.status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 	}
+@@ -856,7 +886,7 @@ public:
+ 	duckdb::unique_ptr<duckdb::PhysicalOperator>
+ 	Choose(duckdb::ClientContext &context, duckdb::PreparedStatementData &candidate,
+ 	       LocalReadPlanVote vote, void *argument) {
+-		if (receipt.committed) {
++		if (plan_token) {
+ 			throw duckdb::InternalException("pg_duckdb local read received a second physical plan");
+ 		}
+ 		LocalReadTransportProof transport;
+@@ -875,6 +905,8 @@ public:
+ 			receipt.status = PGDUCKDB_LOCAL_READ_UNPROVED_SELECT;
+ 			Decline();
+ 		}
++		actual.RecordStructure(static_cast<uint64>(startup));
++		physical.structure = actual.structure;
+ 		AttestOutputTransport(query, bound_slots, candidate, selected_scans, actual, receipt, transport);
+ 		if (!receipt.transport_attested) {
+ 			Decline();
+@@ -900,7 +932,6 @@ public:
+ 		}
+ 		types = candidate.types;
+ 		plan_token = &candidate;
+-		receipt.committed = true;
+ 		return collector;
+ 	}
+ 
+@@ -909,7 +940,7 @@ public:
+ 			throw duckdb::InterruptException();
+ 		}
+ 		const auto scan = std::find(selected_scans.begin(), selected_scans.end(), input.op.get());
+-		if (!receipt.committed || scan == selected_scans.end() ||
++		if (!plan_token || scan == selected_scans.end() ||
+ 		    std::find(initialized_scans.begin(), initialized_scans.end(), *scan) != initialized_scans.end() ||
+ 		    input.bind_data.get() != (*scan)->bind_data.get() ||
+ 		    input.column_indexes != (*scan)->column_ids || input.projection_ids != (*scan)->projection_ids ||
+@@ -954,6 +985,7 @@ private:
+ 	const List *const values;
+ 	const List *const origins;
+ 	const bool allows_pushdown;
++	const LocalReadStartup startup;
+ 	const Oid role;
+ 	const CommandId command_id;
+ 	const CommandId snapshot_command_id;
+@@ -1090,7 +1122,7 @@ CanInitializeLocalRead() {
+ }
+ 
+ static duckdb::DuckDB *
+-LocalReadColdDatabase() {
++LocalReadColdDatabase(LocalReadStartup &startup) {
+ 	static duckdb::unique_ptr<duckdb::DuckDB> local;
+ 	static int memory_mb = 0;
+ 
+@@ -1098,6 +1130,7 @@ LocalReadColdDatabase() {
+ 		return nullptr;
+ 	}
+ 	if (local && memory_mb == duckdb_maximum_memory) {
++		startup = LocalReadStartup::PRIVATE_REUSED;
+ 		return local.get();
+ 	}
+ 	// This instance owns only an in-memory PostgreSQL catalog attachment.
+@@ -1118,6 +1151,7 @@ LocalReadColdDatabase() {
+ 	DuckDBQueryOrThrow(attach, "ATTACH DATABASE ':memory:' AS pgduckdb (TYPE pgduckdb)");
+ 	local = std::move(database);
+ 	memory_mb = duckdb_maximum_memory;
++	startup = LocalReadStartup::PRIVATE_NEW;
+ 	return local.get();
+ }
+ 
+@@ -1263,7 +1297,7 @@ InspectFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResu
+ 
+ static PgDuckdbLocalReadCursor *
+ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot, LocalReadPlanVote vote,
+-      void *argument, PgDuckdbLocalReadProbeResult *output, bool streaming) {
++      void *argument, PgDuckdbLocalReadProbeResult *output, const bool *streaming, const void **failed_plan) {
+ 	*output = {};
+ 	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
+ 	const bool qualified = !OidIsValid(relation);
+@@ -1296,8 +1330,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		return nullptr;
+ 	}
+ 	duckdb::DuckDB *database;
++	auto startup = LocalReadStartup::SHARED;
+ 	try {
+-		database = shared ? &DuckDBManager::Get().GetDatabase() : LocalReadColdDatabase();
++		database = shared ? &DuckDBManager::Get().GetDatabase() : LocalReadColdDatabase(startup);
+ 	} catch (const duckdb::Exception &error) {
+ 		const auto type = duckdb::ErrorData(error).Type();
+ 		if (!IsLocalReadPlanningRefusal(type)) {
+@@ -1318,84 +1353,108 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	auto cursor = duckdb::make_uniq<PgDuckdbLocalReadCursor>();
+ 	SetLocalReadRelations(context, native_proof.relations);
+ 	auto choice = duckdb::make_shared_ptr<LocalReadAdoption>(snapshot, *query, values, origins, std::move(bound_slots),
+-	                                                       std::move(native_proof), !OidIsValid(relation));
++	                                                       std::move(native_proof), qualified, startup);
+ 	context.registered_state->Insert(LOCAL_READ_PREVIEW_CONTEXT, choice);
+ 	auto &config = duckdb::ClientConfig::GetConfig(context);
+ 	config.get_result_collector = [choice, vote, argument](duckdb::ClientContext &ctx,
+ 	                                                      duckdb::PreparedStatementData &candidate) {
+ 		return choice->Choose(ctx, candidate, vote, argument);
+ 	};
+-	cursor->result = connection->Submit(std::move(statement));
+-	config.get_result_collector = nullptr;
+-	*output = choice->receipt;
+-	output->no_shared_transaction = !shared || !shared->context->transaction.HasActiveTransaction();
+-	if (!output->committed) {
++	const auto copy_receipt = [&] {
++		*output = choice->receipt;
++		output->no_shared_transaction = !shared || !shared->context->transaction.HasActiveTransaction();
++	};
++	const auto can_fall_back = [&] {
++		return failed_plan && choice->plan_token && streaming && !*streaming && !LocalReadInterruptPending();
++	};
++	const auto resource_completion = [&]() -> PgDuckdbLocalReadCursor * {
++		copy_receipt();
++		output->status = PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION;
++		*failed_plan = choice->plan_token;
++		return nullptr;
++	};
++	try {
++		cursor->result = connection->Submit(std::move(statement));
++		config.get_result_collector = nullptr;
++		copy_receipt();
+ 		if (LocalReadInterruptPending()) {
++			connection->Interrupt();
+ 			return nullptr;
+ 		}
+-		if (!cursor->result->HasError()) {
+-			throw duckdb::InternalException("pg_duckdb local read bypassed its decision");
++		if (!choice->plan_token) {
++			if (!cursor->result->HasError()) {
++				throw duckdb::InternalException("pg_duckdb local read bypassed its decision");
++			}
++			const bool stopped = output->stopped_before_execution &&
++			    cursor->result->GetError().find(PROBE_STOP) != std::string::npos;
++			if (!stopped && !IsLocalReadPlanningRefusal(cursor->result->GetErrorType())) {
++				cursor->result->ThrowError();
++			}
++			return nullptr;
+ 		}
+-		const bool stopped = output->stopped_before_execution &&
+-		    cursor->result->GetError().find(PROBE_STOP) != std::string::npos;
+-		if (!stopped && !IsLocalReadPlanningRefusal(cursor->result->GetErrorType())) {
++		if (cursor->result->HasError()) {
+ 			cursor->result->ThrowError();
+ 		}
+-		return nullptr;
+-	}
+-	if (cursor->result->HasError() && !LocalReadInterruptPending()) {
+-		cursor->result->ThrowError();
+-	}
+-	if (streaming && !LocalReadInterruptPending()) {
+-		cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
+-		cursor->connection = std::move(connection);
+-		cursor->scan_memory = CurrentMemoryContext;
+-		cursor->scan_owner = CurrentResourceOwner;
+-		cursor->decision = choice;
+-		cursor->plan_token = choice->plan_token;
+-		cursor->types = std::move(choice->types);
+-		cursor->destination.assign(output->destination, output->destination + output->columns);
+-		return cursor.release();
+-	}
+-	cursor->result->Materialize();
+-	bool finished = false;
+-	while (!LocalReadInterruptPending()) {
+-		ServiceLocalReadSignals();
+-		const auto state = cursor->result->ExecuteTask();
+-		if (duckdb::IsTerminal(state)) {
+-			finished = state == duckdb::QueryResultState::FINISHED;
+-			break;
++		if (streaming && *streaming) {
++			cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
++			cursor->connection = std::move(connection);
++			cursor->scan_memory = CurrentMemoryContext;
++			cursor->scan_owner = CurrentResourceOwner;
++			cursor->decision = choice;
++		} else {
++			cursor->result->Materialize();
++			bool finished = false;
++			while (!LocalReadInterruptPending()) {
++				ServiceLocalReadSignals();
++				const auto state = cursor->result->ExecuteTask();
++				if (duckdb::IsTerminal(state)) {
++					finished = state == duckdb::QueryResultState::FINISHED;
++					break;
++				}
++				if (state == duckdb::QueryResultState::NO_TASKS_AVAILABLE ||
++				    state == duckdb::QueryResultState::BLOCKED) {
++					cursor->result->WaitForTask();
++				}
++			}
++			if (LocalReadInterruptPending()) {
++				connection->Interrupt();
++				cursor->result->Close();
++				return nullptr;
++			}
++			if (cursor->result->HasError()) {
++				cursor->result->ThrowError();
++			}
++			copy_receipt();
++			if (!output->no_shared_transaction || context.transaction.HasActiveTransaction() || !finished) {
++				throw duckdb::InternalException("pg_duckdb local read did not complete materialization");
++			}
+ 		}
+-		if (state == duckdb::QueryResultState::NO_TASKS_AVAILABLE ||
+-		    state == duckdb::QueryResultState::BLOCKED) {
+-			cursor->result->WaitForTask();
++	} catch (const duckdb::Exception &error) {
++		// PostgreSQL scan errors are EXECUTOR exceptions and retain their SQLSTATE.
++		if (duckdb::ErrorData(error).Type() != duckdb::ExceptionType::OUT_OF_MEMORY || !can_fall_back()) {
++			throw;
+ 		}
+-	}
+-	if (LocalReadInterruptPending()) {
+-		connection->Interrupt();
+-		cursor->result->Close();
+-		return nullptr;
+-	}
+-	if (cursor->result->HasError()) {
+-		cursor->result->ThrowError();
+-	}
+-	*output = choice->receipt;
+-	output->no_shared_transaction = !shared || !shared->context->transaction.HasActiveTransaction();
+-	if (!output->no_shared_transaction ||
+-	    context.transaction.HasActiveTransaction() || !finished) {
+-		throw duckdb::InternalException("pg_duckdb local read did not complete its committed query");
++		return resource_completion();
++	} catch (const std::bad_alloc &) {
++		if (!can_fall_back()) {
++			throw;
++		}
++		return resource_completion();
+ 	}
+ 	cursor->types = std::move(choice->types);
+ 	cursor->destination.assign(output->destination, output->destination + output->columns);
+ 	cursor->plan_token = choice->plan_token;
+ 	cursor->scan_initializations = output->scan_initializations;
++	output->committed = true;
+ 	return cursor.release();
+ }
+ 
+ static PgDuckdbLocalReadCursor *
+ AdoptLocalRead(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot,
+-               LocalReadPlanVote vote, void *argument, PgDuckdbLocalReadProbeResult *output, bool streaming) {
+-	auto *cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument, output, streaming);
++               LocalReadPlanVote vote, void *argument, PgDuckdbLocalReadProbeResult *output,
++               const bool *streaming = nullptr, const void **failed_plan = nullptr) {
++	auto *cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument,
++	                                       output, streaming, failed_plan);
+ 	if (LocalReadInterruptPending()) {
+ 		delete cursor;
+ 		CHECK_FOR_INTERRUPTS();
+@@ -1424,7 +1483,7 @@ AdoptFromPostgres(Query *query, const List *values, Oid relation, Snapshot snaps
+ 		*output = {};
+ 		return nullptr;
+ 	}
+-	return AdoptLocalRead(query, values, NIL, relation, snapshot, vote ? VoteLegacy : nullptr, &legacy, output, false);
++	return AdoptLocalRead(query, values, NIL, relation, snapshot, vote ? VoteLegacy : nullptr, &legacy, output);
+ }
+ 
+ static bool
+@@ -1929,6 +1988,7 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	auto &approval = *static_cast<QualifiedReadVote *>(argument);
+ 	const auto &request = approval.request;
+ 	QiSelectResources resources {};
++	approval.streaming &= physical.bounded_stream;
+ 	if (!LocalReadResources(approval, facts, transport, physical, context, resources)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+ 		return false;
+@@ -1981,7 +2041,7 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	const QiSelectPlanEvidence plan_evidence = {
+ 	    QI_SELECT_PLAN_EVIDENCE_VERSION, &plan, approval.provider.build, approval.provider.attestation,
+ 	    physical.nodes.data(), static_cast<unsigned int>(physical.nodes.size()),
+-	    physical.sources.data(), static_cast<unsigned int>(physical.sources.size()),
++	    physical.sources.data(), static_cast<unsigned int>(physical.sources.size()), physical.structure,
+ 	};
+ 	const QiSelectCandidate candidate = {
+ 	    &request, &approval.provider, &plan, fingerprint ? fingerprint : 1,
+@@ -2053,10 +2113,11 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	                             bindings.operations, bindings.slots};
+ 	PgDuckdbLocalReadProbeResult result {};
+ 	receipt->refusal = QI_SELECT_REFUSAL_NONE;
++	const void *failed_plan = nullptr;
+ 	auto *cursor = AdoptLocalRead(query, bindings.slots, bindings.origins, InvalidOid, request->snapshot,
+-	                             VoteQualified, &approval, &result, streaming);
++	                             VoteQualified, &approval, &result, &approval.streaming, &failed_plan);
+ 	receipt->committed = result.committed;
+-	receipt->plan_token = cursor ? cursor->plan_token : nullptr;
++	receipt->plan_token = cursor ? cursor->plan_token : failed_plan;
+ 	receipt->initialized_scans = result.scan_initializations;
+ 	if (receipt->refusal == QI_SELECT_REFUSAL_NONE && !cursor) {
+ 		switch (result.status) {
+@@ -2068,6 +2129,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 			    QI_SELECT_REFUSAL_TRANSPORT : QI_SELECT_REFUSAL_PLAN;
+ 			break;
+ 		case PGDUCKDB_LOCAL_READ_UNPROVED_SELECT: receipt->refusal = QI_SELECT_REFUSAL_SEMANTICS; break;
++		case PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_RESOURCE_COMPLETION; break;
+ 		}
+ 	}
+ 	return cursor;
+@@ -2106,7 +2168,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.20", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.21", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
+index a47c8df..a0a5fd3 100644
+--- a/src/pgduckdb_local_select_proof.cpp
++++ b/src/pgduckdb_local_select_proof.cpp
+@@ -527,16 +527,24 @@ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &s
+ 	if (++state.nodes > 2048 || depth == 48) {
+ 		return false;
+ 	}
++	state.proof.RecordStructure(static_cast<uint64>(expression.GetExpressionClass()));
++	state.proof.RecordStructure(static_cast<uint64>(expression.GetExpressionType()));
++	state.proof.RecordStructure(std::hash<duckdb::string> {}(expression.GetReturnType().ToString()));
+ 	switch (expression.GetExpressionClass()) {
+ 	case duckdb::ExpressionClass::BOUND_REF:
++		state.proof.RecordStructure(expression.Cast<duckdb::BoundReferenceExpression>().Index());
++		return true;
+ 	case duckdb::ExpressionClass::BOUND_CONSTANT:
++		state.proof.RecordStructure(expression.Cast<duckdb::BoundConstantExpression>().GetValue().IsNull());
+ 		return true;
+ 	case duckdb::ExpressionClass::BOUND_CONJUNCTION: {
+ 		const auto kind = expression.GetExpressionType();
+ 		if (kind != duckdb::ExpressionType::CONJUNCTION_AND && kind != duckdb::ExpressionType::CONJUNCTION_OR) {
+ 			return false;
+ 		}
+-		for (const auto &child : expression.Cast<duckdb::BoundConjunctionExpression>().GetChildren()) {
++		const auto &children = expression.Cast<duckdb::BoundConjunctionExpression>().GetChildren();
++		state.proof.RecordStructure(children.size());
++		for (const auto &child : children) {
+ 			if (!CheckBoundExpression(*child, state, depth + 1)) {
+ 				return false;
+ 			}
+@@ -587,6 +595,9 @@ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &s
+ 		    call.GetOrderBys() || call.GetReturnType() != duckdb::LogicalType::BIGINT) {
+ 			return false;
+ 		}
++		state.proof.RecordStructure(args.size());
++		state.proof.RecordStructure(call.IsDistinct());
++		state.proof.RecordStructure(static_cast<bool>(call.GetFilter()));
+ 		if (call.IsDistinct()) {
+ 			if (args.empty() || SignedWidth(args[0]->GetReturnType()) == 0) {
+ 				return false;
+@@ -836,6 +847,7 @@ ProveLocalPushedFilters(const duckdb::PhysicalTableScan &scan, Oid relation, Loc
+ 		if (attribute >= scan.returned_types.size() || attribute >= PG_INT16_MAX) {
+ 			return false;
+ 		}
++		state.proof.RecordStructure(attribute);
+ 		duckdb::BoundReferenceExpression reference(scan.returned_types[attribute], 0);
+ 		const auto predicate = entry.Filter().ToExpression(reference);
+ 		PhysicalOutput input;
+@@ -859,6 +871,8 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ 	    join.condition_types.size() != join.conditions.size()) {
+ 		return false;
+ 	}
++	state.proof.RecordStructure(static_cast<uint64>(join.join_type));
++	state.proof.RecordStructure(join.conditions.size());
+ 	for (const auto &condition : join.conditions) {
+ 		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+ 			return false;
+@@ -889,9 +903,11 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ 		if (column >= left.columns.size()) {
+ 			return false;
+ 		}
++		state.proof.RecordStructure(column);
+ 		output.columns.push_back(left.columns[column]);
+ 	}
+ 	for (const auto column : join.rhs_output_columns.col_idxs) {
++		state.proof.RecordStructure(column);
+ 		if (column < join.conditions.size()) {
+ 			const auto *source = ReferencedOutput(join.conditions[column].GetRHS(), right);
+ 			if (!source) {
+@@ -904,6 +920,7 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ 			    join.payload_columns.col_idxs[payload] >= right.columns.size()) {
+ 				return false;
+ 			}
++			state.proof.RecordStructure(join.payload_columns.col_idxs[payload]);
+ 			output.columns.push_back(right.columns[join.payload_columns.col_idxs[payload]]);
+ 		}
+ 	}
+@@ -913,10 +930,12 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ }
+ 
+ static bool
+-ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &input, PhysicalOutput &output) {
++ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &input, LocalPhysicalProof &state,
++                   PhysicalOutput &output) {
+ 	if (sort.is_index_sort || input.scalar || input.deduplicated || sort.orders.empty() || !input.order.empty()) {
+ 		return false;
+ 	}
++	state.proof.RecordStructure(sort.orders.size());
+ 	for (const auto &order : sort.orders) {
+ 		const auto *column = ReferencedOutput(*order.expression, input);
+ 		const auto &type = order.expression->GetReturnType();
+@@ -928,6 +947,10 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
+ 		     order.null_order != duckdb::OrderByNullType::NULLS_LAST)) {
+ 			return false;
+ 		}
++		state.proof.RecordStructure(column->relation);
++		state.proof.RecordStructure(column->attribute);
++		state.proof.RecordStructure(static_cast<uint64>(order.type));
++		state.proof.RecordStructure(static_cast<uint64>(order.null_order));
+ 		output.order.push_back({column->relation, column->attribute, order.type == duckdb::OrderType::DESCENDING,
+ 		                         order.null_order == duckdb::OrderByNullType::NULLS_FIRST});
+ 	}
+@@ -938,6 +961,7 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
+ 			if (projection >= input.columns.size()) {
+ 				return false;
+ 			}
++			state.proof.RecordStructure(projection);
+ 			output.columns.push_back(input.columns[projection]);
+ 		}
+ 	}
+@@ -954,6 +978,8 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 	}
+ 	using duckdb::PhysicalOperatorType;
+ 	const auto children = node.GetChildren();
++	state.proof.RecordStructure(static_cast<uint64>(node.type));
++	state.proof.RecordStructure(children.size());
+ 
+ 	if (node.type == PhysicalOperatorType::TABLE_SCAN) {
+ 		const auto &scan = node.Cast<duckdb::PhysicalTableScan>();
+@@ -963,6 +989,11 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 		}
+ 		output.sources.push_back(&scan);
+ 		const auto relation = RelationGetRelid(scan.bind_data->Cast<PostgresScanFunctionData>().rel);
++		state.proof.RecordStructure(relation);
++		state.proof.RecordStructure(scan.column_ids.size());
++		for (const auto &column : scan.column_ids) {
++			state.proof.RecordStructure(column.GetPrimaryIndex());
++		}
+ 		for (duckdb::idx_t index = 0; index < node.GetTypes().size(); ++index) {
+ 			if (scan.function.filter_prune && index >= scan.projection_ids.size()) {
+ 				return false;
+@@ -972,6 +1003,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 				return false;
+ 			}
+ 			const auto column = scan.column_ids[visible].GetPrimaryIndex();
++			state.proof.RecordStructure(visible);
+ 			LocalCountOutput proof;
+ 			if (column != UINT64_MAX) {
+ 				proof.attribute = static_cast<AttrNumber>(column + 1);
+@@ -1039,7 +1071,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 	}
+ 	switch (node.type) {
+ 	case PhysicalOperatorType::ORDER_BY:
+-		return ProvePhysicalOrder(node.Cast<duckdb::PhysicalOrder>(), input, output);
++		return ProvePhysicalOrder(node.Cast<duckdb::PhysicalOrder>(), input, state, output);
+ 
+ 	case PhysicalOperatorType::PROJECTION:
+ 		for (const auto &expression : node.Cast<duckdb::PhysicalProjection>().select_list) {
+@@ -1139,7 +1171,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 			const auto *argument = ReferencedOutput(expression, input);
+ 			const auto type = expression.GetReturnType();
+ 			auto key = PhysicalPredicateSignature(expression, input);
+-			if (!argument || argument->count || key.empty() ||
++			if (!argument || argument->count || key.empty() || !CheckBoundExpression(expression, state, 0) ||
+ 			    group.grouping_sets[0].find(duckdb::ProjectionIndex(i)) == group.grouping_sets[0].end() ||
+ 			    (type != duckdb::LogicalType::BOOLEAN && SignedWidth(type) == 0)) {
+ 				return false;
+-- 
+2.34.1
+

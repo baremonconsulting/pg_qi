@@ -1,0 +1,261 @@
+From aa8e87602b5ea40cc4cd3ccf63bdd4c722811b0a Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 00:15:39 +0000
+Subject: [PATCH 12/41] Prove visible ordering and read-only repeatable
+ snapshots for local SELECTs
+
+---
+ .../pgduckdb/pgduckdb_local_select_proof.hpp  |  13 +++
+ src/pgduckdb_local_read.cpp                   |   4 +-
+ src/pgduckdb_local_select_proof.cpp           | 100 ++++++++++++++++--
+ 3 files changed, 104 insertions(+), 13 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+index fdb185e..cf43305 100644
+--- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
++++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+@@ -23,6 +23,18 @@ struct LocalCountOutput {
+ 	duckdb::string predicate {};
+ };
+ 
++struct LocalSelectOrder {
++	Oid relation;
++	AttrNumber attribute;
++	bool descending;
++	bool nulls_first;
++
++	bool operator==(const LocalSelectOrder &other) const {
++		return relation == other.relation && attribute == other.attribute &&
++		    descending == other.descending && nulls_first == other.nulls_first;
++	}
++};
++
+ struct LocalSelectProof {
+ 	unsigned int aggregates = 0;
+ 	unsigned int distinct_aggregates = 0;
+@@ -30,6 +42,7 @@ struct LocalSelectProof {
+ 	duckdb::vector<LocalCountOutput> outputs {};
+ 	duckdb::vector<Oid> relations {};
+ 	duckdb::vector<LocalPredicate> predicates {};
++	duckdb::vector<LocalSelectOrder> order {};
+ 	duckdb::vector<std::pair<const duckdb::PhysicalTableScan *, LocalPredicate>> pushdowns {};
+ };
+ 
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 4f41850..66a3635 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -1051,7 +1051,7 @@ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, LocalRe
+ 	// This single-threaded feasibility route requires an already warm instance.
+ 	if (!snapshot || !ActiveSnapshotSet() || GetActiveSnapshot() != snapshot ||
+ 	    !vote || IsInParallelMode() || IsParallelWorker() || RecoveryInProgress() ||
+-	    XactIsoLevel != XACT_READ_COMMITTED ||
++	    (XactIsoLevel != XACT_READ_COMMITTED && !(XactReadOnly && XactIsoLevel == XACT_REPEATABLE_READ)) ||
+ 	    GetDatabaseEncoding() != PG_UTF8 ||
+ 	    TransactionIdIsValid(GetTopTransactionIdIfAny()) ||
+ 	    (!XactReadOnly && IsTransactionBlock()) ||
+@@ -1722,7 +1722,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.12", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.13", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
+index fce065b..a47c8df 100644
+--- a/src/pgduckdb_local_select_proof.cpp
++++ b/src/pgduckdb_local_select_proof.cpp
+@@ -6,6 +6,7 @@
+ #include "duckdb/execution/operator/aggregate/physical_ungrouped_aggregate.hpp"
+ #include "duckdb/execution/operator/filter/physical_filter.hpp"
+ #include "duckdb/execution/operator/join/physical_hash_join.hpp"
++#include "duckdb/execution/operator/order/physical_order.hpp"
+ #include "duckdb/execution/operator/projection/physical_projection.hpp"
+ #include "duckdb/execution/operator/set/physical_cte.hpp"
+ #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+@@ -31,6 +32,7 @@ extern "C" {
+ #include "catalog/pg_type_d.h"
+ #include "miscadmin.h"
+ #include "nodes/nodeFuncs.h"
++#include "optimizer/optimizer.h"
+ #include "parser/parse_relation.h"
+ #include "utils/fmgroids.h"
+ #include "utils/lsyscache.h"
+@@ -99,21 +101,23 @@ NativeComparison(Oid operation, bool text) {
+ #undef LOCAL_INTEGER_COMPARISONS
+ 
+ static ExpressionType
+-NativeComparison(const OpExpr &call) {
+-	const auto integer = NativeComparison(call.opno, false);
+-	if (integer != ExpressionType::INVALID) {
+-		return integer;
+-	}
+-	bool bytewise = call.inputcollid == C_COLLATION_OID;
++NativeCollatedComparison(Oid operation, Oid collation) {
++	bool bytewise = collation == C_COLLATION_OID;
+ #ifdef POSIX_COLLATION_OID
+-	bytewise = bytewise || call.inputcollid == POSIX_COLLATION_OID;
++	bytewise = bytewise || collation == POSIX_COLLATION_OID;
+ #endif
+ 	if (bytewise) {
+-		return NativeComparison(call.opno, true);
++		return NativeComparison(operation, true);
+ 	}
+ 	return ExpressionType::INVALID;
+ }
+ 
++static ExpressionType
++NativeComparison(const OpExpr &call) {
++	const auto integer = NativeComparison(call.opno, false);
++	return integer != ExpressionType::INVALID ? integer : NativeCollatedComparison(call.opno, call.inputcollid);
++}
++
+ struct NativeLocalSelect {
+ 	const Query *query;
+ 	LocalSelectProof proof {};
+@@ -361,12 +365,45 @@ ProveLocalFrom(const Node *node, NativeLocalSelect &state, unsigned int depth) {
+ 	return true;
+ }
+ 
++static bool
++ProveNativeOrder(const Query &query, LocalSelectProof &proof) {
++	ListCell *cell;
++	foreach (cell, query.sortClause) {
++		const auto &sort = *static_cast<const SortGroupClause *>(lfirst(cell));
++		const auto *target = get_sortgroupref_tle(sort.tleSortGroupRef, query.targetList);
++		if (!IsA(target->expr, Var)) {
++			return false;
++		}
++		const auto &column = *reinterpret_cast<const Var *>(target->expr);
++		const auto ordering = OidIsValid(column.varcollid) ?
++		    NativeCollatedComparison(sort.sortop, column.varcollid) : NativeComparison(sort.sortop, false);
++		LocalSelectOrder key {};
++		if ((ordering != ExpressionType::COMPARE_LESSTHAN && ordering != ExpressionType::COMPARE_GREATERTHAN) ||
++		    !ResolveLocalColumn(query, column, key.relation, key.attribute)) {
++			return false;
++		}
++		key.descending = ordering == ExpressionType::COMPARE_GREATERTHAN;
++		key.nulls_first = sort.nulls_first;
++		proof.order.push_back(key);
++	}
++	// Rows tied on all sort keys must have identical visible values.
++	for (const auto &output : proof.outputs) {
++		if (output.count || (output.attribute > 0 &&
++		    std::none_of(proof.order.begin(), proof.order.end(), [&](const LocalSelectOrder &key) {
++			    return key.relation == output.relation && key.attribute == output.attribute;
++		    }))) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ bool
+ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 	if (query->commandType != CMD_SELECT || query->utilityStmt || query->hasRowSecurity || query->hasForUpdate ||
+ 	    query->hasModifyingCTE || query->hasTargetSRFs || query->hasSubLinks || query->rowMarks != NIL ||
+ 	    query->cteList != NIL || query->setOperations || query->havingQual || query->groupClause != NIL ||
+-	    query->groupingSets != NIL || query->windowClause != NIL || query->sortClause != NIL ||
++	    query->groupingSets != NIL || query->windowClause != NIL ||
+ 	    query->distinctClause != NIL || query->limitOffset || query->limitCount || !query->jointree ||
+ 	    query->targetList == NIL) {
+ 		return false;
+@@ -418,7 +455,8 @@ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 		}
+ 		state.proof.outputs.push_back(output);
+ 	}
+-	if (covered_counts != state.proof.aggregates) {
++	if (covered_counts != state.proof.aggregates ||
++	    (query->sortClause != NIL && !ProveNativeOrder(*query, state.proof))) {
+ 		return false;
+ 	}
+ 	state.proof.scalar = covered_counts > 0;
+@@ -447,6 +485,7 @@ struct PhysicalOutput {
+ 	duckdb::vector<LocalCountOutput> columns {};
+ 	duckdb::vector<duckdb::string> distinct_keys {};
+ 	duckdb::vector<const duckdb::PhysicalTableScan *> sources {};
++	duckdb::vector<LocalSelectOrder> order {};
+ 	bool scalar = false;
+ 	bool deduplicated = false;
+ 	bool from_cte = false;
+@@ -873,6 +912,40 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ 	return output.columns.size() == join.GetTypes().size();
+ }
+ 
++static bool
++ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &input, PhysicalOutput &output) {
++	if (sort.is_index_sort || input.scalar || input.deduplicated || sort.orders.empty() || !input.order.empty()) {
++		return false;
++	}
++	for (const auto &order : sort.orders) {
++		const auto *column = ReferencedOutput(*order.expression, input);
++		const auto &type = order.expression->GetReturnType();
++		const bool bytewise = type.id() == duckdb::LogicalTypeId::VARCHAR && !type.IsJSONType() &&
++		    duckdb::StringType::GetCollation(type).empty();
++		if (!column || column->count || column->attribute <= 0 || (SignedWidth(type) == 0 && !bytewise) ||
++		    (order.type != duckdb::OrderType::ASCENDING && order.type != duckdb::OrderType::DESCENDING) ||
++		    (order.null_order != duckdb::OrderByNullType::NULLS_FIRST &&
++		     order.null_order != duckdb::OrderByNullType::NULLS_LAST)) {
++			return false;
++		}
++		output.order.push_back({column->relation, column->attribute, order.type == duckdb::OrderType::DESCENDING,
++		                         order.null_order == duckdb::OrderByNullType::NULLS_FIRST});
++	}
++	if (sort.projections.empty()) {
++		output.columns = input.columns;
++	} else {
++		for (const auto projection : sort.projections) {
++			if (projection >= input.columns.size()) {
++				return false;
++			}
++			output.columns.push_back(input.columns[projection]);
++		}
++	}
++	output.sources = input.sources;
++	output.from_cte = input.from_cte;
++	return output.columns.size() == sort.GetTypes().size();
++}
++
+ static bool
+ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &state, unsigned int depth,
+                       PhysicalOutput &output) {
+@@ -965,6 +1038,9 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 		return false;
+ 	}
+ 	switch (node.type) {
++	case PhysicalOperatorType::ORDER_BY:
++		return ProvePhysicalOrder(node.Cast<duckdb::PhysicalOrder>(), input, output);
++
+ 	case PhysicalOperatorType::PROJECTION:
+ 		for (const auto &expression : node.Cast<duckdb::PhysicalProjection>().select_list) {
+ 			if (!CheckBoundExpression(*expression, state, 0)) {
+@@ -983,6 +1059,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 		output.deduplicated = input.deduplicated;
+ 		output.distinct_keys = std::move(input.distinct_keys);
+ 		output.sources = std::move(input.sources);
++		output.order = std::move(input.order);
+ 		output.from_cte = input.from_cte;
+ 		return true;
+ 
+@@ -1117,7 +1194,7 @@ ProveLocalSelectPlan(const duckdb::PhysicalOperator &root,
+ 	PhysicalOutput output;
+ 	if (!CheckPhysicalOperator(root, state, 0, output) || output.scalar != native.scalar ||
+ 	    output.deduplicated || output.columns.size() != native.outputs.size() ||
+-	    output.sources.size() != scans.size()) {
++	    output.sources.size() != scans.size() || output.order != native.order) {
+ 		return false;
+ 	}
+ 	duckdb::vector<std::pair<duckdb::string, LocalPredicate>> native_filters;
+@@ -1163,6 +1240,7 @@ ProveLocalSelectPlan(const duckdb::PhysicalOperator &root,
+ 	}
+ 	result = std::move(state.proof);
+ 	result.outputs = std::move(output.columns);
++	result.order = std::move(output.order);
+ 	result.scalar = output.scalar;
+ 	return true;
+ }
+-- 
+2.34.1
+

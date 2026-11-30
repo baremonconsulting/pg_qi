@@ -1,0 +1,184 @@
+From 268d7f546884810262ac816b7dda6444d43eb914 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 10:11:21 +0000
+Subject: [PATCH 23/41] Bound streamed units by DuckDB's own allocation
+ accounting
+
+The stream declaration assumed that a buffered unit holds one vector of
+PostgreSQL-sized rows. DuckDB counts a unit by its allocations, and a string
+heap's arena blocks double, so a vector of 1400-byte strings counted 4.2 MB
+against a 3.1 MB estimate.
+
+A unit's bound now counts each column's fixed-width values and validity mask,
+and at most 4 KiB plus four times the string bytes for its heap, because the
+blocks double. Nested results are not streamed. DuckDB's queue is capped at one
+unit's bound, so it holds at most two units. Each producer thread parks at most
+one more, and the cursor keeps the unit it is copying. The declared result
+bytes cover all of these. Closing a stream compares DuckDB's peak with the
+declared bound.
+---
+ src/pgduckdb_local_read.cpp | 88 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 71 insertions(+), 17 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 95e23f1..0b5dacd 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -108,9 +108,9 @@ struct PgDuckdbLocalReadCursor {
+ 	MemoryContext scan_memory = nullptr;
+ 	ResourceOwner scan_owner = nullptr;
+ 	unsigned int scan_initializations = 0;
+-	// DuckDB's buffer of a streaming result, and the bytes the provider declared for it.
++	// DuckDB's buffer of a streaming result, and the bound the provider declared for its peak.
+ 	duckdb::shared_ptr<duckdb::BufferedData> stream_buffer {};
+-	uint64 declared_stream_buffer_bytes = 0;
++	uint64 declared_stream_peak_bytes = 0;
+ };
+ 
+ namespace pgduckdb {
+@@ -1977,7 +1977,7 @@ struct QualifiedReadVote {
+ 	bool streaming;
+ 	const List *operations;
+ 	const List *values;
+-	uint64 stream_buffer_bytes = 0;
++	uint64 stream_peak_bytes = 0;
+ };
+ 
+ static bool
+@@ -2030,10 +2030,54 @@ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 variabl
+ 	return true;
+ }
+ 
++// DuckDB counts a streamed unit by its allocations: each column's fixed-width values and validity mask,
++// and the arena blocks of its string heap. The blocks double from 4 KiB, so a heap of at most `rows`
++// strings of at most L bytes allocates at most 4 KiB + 4 * rows * L. Transport keeps string bytes, so
++// L is the PostgreSQL datum bound. Nested results are not streamed.
++static bool
++LocalStreamUnitBound(const QueryDesc &executor, const duckdb::vector<duckdb::LogicalType> &types, uint64 rows,
++                     uint64 variable_bytes, uint64 &bytes) {
++	const auto columns = executor.tupDesc->natts;
++	if (types.size() != static_cast<duckdb::idx_t>(columns) || rows == 0 || rows > STANDARD_VECTOR_SIZE) {
++		return false;
++	}
++	bytes = 0;
++	for (int slot = 0; slot < columns; ++slot) {
++		const auto physical = types[slot].InternalType();
++		if (physical != duckdb::PhysicalType::VARCHAR && !duckdb::TypeIsConstantSize(physical)) {
++			return false;
++		}
++		uint64 column = duckdb::GetTypeIdSize(physical) * rows + duckdb::ValidityMask::ValidityMaskSize(rows);
++		if (physical == duckdb::PhysicalType::VARCHAR) {
++			const auto &attribute = *TupleDescAttr(executor.tupDesc, slot);
++			uint64 datum_bytes;
++			if (attribute.attlen > 0) {
++				datum_bytes = attribute.attlen;
++			} else if (attribute.attlen != -1) {
++				return false;
++			} else if (!BoundedVarcharDatum(attribute, datum_bytes)) {
++				datum_bytes = variable_bytes;
++			}
++			if (datum_bytes > duckdb::string_t::INLINE_LENGTH) {
++				if (datum_bytes > (PG_UINT64_MAX - 4096) / (4 * rows)) {
++					return false;
++				}
++				column += 4096 + 4 * rows * datum_bytes;
++			}
++		}
++		if (column > PG_UINT64_MAX - bytes) {
++			return false;
++		}
++		bytes += column;
++	}
++	return true;
++}
++
+ static bool
+ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
+                    const LocalReadTransportProof &transport, const LocalReadPlanProof &physical,
+-                   duckdb::ClientContext &context, QiSelectResources &resources, uint64 &stream_buffer_bytes) {
++                   const duckdb::vector<duckdb::LogicalType> &types, duckdb::ClientContext &context,
++                   QiSelectResources &resources, uint64 &stream_buffer_bytes, uint64 &stream_peak_bytes) {
+ 	auto &buffers = duckdb::BufferManager::GetBufferManager(context);
+ 	const uint64 memory_limit = buffers.GetMaxMemory();
+ 	const uint64 memory_in_use = buffers.GetUsedMemory();
+@@ -2046,20 +2090,27 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	    std::min<uint64>(physical.result_rows_upper, STANDARD_VECTOR_SIZE) : physical.result_rows_upper;
+ 	uint64 address_space;
+ 	uint64 result_bytes;
++	const auto variable_bytes = std::max<uint64>(transport.variable_bytes, 64);
+ 	if (!LocalAddressSpaceHeadroom(address_space) ||
+-	    !LocalResultBound(*approval.request.executor, rows, std::max<uint64>(transport.variable_bytes, 64),
+-	                      result_bytes)) {
++	    !LocalResultBound(*approval.request.executor, rows, variable_bytes, result_bytes)) {
+ 		return false;
+ 	}
+ 	stream_buffer_bytes = 0;
++	stream_peak_bytes = 0;
+ 	if (approval.streaming) {
+-		// DuckDB buffers streamed vectors ahead of the fetches. With its buffer capped at one vector, it
+-		// holds at most that vector and one parked behind it, on top of the vector being copied.
+-		stream_buffer_bytes = std::max<uint64>(result_bytes / 2, 1);
+-		if (stream_buffer_bytes > (PG_UINT64_MAX - result_bytes) / 2) {
++		// DuckDB queues streamed units ahead of the fetches. With the queue capped at one unit's bound, it
++		// holds at most two units, each producer parks at most one more, and the cursor keeps the unit it
++		// is copying.
++		uint64 unit_bytes;
++		const uint64 producers =
++		    std::max<duckdb::idx_t>(duckdb::TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
++		if (!LocalStreamUnitBound(*approval.request.executor, types, rows, variable_bytes, unit_bytes) ||
++		    producers > 1024 || unit_bytes > (PG_UINT64_MAX - result_bytes) / (producers + 3)) {
+ 			return false;
+ 		}
+-		result_bytes += 2 * stream_buffer_bytes;
++		stream_buffer_bytes = std::max<uint64>(unit_bytes, 1);
++		stream_peak_bytes = (producers + 2) * unit_bytes;
++		result_bytes += (producers + 3) * unit_bytes;
+ 	}
+ 	if (physical.scan_chunk_bytes > PG_UINT64_MAX - result_bytes || result_bytes > approval.grant.result_bytes) {
+ 		return false;
+@@ -2097,14 +2148,17 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	const auto &request = approval.request;
+ 	QiSelectResources resources {};
+ 	uint64 stream_buffer_bytes = 0;
++	uint64 stream_peak_bytes = 0;
+ 	approval.streaming &= physical.bounded_stream;
+-	if (!LocalReadResources(approval, facts, transport, physical, context, resources, stream_buffer_bytes)) {
++	if (!LocalReadResources(approval, facts, transport, physical, plan.types, context, resources,
++	                        stream_buffer_bytes, stream_peak_bytes)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+ 		return false;
+ 	}
+ 	if (approval.streaming) {
+-		duckdb::ClientConfig::GetConfig(context).max_streaming_buffer_size = stream_buffer_bytes;
+-		approval.stream_buffer_bytes = stream_buffer_bytes;
++		auto &queue_bytes = duckdb::ClientConfig::GetConfig(context).max_streaming_buffer_size;
++		queue_bytes = std::min<duckdb::idx_t>(queue_bytes, stream_buffer_bytes);
++		approval.stream_peak_bytes = stream_peak_bytes;
+ 	}
+ 
+ 	// A suspended stream would retain PostgreSQL scan resources. Only the
+@@ -2234,7 +2288,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	auto *cursor = AdoptLocalRead(query, bindings.slots, bindings.origins, InvalidOid, request->snapshot,
+ 	                             VoteQualified, &approval, &result, &approval.streaming, &failed_plan);
+ 	if (cursor && cursor->stream) {
+-		cursor->declared_stream_buffer_bytes = approval.stream_buffer_bytes;
++		cursor->declared_stream_peak_bytes = approval.stream_peak_bytes;
+ 	}
+ 	receipt->committed = result.committed;
+ 	receipt->plan_token = cursor ? cursor->plan_token : failed_plan;
+@@ -2268,10 +2322,10 @@ CloseQualified(void *cursor) {
+ 	auto *local = static_cast<PgDuckdbLocalReadCursor *>(cursor);
+ 	if (local->stream_buffer) {
+ 		const uint64 peak = local->stream_buffer->PeakStreamingBytes();
+-		ereport(peak > local->declared_stream_buffer_bytes * 2 ? WARNING : DEBUG1,
++		ereport(peak > local->declared_stream_peak_bytes ? WARNING : DEBUG1,
+ 		        (errmsg_internal("pg_duckdb local stream buffered peak=%llu declared=%llu",
+ 		                         static_cast<unsigned long long>(peak),
+-		                         static_cast<unsigned long long>(local->declared_stream_buffer_bytes * 2))));
++		                         static_cast<unsigned long long>(local->declared_stream_peak_bytes))));
+ 	}
+ 	Close(local);
+ }
+-- 
+2.34.1
+

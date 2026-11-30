@@ -1,0 +1,116 @@
+From ba4b2c1a0d635625ca210185b016dee34e339bcb Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 22:58:56 +0000
+Subject: [PATCH 32/41] Keep filters over toastable columns above the scan and
+ serve signals between ranges
+
+DuckDB pushed a filter on a text column into the local read's PostgreSQL
+scan, where it ran as a qual. Reading a damaged compressed or out-of-line
+value there bypassed the protected value read, so the read failed with
+XX001 although the native plan, which evaluates another predicate first,
+never read that value. A local read's scan now refuses pushdown for columns
+whose stored values can be compressed or stored out of line. DuckDB keeps
+such a filter above the scan and evaluates it on converted values, and a
+damaged value returns the read to PostgreSQL.
+
+Between the 64-block ranges of the bound scan only cancel, termination and
+timeouts were polled. Other interrupts, such as a ProcSignalBarrier, waited
+for the whole scan call. They are now served there, as a native heap scan
+serves them at each page. The attestation becomes pg_duckdb.local_select.32.
+---
+ include/pgduckdb/pgduckdb_local_read.hpp |  5 +++++
+ src/catalog/pgduckdb_table.cpp           |  1 +
+ src/pgduckdb_local_read.cpp              | 17 +++++++++++++++--
+ src/scan/postgres_table_reader.cpp       |  4 +++-
+ 4 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+index 4792dc9..b592b3a 100644
+--- a/include/pgduckdb/pgduckdb_local_read.hpp
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -31,6 +31,11 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input);
+ bool LocalReadInterruptPending();
++// Serves pending interrupts other than cancel, termination and timeouts, such as a ProcSignalBarrier, while the read
++// holds interrupts once and is between units of work.
++void ServiceLocalReadSignals();
++// Whether DuckDB may push a filter on this column of a local read's scan into PostgreSQL quals.
++bool LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t column);
+ // A bound scan met a stored value it could not read or convert, such as text that is not valid UTF-8, damaged
+ // compressed data or an unreadable out-of-line value, and the failure left no PostgreSQL resources behind. A
+ // materialising read can then return to PostgreSQL before it exposes any row.
+diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
+index 53ef282..4be2364 100644
+--- a/src/catalog/pgduckdb_table.cpp
++++ b/src/catalog/pgduckdb_table.cpp
+@@ -71,6 +71,7 @@ PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_pt
+ 		scan.filter_pushdown = local->HasLocalPushdown();
+ 		scan.filter_prune = false;
+ 		scan.pushdown_expression = nullptr;
++		scan.supports_pushdown_type = LocalReadPushdownType;
+ 		scan.init_global = InitializeLocalReadScan;
+ 	}
+ 	return scan;
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index de4a7da..96fcf68 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -180,13 +180,26 @@ CheckLocalReadSignals() {
+ 	PG_END_TRY();
+ }
+ 
+-static void
++void
+ ServiceLocalReadSignals() {
+ 	if (InterruptPending && InterruptHoldoffCount == 1 && !LocalReadInterruptPending()) {
+ 		PostgresFunctionGuard(CheckLocalReadSignals);
+ 	}
+ }
+ 
++// A qual over a column whose stored values can be compressed or stored out of line would read them outside the
++// protected value read, so a damaged value would fail the read instead of returning it to PostgreSQL. DuckDB keeps
++// such a filter above the scan and evaluates it on the converted values.
++bool
++LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t column) {
++	const auto *descriptor = RelationGetDescr(bind_data.Cast<PostgresScanFunctionData>().rel);
++	if (column >= static_cast<duckdb::idx_t>(descriptor->natts)) {
++		return true;
++	}
++	const auto *attribute = TupleDescAttr(descriptor, column);
++	return attribute->attlen != -1 || attribute->attstorage == TYPSTORAGE_PLAIN;
++}
++
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
+ 	auto local_read = context.registered_state->Get<LocalReadPreviewContext>(LOCAL_READ_PREVIEW_CONTEXT);
+@@ -2538,7 +2551,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.31", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.32", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
+index a31ce7e..6e168bd 100644
+--- a/src/scan/postgres_table_reader.cpp
++++ b/src/scan/postgres_table_reader.cpp
+@@ -483,10 +483,12 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+ 		if (next_bound_block == bound_blocks) {
+ 			return ExecClearTuple(slot);
+ 		}
+-		// A range can contain no visible rows. Poll before opening the next one.
++		// A range can contain no visible rows. Poll before opening the next one, and serve other interrupts there as a
++		// native heap scan does at each page.
+ 		if (LocalReadInterruptPending()) {
+ 			throw duckdb::InterruptException();
+ 		}
++		ServiceLocalReadSignals();
+ 		const auto count = Min(bound_blocks - next_bound_block, blocks_per_range);
+ 		ExecReScan(table_scan_planstate);
+ 		heap_setscanlimits(descriptor, next_bound_block, count);
+-- 
+2.34.1
+

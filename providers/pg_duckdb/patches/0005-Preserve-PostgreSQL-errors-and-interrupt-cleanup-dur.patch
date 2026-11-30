@@ -1,0 +1,119 @@
+From b019d2b255884d59965ceab90f18a6b294c02f39 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sat, 28 Nov 2026 20:13:29 +0000
+Subject: [PATCH 05/41] Preserve PostgreSQL errors and interrupt cleanup during
+ typed Bind
+
+---
+ src/pgduckdb_local_read.cpp | 53 ++++++++++++++++++++++++-------------
+ 1 file changed, 35 insertions(+), 18 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 15f0454..eb9b636 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -57,6 +57,18 @@ namespace pgduckdb {
+ 
+ static constexpr const char *PROBE_STOP = "pg_duckdb local read probe stopped before execution";
+ 
++struct LocalReadInterruptHoldoff {
++	LocalReadInterruptHoldoff() {
++		HOLD_INTERRUPTS();
++	}
++
++	~LocalReadInterruptHoldoff() {
++		previous.Restore();
++	}
++
++	const PgInterruptHoldoffState previous {};
++};
++
+ bool
+ LocalReadInterruptPending() {
+ #if PG_VERSION_NUM >= 170000
+@@ -295,8 +307,8 @@ BindPreviewSlots(duckdb::SelectStatement &statement, const List *values) {
+ 		auto name = duckdb::Identifier(std::to_string(index + 1));
+ 		inputs.emplace(std::move(name), value->constisnull
+ 		                                   ? duckdb::Value(type)
+-		                                   : ConvertPostgresParameterToDuckValue(value->constvalue,
+-		                                                                         value->consttype));
++		                                   : PostgresFunctionGuard(ConvertPostgresParameterToDuckValue,
++		                                                           value->constvalue, value->consttype));
+ 	}
+ 
+ 	bool valid = true;
+@@ -402,6 +414,10 @@ static void
+ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output, bool inspect) {
+ 	*output = {};
+ 	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
++	if (LocalReadInterruptPending()) {
++		return;
++	}
++	LocalReadInterruptHoldoff holdoff;
+ 	auto *shared = LocalReadSharedConnection(query);
+ 	if (!shared) {
+ 		return;
+@@ -427,8 +443,15 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ 	if (inspect) {
+ 		output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 		auto result = connection->Submit(std::move(statement));
+-		if (!output->stopped_before_execution || !result->HasError() ||
+-		    result->GetError().find(PROBE_STOP) == std::string::npos) {
++		if (!result->HasError()) {
++			throw duckdb::InternalException("pg_duckdb local read probe bypassed its stop");
++		}
++		const bool stopped = output->stopped_before_execution &&
++		    result->GetError().find(PROBE_STOP) != std::string::npos;
++		if (!stopped) {
++			if (!LocalReadInterruptPending() && !IsLocalReadPlanningRefusal(result->GetErrorType())) {
++				result->ThrowError();
++			}
+ 			output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 			output->stopped_before_execution = false;
+ 			output->physical_plan = false;
+@@ -436,6 +459,10 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ 	} else {
+ 		auto prepared = connection->Prepare(std::move(statement));
+ 		if (prepared->HasError() || !prepared->MetadataAvailable()) {
++			if (prepared->HasError() && !LocalReadInterruptPending() &&
++			    !IsLocalReadPlanningRefusal(prepared->GetErrorObject().Type())) {
++				prepared->GetErrorObject().Throw();
++			}
+ 			output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 		} else {
+ 			RecordDescriptor(prepared->GetTypes(), *output);
+@@ -455,27 +482,17 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ static void
+ PreviewFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output) {
+ 	bool inspect = false;
+-	InvokeCPPFunc(Preview, query, values, output, inspect);
++	InvokeCPPFuncWithSqlstate(Preview, query, values, output, inspect);
++	CHECK_FOR_INTERRUPTS();
+ }
+ 
+ static void
+ InspectFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output) {
+ 	bool inspect = true;
+-	InvokeCPPFunc(Preview, query, values, output, inspect);
++	InvokeCPPFuncWithSqlstate(Preview, query, values, output, inspect);
++	CHECK_FOR_INTERRUPTS();
+ }
+ 
+-struct LocalReadInterruptHoldoff {
+-	LocalReadInterruptHoldoff() {
+-		HOLD_INTERRUPTS();
+-	}
+-
+-	~LocalReadInterruptHoldoff() {
+-		previous.Restore();
+-	}
+-
+-	const PgInterruptHoldoffState previous {};
+-};
+-
+ static PgDuckdbLocalReadCursor *
+ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, PgDuckdbLocalReadVote vote,
+       void *argument, PgDuckdbLocalReadProbeResult *output) {
+-- 
+2.34.1
+
