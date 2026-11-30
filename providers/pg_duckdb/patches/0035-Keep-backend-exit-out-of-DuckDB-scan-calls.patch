@@ -1,0 +1,116 @@
+From 5ac750f131ab8a6bb9ad61c0a1f3332ffaedb9fe Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 10:10:18 +0000
+Subject: [PATCH 35/41] Keep backend exit out of DuckDB scan calls
+
+A scan call runs inside DuckDB, which holds its client context lock
+while the call lasts. The signal service between the bound scan's
+ranges called ProcessInterrupts there, so it could end the backend with
+FATAL, for example when the client connection check found the client
+gone. Process exit then closed the read's stream, which took that lock
+again, and the backend hung in exit with its locks and snapshot.
+
+Serve only the procsignal barrier, memory context logging and the
+client connection check inside a scan call, as a native heap scan
+serves them without ending the statement. A lost connection now stops
+the read, and the caller ends the backend after DuckDB has returned.
+Every other interrupt stays pending for the caller.
+---
+ src/pgduckdb_local_read.cpp        | 39 +++++++++++++++++++++---------
+ src/scan/postgres_table_reader.cpp |  4 +--
+ 2 files changed, 30 insertions(+), 13 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index d40dcda..fc179f2 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -64,6 +64,7 @@ extern "C" {
+ #include "executor/executor.h"
+ #include "executor/tuptable.h"
+ #include "fmgr.h"
++#include "libpq/libpq.h"
+ #include "mb/pg_wchar.h"
+ #include "miscadmin.h"
+ #include "nodes/makefuncs.h"
+@@ -78,6 +79,8 @@ extern "C" {
+ #endif
+ #include "storage/bufmgr.h"
+ #include "storage/lmgr.h"
++#include "storage/procsignal.h"
++#include "tcop/tcopprot.h"
+ #include "utils/rel.h"
+ #include "utils/acl.h"
+ #include "utils/builtins.h"
+@@ -89,6 +92,7 @@ extern "C" {
+ #include "utils/resowner.h"
+ #include "utils/snapmgr.h"
+ #include "utils/syscache.h"
++#include "utils/timeout.h"
+ #include "varatt.h"
+ }
+ 
+@@ -162,22 +166,35 @@ LocalReadInterruptPending() {
+ 		return true;
+ 	}
+ #endif
+-	return QueryCancelPending || ProcDiePending;
++	// A lost connection ends the backend, which its caller does after DuckDB has returned.
++	return QueryCancelPending || ProcDiePending || ClientConnectionLost;
+ }
+ 
+ static void
+ CheckLocalReadSignals() {
+-	// The caller owns the only interrupt hold and is between DuckDB tasks.
+-	RESUME_INTERRUPTS();
+-	PG_TRY();
+-	{
+-		CHECK_FOR_INTERRUPTS();
+-	}
+-	PG_FINALLY();
+-	{
+-		HOLD_INTERRUPTS();
++	// This can run inside a DuckDB scan call, which holds DuckDB's client context lock. Process exit closes the read's
++	// stream, which takes that lock again, so nothing here may end the backend, and ProcessInterrupts is not called.
++	// It serves the interrupts that a native heap scan serves without ending the statement. A lost client connection
++	// is only recorded: that stops the read, and its caller ends the backend outside DuckDB. Every other interrupt
++	// stays pending for the caller.
++	if (ProcSignalBarrierPending) {
++		ProcessProcSignalBarrier();
++	}
++	if (LogMemoryContextPending) {
++		ProcessLogMemoryContextInterrupt();
++	}
++	if (CheckClientConnectionPending) {
++		// As ProcessInterrupts does for a running statement.
++		CheckClientConnectionPending = false;
++		if (client_connection_check_interval > 0) {
++			if (!pq_check_connection()) {
++				ClientConnectionLost = true;
++				InterruptPending = true;
++			} else {
++				enable_timeout_after(CLIENT_CONNECTION_CHECK_TIMEOUT, client_connection_check_interval);
++			}
++		}
+ 	}
+-	PG_END_TRY();
+ }
+ 
+ void
+diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
+index 6e168bd..0b16154 100644
+--- a/src/scan/postgres_table_reader.cpp
++++ b/src/scan/postgres_table_reader.cpp
+@@ -483,8 +483,8 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+ 		if (next_bound_block == bound_blocks) {
+ 			return ExecClearTuple(slot);
+ 		}
+-		// A range can contain no visible rows. Poll before opening the next one, and serve other interrupts there as a
+-		// native heap scan does at each page.
++		// A range can contain no visible rows. Poll before opening the next one, and serve there the interrupts that a
++		// native heap scan serves at each page without ending the statement.
+ 		if (LocalReadInterruptPending()) {
+ 			throw duckdb::InterruptException();
+ 		}
+-- 
+2.34.1
+

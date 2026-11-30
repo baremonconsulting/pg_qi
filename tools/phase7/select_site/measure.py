@@ -1,0 +1,145 @@
+"""Paired comparison of the isolated physical plan and the ordinary planner."""
+
+import json
+import os
+import random
+import struct
+import sys
+from pathlib import Path
+from statistics import median
+from time import perf_counter_ns
+
+from protocol import checked, connect, data_rows, message, one_value, query, send, sql
+
+AGGREGATES = {
+    "count": "count(*)",
+    "distinct": "count(DISTINCT metric), count(DISTINCT key_id)",
+    "triple": "count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag)",
+}
+aggregate = AGGREGATES[sys.argv[2]] if len(sys.argv) > 2 else AGGREGATES["distinct"]
+AMOUNT = b"0.99999999999999999999999999999999999999"
+SUBJECT = f"SELECT {aggregate}, {AMOUNT.decode()}::numeric AS amount FROM comparison_heap WHERE id >= "
+# Training and validation share these thresholds. Confirmation uses others inside the fitted region.
+VALUES = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
+MODES = ("native", "adopt")
+
+
+def native_plan(wire, value):
+    results = query(wire, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + SUBJECT + str(value))
+    report, = data_rows(results)
+    assert b'Custom Scan' not in report[0]
+    return json.loads(report[0])
+
+
+def choose_lane(wire, lane):
+    query(wire, "SET pg_qi.routing_mode = " + ("qualified" if lane == "adopt" else "off"))
+
+
+def run(wire, form, lane, value):
+    choose_lane(wire, lane)
+    if form == "literal":
+        request = sql(SUBJECT + str(value))
+    else:
+        inputs = b"\0benchmark\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, value, len(AMOUNT)) + AMOUNT + struct.pack("!H", 0)
+        request = message(b"B", inputs) + message(b"E", struct.pack("!cI", b"\0", 0)) + message(b"S")
+    start = perf_counter_ns()
+    wire.write(request)
+    wire.flush()
+    first = None
+    rows = None
+    while True:
+        kind, size = struct.unpack("!cI", wire.read(5))
+        payload = wire.read(size - 4)
+        if kind == b"E":
+            raise RuntimeError(payload)
+        if kind == b"D":
+            first = perf_counter_ns()
+            rows, = data_rows([(kind, payload)])
+        if kind == b"Z":
+            finish = perf_counter_ns()
+            assert payload == b"I"
+            break
+    assert rows is not None
+    cache_ppm = None
+    witness = "PostgreSQL with routing disabled"
+    if lane == "adopt":
+        witness = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+        assert "engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1" in witness, witness
+        assert ";workload=" in witness, witness
+        cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
+        assert cache_ppm >= 900000, cache_ppm
+    return {
+        "cache_ppm": cache_ppm,
+        "input": value,
+        "form": form,
+        "lane": lane,
+        "result": [value.decode() for value in rows],
+        "first_row_ms": (first - start) / 1e6,
+        "completion_ms": (finish - start) / 1e6,
+        "witness": witness,
+    }
+
+
+directory = Path(sys.argv[1])
+data = Path(os.environ["PGQI_BENCH_DATA"])
+samples = []
+page_buffer = bytearray(4 * 1024 * 1024)
+
+randomizer = random.Random(int(os.getenv('PGQI_MEASURE_SEED', '451016')))
+forms = ("literal", "bind")
+settings = (
+    "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
+    "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
+    "default_transaction_read_only=on", "duckdb.force_execution=off"
+)
+name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
+
+with connect(directory / "socket") as wire:
+    for setting in settings:
+        query(wire, "SET " + setting)
+    paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
+    files = [data / name.decode() for (name,) in paths]
+    assert files and all(not Path(str(path) + ".1").exists() for path in files)
+    reference = {value: native_plan(wire, value) for value in VALUES}
+    (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
+
+pairs = [(form, value) for form in forms for value in VALUES
+         for _ in range(int(os.getenv("PGQI_MEASURE_REPEATS", "11")))]
+randomizer.shuffle(pairs)
+for block, (form, value) in enumerate(pairs):
+    lanes = list(MODES)
+    randomizer.shuffle(lanes)
+    measurements = []
+    for lane in lanes:
+        # Hold the OS cache cohort constant while initialising a fresh backend.
+        for path in files:
+            with path.open("rb", buffering=0) as source:
+                while source.readinto(page_buffer):
+                    pass
+        with connect(directory / "socket") as wire:
+            for setting in settings:
+                query(wire, "SET " + setting)
+            parse_ms = None
+            if form == "bind":
+                # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
+                choose_lane(wire, lane)
+                start = perf_counter_ns()
+                checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
+                parse_ms = (perf_counter_ns() - start) / 1e6
+            sample = run(wire, form, lane, value)
+            sample["parse_ms"] = parse_ms
+            measurements.append(sample)
+    assert len({tuple(sample["result"]) for sample in measurements}) == 1, measurements
+    for sample in measurements:
+        sample["block"] = block
+    samples.extend(measurements)
+    with (directory / "measurement-progress.jsonl").open("a") as progress:
+        progress.write(json.dumps(measurements) + "\n")
+
+(directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
+for form in forms:
+    for lane in MODES:
+        subset = [sample for sample in samples if sample["form"] == form and sample["lane"] == lane]
+        print(form, lane, len(subset),
+              f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
+              f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)

@@ -1,0 +1,410 @@
+From 35e5090e60310b99012b51f0f6bab02392c7e2d8 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sat, 28 Nov 2026 18:06:07 +0000
+Subject: [PATCH 01/41] Observe an isolated typed local read plan before
+ execution
+
+---
+ include/pgduckdb/pgduckdb_local_read.h   |  42 ++++
+ include/pgduckdb/pgduckdb_local_read.hpp |  12 +
+ src/catalog/pgduckdb_table.cpp           |  11 +-
+ src/pgduckdb.cpp                         |   2 +
+ src/pgduckdb_local_read.cpp              | 269 +++++++++++++++++++++++
+ 5 files changed, 334 insertions(+), 2 deletions(-)
+ create mode 100644 include/pgduckdb/pgduckdb_local_read.h
+ create mode 100644 include/pgduckdb/pgduckdb_local_read.hpp
+ create mode 100644 src/pgduckdb_local_read.cpp
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
+new file mode 100644
+index 0000000..0b55b9b
+--- /dev/null
++++ b/include/pgduckdb/pgduckdb_local_read.h
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include "postgres.h"
++#include "nodes/parsenodes.h"
++
++#define PGDUCKDB_LOCAL_READ_PROBE_SLOT "pg_duckdb.local_read_probe"
++#define PGDUCKDB_LOCAL_READ_PROBE_VERSION 1U
++#define PGDUCKDB_LOCAL_READ_MAX_COLUMNS 64
++
++typedef enum PgDuckdbLocalReadProbeStatus {
++	PGDUCKDB_LOCAL_READ_CONTEXT,
++	PGDUCKDB_LOCAL_READ_BINDING,
++	PGDUCKDB_LOCAL_READ_PREPARE_DECLINED,
++	PGDUCKDB_LOCAL_READ_DESCRIPTOR
++} PgDuckdbLocalReadProbeStatus;
++
++typedef struct PgDuckdbLocalReadProbeResult {
++	PgDuckdbLocalReadProbeStatus status;
++	unsigned int columns;
++	Oid types[PGDUCKDB_LOCAL_READ_MAX_COLUMNS];
++	int32 typmods[PGDUCKDB_LOCAL_READ_MAX_COLUMNS];
++	bool no_shared_transaction;
++	bool physical_plan;
++	bool always_rebind;
++	bool stopped_before_execution;
++	unsigned int postgres_scans;
++	bool scan_pushdown;
++} PgDuckdbLocalReadProbeResult;
++
++/*
++ * Feasibility interface. Preview describes the local prepared statement.
++ * Inspect records a physical plan before any scan can initialise. Neither
++ * operation provides an execution handle or a route vote.
++ * The caller owns a bounded rewritten query and one typed Const per slot.
++ */
++typedef struct PgDuckdbLocalReadProbe {
++	unsigned int version;
++	void (*preview)(Query *bounded_query, const List *values, PgDuckdbLocalReadProbeResult *result);
++	void (*inspect)(Query *bounded_query, const List *values, PgDuckdbLocalReadProbeResult *result);
++} PgDuckdbLocalReadProbe;
++
++extern void RegisterPgDuckdbLocalReadProbe(void);
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+new file mode 100644
+index 0000000..fe88a68
+--- /dev/null
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include "duckdb/main/client_context_state.hpp"
++
++namespace pgduckdb {
++
++// The provider's PostgreSQL scans for this connection use no SQL filters.
++class LocalReadPreviewContext : public duckdb::ClientContextState {};
++
++inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_preview";
++
++} // namespace pgduckdb
+diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
+index 9472397..5cbef69 100644
+--- a/src/catalog/pgduckdb_table.cpp
++++ b/src/catalog/pgduckdb_table.cpp
+@@ -5,6 +5,7 @@
+ #include "pgduckdb/logger.hpp"
+ #include "pgduckdb/pg/relations.hpp"
+ #include "pgduckdb/pgduckdb_process_lock.hpp"
++#include "pgduckdb/pgduckdb_local_read.hpp"
+ #include "pgduckdb/pgduckdb_types.hpp" // ConvertPostgresToDuckColumnType
+ 
+ #include "duckdb/parser/parsed_data/create_table_info.hpp"
+@@ -58,9 +59,15 @@ PostgresTable::GetStatistics(duckdb::ClientContext &, duckdb::column_t) {
+ }
+ 
+ duckdb::TableFunction
+-PostgresTable::GetScanFunction(duckdb::ClientContext &, duckdb::unique_ptr<duckdb::FunctionData> &bind_data) {
++PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::FunctionData> &bind_data) {
+ 	bind_data = duckdb::make_uniq<PostgresScanFunctionData>(rel, cardinality, snapshot);
+-	return PostgresScanTableFunction();
++	auto scan = PostgresScanTableFunction();
++	if (context.registered_state->Get<LocalReadPreviewContext>(LOCAL_READ_PREVIEW_CONTEXT)) {
++		scan.filter_pushdown = false;
++		scan.filter_prune = false;
++		scan.pushdown_expression = nullptr;
++	}
++	return scan;
+ }
+ 
+ duckdb::TableStorageInfo
+diff --git a/src/pgduckdb.cpp b/src/pgduckdb.cpp
+index a7961e7..3735cbd 100644
+--- a/src/pgduckdb.cpp
++++ b/src/pgduckdb.cpp
+@@ -6,6 +6,7 @@
+ extern "C" {
+ #include "postgres.h"
+ #include "miscadmin.h"
++#include "pgduckdb/pgduckdb_local_read.h"
+ }
+ 
+ #include "pgduckdb/pgduckdb_background_worker.hpp"
+@@ -38,5 +39,6 @@ _PG_init(void) {
+ 	DuckdbInitNode();
+ 	pgduckdb::InitBackgroundWorkersShmem();
+ 	pgduckdb::RegisterDuckdbXactCallback();
++	RegisterPgDuckdbLocalReadProbe();
+ }
+ } // extern "C"
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+new file mode 100644
+index 0000000..8f42432
+--- /dev/null
++++ b/src/pgduckdb_local_read.cpp
+@@ -0,0 +1,269 @@
++#include "duckdb.hpp"
++#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
++#include "duckdb/execution/physical_plan_generator.hpp"
++#include "duckdb/main/client_data.hpp"
++#include "duckdb/main/prepared_statement_data.hpp"
++#include "duckdb/parser/expression/constant_expression.hpp"
++#include "duckdb/parser/expression/parameter_expression.hpp"
++#include "duckdb/parser/parsed_expression_iterator.hpp"
++#include "duckdb/parser/parser.hpp"
++#include "duckdb/parser/statement/select_statement.hpp"
++#include "duckdb/planner/table_filter_set.hpp"
++
++#include "pgduckdb/pgduckdb_duckdb.hpp"
++#include "pgduckdb/pgduckdb_guc.hpp"
++#include "pgduckdb/pgduckdb_local_read.hpp"
++#include "pgduckdb/pgduckdb_metadata_cache.hpp"
++#include "pgduckdb/pgduckdb_types.hpp"
++#include "pgduckdb/pgduckdb_userdata_cache.hpp"
++#include "pgduckdb/utility/cpp_wrapper.hpp"
++
++extern "C" {
++#include "postgres.h"
++#include "access/xact.h"
++#include "catalog/pg_type_d.h"
++#include "fmgr.h"
++#include "miscadmin.h"
++#include "pgduckdb/pgduckdb_local_read.h"
++#include "pgduckdb/pgduckdb_ruleutils.h"
++#include "utils/snapmgr.h"
++}
++
++namespace pgduckdb {
++
++static constexpr const char *PROBE_STOP = "pg_duckdb local read probe stopped before execution";
++
++static void
++RecordDescriptor(const duckdb::vector<duckdb::LogicalType> &types, PgDuckdbLocalReadProbeResult &output) {
++	if (types.size() > PGDUCKDB_LOCAL_READ_MAX_COLUMNS) {
++		output.status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++		return;
++	}
++	output.status = PGDUCKDB_LOCAL_READ_DESCRIPTOR;
++	output.columns = types.size();
++	for (unsigned int column = 0; column < output.columns; ++column) {
++		output.types[column] = GetPostgresDuckDBType(types[column], false);
++		output.typmods[column] = GetPostgresDuckDBTypemod(types[column]);
++	}
++}
++
++static bool
++RecordPostgresScans(const duckdb::PhysicalOperator &node, PgDuckdbLocalReadProbeResult &output,
++                    unsigned int depth, unsigned int &operators) {
++	if (depth == 48 || ++operators > 2048) {
++		return false;
++	}
++	if (node.type == duckdb::PhysicalOperatorType::TABLE_SCAN) {
++		const auto &scan = node.Cast<duckdb::PhysicalTableScan>();
++		if (scan.function.GetName().GetIdentifierName() != "pgduckdb_postgres_scan") {
++			return false;
++		}
++		output.postgres_scans++;
++		if ((scan.table_filters && scan.table_filters->FilterCount() != 0) || scan.dynamic_filters) {
++			output.scan_pushdown = true;
++		}
++	}
++	for (const auto child : node.GetChildren()) {
++		if (!RecordPostgresScans(child.get(), output, depth + 1, operators)) {
++			return false;
++		}
++	}
++	return true;
++}
++
++class InspectLocalReadPlan : public LocalReadPreviewContext {
++public:
++	explicit InspectLocalReadPlan(PgDuckdbLocalReadProbeResult &receipt) : output(receipt) {}
++
++	bool CanRequestRebind() override {
++		return true;
++	}
++
++	duckdb::RebindQueryInfo OnFinalizePrepare(duckdb::ClientContext &,
++	                                         duckdb::PreparedStatementData &candidate,
++	                                         duckdb::PreparedStatementMode) override {
++		// In the pinned DuckDB this callback precedes
++		// SubmitPreparedStatementInternal and all scan initialisation.
++		if (candidate.statement_type == duckdb::StatementType::SELECT_STATEMENT &&
++		    candidate.properties.modified_databases.empty()) {
++			RecordDescriptor(candidate.types, output);
++			unsigned int operators = 0;
++			output.physical_plan = candidate.physical_plan != nullptr &&
++			    RecordPostgresScans(candidate.physical_plan->Root(), output, 0, operators);
++			output.always_rebind = candidate.properties.always_require_rebind;
++		}
++		output.stopped_before_execution = true;
++		throw duckdb::Exception(duckdb::ExceptionType::INVALID_INPUT, PROBE_STOP);
++	}
++
++private:
++	PgDuckdbLocalReadProbeResult &output;
++};
++
++static duckdb::LogicalType
++SlotType(Oid type) {
++	switch (type) {
++	case BOOLOID:
++		return duckdb::LogicalType::BOOLEAN;
++	case INT2OID:
++		return duckdb::LogicalType::SMALLINT;
++	case INT4OID:
++		return duckdb::LogicalType::INTEGER;
++	case INT8OID:
++		return duckdb::LogicalType::BIGINT;
++	case TEXTOID:
++	case VARCHAROID:
++		return duckdb::LogicalType::VARCHAR;
++	default:
++		return duckdb::LogicalType::INVALID;
++	}
++}
++
++static bool
++BindPreviewSlots(duckdb::SelectStatement &statement, const List *values) {
++	duckdb::identifier_map_t<duckdb::Value> inputs;
++	if (list_length(values) > 128) {
++		return false;
++	}
++	for (int index = 0; index < list_length(values); ++index) {
++		const auto *value = static_cast<const Const *>(list_nth(values, index));
++		if (value == nullptr || !IsA(value, Const)) {
++			return false;
++		}
++		const auto type = SlotType(value->consttype);
++		if (type == duckdb::LogicalType::INVALID) {
++			return false;
++		}
++		auto name = duckdb::Identifier(std::to_string(index + 1));
++		inputs.emplace(std::move(name), value->constisnull
++		                                   ? duckdb::Value(type)
++		                                   : ConvertPostgresParameterToDuckValue(value->constvalue,
++		                                                                         value->consttype));
++	}
++
++	bool valid = true;
++	duckdb::identifier_map_t<bool> used;
++	std::function<void(duckdb::unique_ptr<duckdb::ParsedExpression> &)> bind;
++	bind = [&](duckdb::unique_ptr<duckdb::ParsedExpression> &expr) {
++		if (expr->GetExpressionClass() == duckdb::ExpressionClass::PARAMETER) {
++			const auto &parameter = expr->Cast<duckdb::ParameterExpression>();
++			auto found = inputs.find(parameter.Identifier());
++			if (found == inputs.end()) {
++				valid = false;
++				return;
++			}
++			auto bound = duckdb::ConstantExpression::FromValue(found->second);
++			used.emplace(parameter.Identifier(), true);
++			bound->SetAlias(expr->GetAlias());
++			expr = std::move(bound);
++			return;
++		}
++		duckdb::ParsedExpressionIterator::EnumerateChildren(*expr, bind);
++	};
++
++	duckdb::ParsedExpressionIterator::EnumerateQueryNodeChildren(*statement.node, bind);
++	if (!valid || used.size() != statement.named_param_map.size()) {
++		return false;
++	}
++	statement.named_param_map.clear();
++	return true;
++}
++
++static void
++Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output, bool inspect) {
++	*output = {};
++	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
++	if (query->commandType != CMD_SELECT || !DuckDBManager::IsInitialized() ||
++	    !ActiveSnapshotSet() ||
++	    !IsMVCCSnapshot(GetActiveSnapshot()) || IsSubTransaction() ||
++	    duckdb_enable_external_access || IsMotherDuckEnabled() ||
++	    !IsDuckdbExecutionAllowed()) {
++		return;
++	}
++
++	auto *shared = DuckDBManager::GetConnectionUnsafe();
++	if (shared->context->transaction.HasActiveTransaction()) {
++		return;
++	}
++	const auto *sql = pgduckdb_get_querydef(query);
++
++	// Use an already initialised local database, with no refresh of its
++	// shared extensions, secrets, connection settings or transaction.
++	auto connection = duckdb::make_uniq<duckdb::Connection>(DuckDBManager::Get().GetDatabase());
++	if (inspect) {
++		connection->context->registered_state->Insert(
++		    LOCAL_READ_PREVIEW_CONTEXT, duckdb::make_shared_ptr<InspectLocalReadPlan>(*output));
++	} else {
++		connection->context->registered_state->Insert(
++		    LOCAL_READ_PREVIEW_CONTEXT, duckdb::make_shared_ptr<LocalReadPreviewContext>());
++	}
++
++	auto parser = duckdb::Parser::GetBuiltinParser();
++	try {
++		parser.ParseQuery(sql);
++		if (parser.statements.size() != 1 ||
++		    parser.statements[0]->type != duckdb::StatementType::SELECT_STATEMENT) {
++			output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++			return;
++		}
++		auto &statement = parser.statements[0]->Cast<duckdb::SelectStatement>();
++		if (!BindPreviewSlots(statement, values)) {
++			output->status = PGDUCKDB_LOCAL_READ_BINDING;
++			return;
++		}
++	} catch (const duckdb::Exception &) {
++		output->status = PGDUCKDB_LOCAL_READ_BINDING;
++		return;
++	}
++
++	if (inspect) {
++		output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++		auto result = connection->Submit(std::move(parser.statements[0]));
++		if (!output->stopped_before_execution || !result->HasError() ||
++		    result->GetError().find(PROBE_STOP) == std::string::npos) {
++			output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++			output->stopped_before_execution = false;
++			output->physical_plan = false;
++		}
++	} else {
++		auto prepared = connection->Prepare(std::move(parser.statements[0]));
++		if (prepared->HasError() || !prepared->MetadataAvailable()) {
++			output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++		} else {
++			RecordDescriptor(prepared->GetTypes(), *output);
++			const auto &statements =
++			    duckdb::ClientData::Get(*connection->context).prepared_statements;
++			auto data = statements.find(duckdb::Identifier(prepared->GetName()));
++			if (data != statements.end()) {
++				output->physical_plan = data->second->physical_plan != nullptr;
++				output->always_rebind = data->second->properties.always_require_rebind;
++			}
++		}
++	}
++	connection.reset();
++	output->no_shared_transaction = !shared->context->transaction.HasActiveTransaction();
++}
++
++static void
++PreviewFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output) {
++	bool inspect = false;
++	InvokeCPPFunc(Preview, query, values, output, inspect);
++}
++
++static void
++InspectFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output) {
++	bool inspect = true;
++	InvokeCPPFunc(Preview, query, values, output, inspect);
++}
++
++} // namespace pgduckdb
++
++extern "C" void
++RegisterPgDuckdbLocalReadProbe(void) {
++	static PgDuckdbLocalReadProbe probe = {
++	    PGDUCKDB_LOCAL_READ_PROBE_VERSION,
++	    pgduckdb::PreviewFromPostgres,
++	    pgduckdb::InspectFromPostgres,
++	};
++	*find_rendezvous_variable(PGDUCKDB_LOCAL_READ_PROBE_SLOT) = &probe;
++}
+-- 
+2.34.1
+

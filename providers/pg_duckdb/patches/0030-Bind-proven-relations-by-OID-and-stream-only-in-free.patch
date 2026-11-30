@@ -1,0 +1,172 @@
+From 6e2db3182f19393f978038daba8ad9758688ad9c Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 21:00:31 +0000
+Subject: [PATCH 30/41] Bind proven relations by OID and stream only in free
+ memory
+
+DuckDB bound each relation of a qualified local read by its schema-qualified
+name, and PostgreSQL checks USAGE on the schema during that lookup. A role
+that reads a table through a view, which needs no USAGE on the table's
+schema, got "permission denied for schema" before the vote, where PostgreSQL
+alone returned the rows. A local read now finds its relations among those its
+proof holds, by OID, without a name lookup.
+
+A stream is committed before DuckDB runs its pipeline. When the instance's
+memory was nearly full, an allocation for the stream had to evict, and with
+the instance's local file system disabled the eviction failed after rows had
+been sent. A stream now requires free memory for its scan chunks and queued
+units, and the read materialises otherwise, where running out of memory
+returns it to PostgreSQL. The attestation becomes pg_duckdb.local_select.31.
+---
+ include/pgduckdb/pg/relations.hpp    |  4 ++++
+ src/catalog/pgduckdb_transaction.cpp | 13 +++++------
+ src/pg/relations.cpp                 | 22 +++++++++++++++++++
+ src/pgduckdb_local_read.cpp          | 32 ++++++++++++++++++++++++++--
+ 4 files changed, 63 insertions(+), 8 deletions(-)
+
+diff --git a/include/pgduckdb/pg/relations.hpp b/include/pgduckdb/pg/relations.hpp
+index 29e171a..29922e8 100644
+--- a/include/pgduckdb/pg/relations.hpp
++++ b/include/pgduckdb/pg/relations.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <cstddef>
++
+ #include "pgduckdb/pg/declarations.hpp"
+ 
+ namespace pgduckdb {
+@@ -28,6 +30,8 @@ double EstimateRelSize(Relation rel);
+ 
+ Oid GetRelidFromSchemaAndTable(const char *, const char *);
+ Oid GetRelidFromSchemaAndTable(const char *, const char *, bool lock_relation);
++// The relation among `relations` with this schema and name, found by OID without a name lookup.
++Oid FindRelationByName(const Oid *relations, size_t count, const char *schema_name, const char *entry_name);
+ 
+ bool IsValidOid(Oid);
+ 
+diff --git a/src/catalog/pgduckdb_transaction.cpp b/src/catalog/pgduckdb_transaction.cpp
+index 1af3592..070bd26 100644
+--- a/src/catalog/pgduckdb_transaction.cpp
++++ b/src/catalog/pgduckdb_transaction.cpp
+@@ -45,13 +45,14 @@ SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid
+ 		return it->second.get();
+ 	}
+ 
+-	// The ordinary plan already owns the qualified local read's relation lock.
+-	// Resolve the name without taking a new lock before checking its identity.
++	// A qualified local read only binds the relations that its proof holds, whose locks the ordinary plan already
++	// owns. It finds them by OID, as the ordinary plan does: a name lookup would also check USAGE on the schema,
++	// which a query through a view does not need.
+ 	const bool local_read = local_read_relations != nullptr;
+-	Oid rel_oid = GetRelidFromSchemaAndTable(name.c_str(), entry_name.c_str(), !local_read);
+-	if (!IsValidOid(rel_oid) ||
+-	    (local_read && std::find(local_read_relations->begin(), local_read_relations->end(), rel_oid) ==
+-	                       local_read_relations->end())) {
++	Oid rel_oid = local_read ? FindRelationByName(local_read_relations->data(), local_read_relations->size(),
++	                                               name.c_str(), entry_name.c_str())
++	                         : GetRelidFromSchemaAndTable(name.c_str(), entry_name.c_str(), true);
++	if (!IsValidOid(rel_oid)) {
+ 		return nullptr;
+ 	}
+ 
+diff --git a/src/pg/relations.cpp b/src/pg/relations.cpp
+index 0e23ab4..540bd11 100644
+--- a/src/pg/relations.cpp
++++ b/src/pg/relations.cpp
+@@ -137,6 +137,28 @@ GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name) {
+ 	return GetRelidFromSchemaAndTable(schema_name, entry_name, true);
+ }
+ 
++// A name lookup checks USAGE on the schema, which PostgreSQL does not require of a query that reaches the
++// relation through a view. The catalog reads here check no privilege.
++static Oid
++PGFindRelationByName(const Oid *relations, size_t count, const char *schema_name, const char *entry_name) {
++	for (size_t i = 0; i < count; i++) {
++		const char *name = get_rel_name(relations[i]);
++		if (name == nullptr || strcmp(name, entry_name) != 0) {
++			continue;
++		}
++		const char *schema = get_namespace_name(get_rel_namespace(relations[i]));
++		if (schema != nullptr && strcmp(schema, schema_name) == 0) {
++			return relations[i];
++		}
++	}
++	return InvalidOid;
++}
++
++Oid
++FindRelationByName(const Oid *relations, size_t count, const char *schema_name, const char *entry_name) {
++	return PostgresFunctionGuard(PGFindRelationByName, relations, count, schema_name, entry_name);
++}
++
+ Oid
+ GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name, bool lock_relation) {
+ 	return PostgresFunctionGuard(PGGetRelidFromSchemaAndTable, schema_name, entry_name, lock_relation);
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index a542a92..de4a7da 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -2269,7 +2269,8 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 		return false;
+ 	}
+ 	uint64 spill_bytes = 0;
+-	// A blocked spill declares none: running out of memory then ends the attempt before any row is exposed.
++	// A blocked spill declares none. A materialisation that then runs out of memory ends before any row is
++	// exposed, and a stream runs only in memory that is free (LocalStreamFits).
+ 	local_read_spill_blocked = LocalReadSpillBlocked(context, directory);
+ 	if (!directory.empty() && !local_read_spill_blocked) {
+ 		struct statvfs space {};
+@@ -2284,6 +2285,29 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	return true;
+ }
+ 
++// Whether the free memory of the instance holds a stream's working set: the scan chunks and the result units that
++// DuckDB allocates while it runs the pipeline. A stream has sent rows by the time DuckDB would have to evict, and an
++// eviction can fail, for example when the instance's local file system is disabled, so a stream must not need one.
++static bool
++LocalStreamFits(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
++                const LocalReadTransportProof &transport, const LocalReadPlanProof &physical,
++                const duckdb::vector<duckdb::LogicalType> &types, duckdb::ClientContext &context) {
++	auto &buffers = duckdb::BufferManager::GetBufferManager(context);
++	const uint64 memory_limit = buffers.GetMaxMemory();
++	const uint64 memory_in_use = buffers.GetUsedMemory();
++	const uint64 rows = facts.scalar_result ? 1 : std::clamp<uint64>(physical.result_rows_upper, 1, STANDARD_VECTOR_SIZE);
++	const auto variable_bytes = std::max<uint64>(transport.variable_bytes, 64);
++	const uint64 producers =
++	    std::max<duckdb::idx_t>(duckdb::TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
++	uint64 unit_bytes;
++	if (memory_in_use >= memory_limit || producers > 1024 ||
++	    !LocalVectorBound(*approval.request.executor, types, rows, variable_bytes, unit_bytes) ||
++	    unit_bytes > (PG_UINT64_MAX - physical.scan_chunk_bytes) / (producers + 2)) {
++		return false;
++	}
++	return memory_limit - memory_in_use >= physical.scan_chunk_bytes + (producers + 2) * unit_bytes;
++}
++
+ static bool
+ InvokeQualifiedVote(QiSelectVote vote, const QiSelectCandidate *candidate, void *argument) {
+ 	return vote(candidate, argument);
+@@ -2299,6 +2323,10 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	uint64 stream_buffer_bytes = 0;
+ 	uint64 stream_peak_bytes = 0;
+ 	approval.streaming &= physical.bounded_stream;
++	// Otherwise the read materialises, and running out of memory returns it to PostgreSQL.
++	if (approval.streaming && !LocalStreamFits(approval, facts, transport, physical, plan.types, context)) {
++		approval.streaming = false;
++	}
+ 	if (!LocalReadResources(approval, facts, transport, physical, plan.types, context, resources,
+ 	                        stream_buffer_bytes, stream_peak_bytes)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+@@ -2510,7 +2538,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.30", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.31", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+-- 
+2.34.1
+

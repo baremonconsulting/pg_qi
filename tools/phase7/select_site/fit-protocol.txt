@@ -1,0 +1,44 @@
+Fit protocol for the measured site, fixed before any sample of a measurement directory is taken.
+
+Workload: the one query in measure.py, seven count(DISTINCT) over comparison_heap plus a numeric(38,38) literal, as a
+literal and as a typed Bind. Training and validation use the thresholds id >= 190001, 580001 and 840001; confirmation
+uses the held-out thresholds 385001 and 710001 inside the fitted region. One session at a time on a server that
+allows two connections, PostgreSQL work_mem 4 MB, no parallel workers, JIT and presorted aggregation off,
+duckdb.threads=1, duckdb.max_memory=768 and a 3 GiB RLIMIT_AS. The relation files are read into the OS cache before
+each lane. Delivery is materialised and the result is one row, so first-row and completion latency nearly coincide.
+
+Training and validation run with the collecting fixture window, which permits both lanes and copies the observed
+categorical identities. Training takes 12 pairs per form and validation 18 further independent pairs per form, each
+pair on fresh backends in random lane order.
+
+Bounds come from the fitting pairs. Without an earlier calibration on the same site the prior is neutral, otherwise
+an earlier interval can only widen the new one. Native lower = min x 0.90, native upper = max x 1.3, provider
+upper = max x 1.08 + 100 ms. The proposal axis gets the same 100 ms allowance. Other numerical workload axes span the
+fitting observations, cache residency included. Categorical axes must take a single value.
+
+Revision after round 9 (2026-11-30): cache residency was fixed to the site's admission range of 900000 to 1000000 ppm,
+which admitted residencies that no sample had measured; every routed sample of the earlier runs was at 1000000 ppm.
+It now spans the fitting observations like the other numerical axes, which can only narrow the windows.
+
+A form passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
+binomial) and both latency envelopes keep provider upper + 30 ms below native lower x 0.95.
+
+Confirmation then takes 12 untouched pairs per form at the held-out thresholds with the compiled windows. Every routed
+confirmation run must select DuckDB under the fitted profile, every pair must fall inside its intervals, and the
+one-sided 95 percent upper bound of the median paired completion ratio must be below 1. Finally an A/B/A replacement
+swaps in a provider whose only change is the attestation string. It must fall back to PostgreSQL with
+reason=calibration, while both controls select DuckDB.
+
+check-gates.sh then runs gates.py on the confirmed binaries. One session must select DuckDB. With a second connected
+session the site reports two concurrent queries, outside every window, so 8 runs must fall back to PostgreSQL with
+reason=profile_unknown after the provider has planned its candidate; their completion time against routing off is
+the cost of a declined proposal. A partial FETCH from a cursor is outside the calibrated fetch demand and invocation,
+so the site must refuse it with reason=site_scope before the provider is asked. The calibrated Bind with a row limit
+on Execute is inside the windows except for its fetch demand, and must be refused the same way. The Bind's generic
+plan must have no carrier (not_observed;reason=uncalibrated). The calibrated query with an added oid comparison must
+pass the site's window screen and be declined by the provider, without a storage refusal. For the literal and the
+Bind, pg_duckdb must report the PostgreSQL scan it runs for DuckDB (duckdb.log_pg_explain).
+
+point-reads.sh then measures cheap TAO-style point reads by key, by the method and against the limits that
+point-reads.json defines and dates, including every revision of them, and fails unless every query kind and protocol
+stays within those limits and no point read is delegated.

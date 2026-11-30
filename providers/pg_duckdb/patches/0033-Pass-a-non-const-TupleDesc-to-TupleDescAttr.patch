@@ -1,0 +1,29 @@
+From 67d72e771d026d4c1926f7a5234c083abbf3b563 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 04:10:56 +0000
+Subject: [PATCH 33/41] Pass a non-const TupleDesc to TupleDescAttr
+
+PostgreSQL 18 turned TupleDescAttr into an inline function that takes a
+TupleDesc, so the const descriptor in LocalReadPushdownType did not
+compile against PostgreSQL 18 and 19 headers.
+---
+ src/pgduckdb_local_read.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 96fcf68..dc2b5d1 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -192,7 +192,8 @@ ServiceLocalReadSignals() {
+ // such a filter above the scan and evaluates it on the converted values.
+ bool
+ LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t column) {
+-	const auto *descriptor = RelationGetDescr(bind_data.Cast<PostgresScanFunctionData>().rel);
++	/* TupleDescAttr takes a non-const TupleDesc from PostgreSQL 18. */
++	TupleDesc descriptor = RelationGetDescr(bind_data.Cast<PostgresScanFunctionData>().rel);
+ 	if (column >= static_cast<duckdb::idx_t>(descriptor->natts)) {
+ 		return true;
+ 	}
+-- 
+2.34.1
+

@@ -1,0 +1,93 @@
+From 3366f97c8950473ef92288d635f7437361ca3a75 Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 00:54:46 +0000
+Subject: [PATCH 16/41] Compose proven single-reference CTEs with local SELECT
+ plans
+
+---
+ src/pgduckdb_local_read.cpp | 55 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 481b06c..6843aab 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -1626,6 +1626,56 @@ CopyLocalReadValue(Node *node, LocalReadBindings &bindings) {
+ 	return makeConst(input.ptype, param.paramtypmod, param.paramcollid, length, value, input.isnull, by_value);
+ }
+ 
++static RangeTblEntry *
++LocalCteReference(const Query &query, const CommonTableExpr &cte) {
++	if (cte.ctematerialized == CTEMaterializeAlways || cte.cterecursive ||
++	    cte.cterefcount != 1 || !IsA(cte.ctequery, Query) ||
++	    reinterpret_cast<Query *>(cte.ctequery)->commandType != CMD_SELECT) {
++		return nullptr;
++	}
++	RangeTblEntry *reference = nullptr;
++	ListCell *cell;
++	foreach (cell, query.rtable) {
++		auto *entry = static_cast<RangeTblEntry *>(lfirst(cell));
++		if (entry->rtekind != RTE_CTE || entry->ctelevelsup != 0 || strcmp(entry->ctename, cte.ctename) != 0) {
++			continue;
++		}
++		if (reference || entry->self_reference || entry->lateral || entry->securityQuals != NIL) {
++			return nullptr;
++		}
++		reference = entry;
++	}
++	return reference;
++}
++
++static void
++InlineLocalCtes(Query &query) {
++	if (query.hasRecursive || query.hasModifyingCTE || query.cteList == NIL) {
++		return;
++	}
++	List *references = NIL;
++	ListCell *definition;
++	foreach (definition, query.cteList) {
++		const auto &cte = *static_cast<const CommonTableExpr *>(lfirst(definition));
++		auto *reference = LocalCteReference(query, cte);
++		if (!reference) {
++			list_free(references);
++			return;
++		}
++		references = lappend(references, reference);
++	}
++	// The resulting subqueries still need the normal compositional proof.
++	ListCell *reference;
++	forboth (definition, query.cteList, reference, references) {
++		const auto &cte = *static_cast<const CommonTableExpr *>(lfirst(definition));
++		auto &entry = *static_cast<RangeTblEntry *>(lfirst(reference));
++		entry.rtekind = RTE_SUBQUERY;
++		entry.subquery = reinterpret_cast<Query *>(cte.ctequery);
++	}
++	list_free(references);
++	query.cteList = NIL;
++}
++
+ static Node *
+ BindLocalReadQuery(Node *node, void *argument) {
+ 	auto &bindings = *static_cast<LocalReadBindings *>(argument);
+@@ -1659,6 +1709,9 @@ BindLocalReadQuery(Node *node, void *argument) {
+ 	    reinterpret_cast<Node *>(query_tree_mutator(reinterpret_cast<Query *>(node), BindLocalReadQuery, &bindings, 0)) :
+ 	    expression_tree_mutator(node, BindLocalReadQuery, &bindings);
+ 	bindings.depth--;
++	if (!bindings.refused && IsA(copy, Query)) {
++		InlineLocalCtes(*reinterpret_cast<Query *>(copy));
++	}
+ 	return bindings.refused ? copy : LowerLocalReadOperation(copy, bindings);
+ }
+ 
+@@ -1955,7 +2008,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.18", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.19", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+-- 
+2.34.1
+

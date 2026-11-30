@@ -30,6 +30,13 @@ class SnapshotReaderTest(unittest.TestCase):
         with self.assertRaises(SnapshotError):
             parse_v2(none.replace("v=2;sv=2", "sv=2;v=2"))
 
+    def test_select_shadow_activation_is_closed(self):
+        value = COMPLETE.replace("mode=shadow_p0", "mode=shadow").replace(
+            "p0=bounded;p0_reason=ok", "p0=unknown;p0_reason=no_query")
+        self.assertEqual(parse_v2(value)["mode"], "shadow")
+        with self.assertRaises(SnapshotError):
+            parse_v2(value.replace("barrier=closed", "barrier=open"))
+
     def test_non_evidence_states_are_minimal(self):
         for state in ("denied", "withheld", "unavailable", "exhausted", "invalid"):
             self.assertEqual(parse_v2(f"v=2;sv=2;s={state}")["s"], state)

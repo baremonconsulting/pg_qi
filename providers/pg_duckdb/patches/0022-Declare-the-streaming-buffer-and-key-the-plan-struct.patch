@@ -1,0 +1,204 @@
+From 1573c00a608d737667e7b30825b49604745477c1 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 09:08:52 +0000
+Subject: [PATCH 22/41] Declare the streaming buffer and key the plan structure
+ by relation position
+
+DuckDB buffers streamed vectors ahead of PostgreSQL's fetches, up to 10 MiB by
+default. The provider declared only one vector for a streaming result. The
+adopted connection now caps DuckDB's buffer at one vector, and the declared
+result bytes include that vector and the one DuckDB can park behind it. Closing
+a stream logs DuckDB's peak buffered bytes against the declaration.
+
+The plan structure recorded relation OIDs, so a calibration matched only the
+tables it was measured on. Relations now enter by first appearance in the plan.
+
+Attestation pg_duckdb.local_select.25.
+---
+ .../pgduckdb/pgduckdb_local_select_proof.hpp  | 14 ++++++
+ src/pgduckdb_local_read.cpp                   | 48 ++++++++++++++++---
+ src/pgduckdb_local_select_proof.cpp           |  4 +-
+ 3 files changed, 57 insertions(+), 9 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+index 095ace6..3d4dde3 100644
+--- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
++++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <algorithm>
++
+ #include "duckdb/execution/physical_operator.hpp"
+ #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+ 
+@@ -49,6 +51,18 @@ struct LocalSelectProof {
+ 	void RecordStructure(uint64_t word) {
+ 		structure = (structure ^ word) * 1099511628211ULL;
+ 	}
++
++	// Relations enter the structure by first appearance, so the same plan shape over other tables matches.
++	void RecordRelation(Oid relation) {
++		auto found = std::find(structure_relations.begin(), structure_relations.end(), relation);
++		if (found == structure_relations.end()) {
++			structure_relations.push_back(relation);
++			found = structure_relations.end() - 1;
++		}
++		RecordStructure(static_cast<uint64_t>(found - structure_relations.begin()));
++	}
++
++	duckdb::vector<Oid> structure_relations {};
+ };
+ 
+ bool ProveLocalSelect(const Query *query, LocalSelectProof *result);
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 5ef98a4..95e23f1 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -5,6 +5,8 @@
+ #include "duckdb/execution/operator/projection/physical_projection.hpp"
+ #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+ #include "duckdb/execution/physical_plan_generator.hpp"
++#include "duckdb/execution/executor.hpp"
++#include "duckdb/main/buffered_data/buffered_data.hpp"
+ #include "duckdb/main/client_data.hpp"
+ #include "duckdb/main/prepared_statement_data.hpp"
+ #include "duckdb/main/query_result_stream.hpp"
+@@ -106,6 +108,9 @@ struct PgDuckdbLocalReadCursor {
+ 	MemoryContext scan_memory = nullptr;
+ 	ResourceOwner scan_owner = nullptr;
+ 	unsigned int scan_initializations = 0;
++	// DuckDB's buffer of a streaming result, and the bytes the provider declared for it.
++	duckdb::shared_ptr<duckdb::BufferedData> stream_buffer {};
++	uint64 declared_stream_buffer_bytes = 0;
+ };
+ 
+ namespace pgduckdb {
+@@ -1478,6 +1483,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		}
+ 		if (streaming && *streaming) {
+ 			cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
++			cursor->stream_buffer = connection->context->GetExecutor().GetResultBuffer();
+ 			cursor->connection = std::move(connection);
+ 			cursor->scan_memory = CurrentMemoryContext;
+ 			cursor->scan_owner = CurrentResourceOwner;
+@@ -1971,6 +1977,7 @@ struct QualifiedReadVote {
+ 	bool streaming;
+ 	const List *operations;
+ 	const List *values;
++	uint64 stream_buffer_bytes = 0;
+ };
+ 
+ static bool
+@@ -2026,7 +2033,7 @@ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 variabl
+ static bool
+ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
+                    const LocalReadTransportProof &transport, const LocalReadPlanProof &physical,
+-                   duckdb::ClientContext &context, QiSelectResources &resources) {
++                   duckdb::ClientContext &context, QiSelectResources &resources, uint64 &stream_buffer_bytes) {
+ 	auto &buffers = duckdb::BufferManager::GetBufferManager(context);
+ 	const uint64 memory_limit = buffers.GetMaxMemory();
+ 	const uint64 memory_in_use = buffers.GetUsedMemory();
+@@ -2041,9 +2048,20 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	uint64 result_bytes;
+ 	if (!LocalAddressSpaceHeadroom(address_space) ||
+ 	    !LocalResultBound(*approval.request.executor, rows, std::max<uint64>(transport.variable_bytes, 64),
+-	                      result_bytes) ||
+-	    physical.scan_chunk_bytes > PG_UINT64_MAX - result_bytes ||
+-	    result_bytes > approval.grant.result_bytes) {
++	                      result_bytes)) {
++		return false;
++	}
++	stream_buffer_bytes = 0;
++	if (approval.streaming) {
++		// DuckDB buffers streamed vectors ahead of the fetches. With its buffer capped at one vector, it
++		// holds at most that vector and one parked behind it, on top of the vector being copied.
++		stream_buffer_bytes = std::max<uint64>(result_bytes / 2, 1);
++		if (stream_buffer_bytes > (PG_UINT64_MAX - result_bytes) / 2) {
++			return false;
++		}
++		result_bytes += 2 * stream_buffer_bytes;
++	}
++	if (physical.scan_chunk_bytes > PG_UINT64_MAX - result_bytes || result_bytes > approval.grant.result_bytes) {
+ 		return false;
+ 	}
+ 	const uint64 extra_bytes = physical.scan_chunk_bytes + result_bytes;
+@@ -2078,11 +2096,16 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	auto &approval = *static_cast<QualifiedReadVote *>(argument);
+ 	const auto &request = approval.request;
+ 	QiSelectResources resources {};
++	uint64 stream_buffer_bytes = 0;
+ 	approval.streaming &= physical.bounded_stream;
+-	if (!LocalReadResources(approval, facts, transport, physical, context, resources)) {
++	if (!LocalReadResources(approval, facts, transport, physical, context, resources, stream_buffer_bytes)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+ 		return false;
+ 	}
++	if (approval.streaming) {
++		duckdb::ClientConfig::GetConfig(context).max_streaming_buffer_size = stream_buffer_bytes;
++		approval.stream_buffer_bytes = stream_buffer_bytes;
++	}
+ 
+ 	// A suspended stream would retain PostgreSQL scan resources. Only the
+ 	// detached result has the current provider's suspension proof.
+@@ -2210,6 +2233,9 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	const void *failed_plan = nullptr;
+ 	auto *cursor = AdoptLocalRead(query, bindings.slots, bindings.origins, InvalidOid, request->snapshot,
+ 	                             VoteQualified, &approval, &result, &approval.streaming, &failed_plan);
++	if (cursor && cursor->stream) {
++		cursor->declared_stream_buffer_bytes = approval.stream_buffer_bytes;
++	}
+ 	receipt->committed = result.committed;
+ 	receipt->plan_token = cursor ? cursor->plan_token : failed_plan;
+ 	receipt->initialized_scans = result.scan_initializations;
+@@ -2239,7 +2265,15 @@ NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
+ 
+ static void
+ CloseQualified(void *cursor) {
+-	Close(static_cast<PgDuckdbLocalReadCursor *>(cursor));
++	auto *local = static_cast<PgDuckdbLocalReadCursor *>(cursor);
++	if (local->stream_buffer) {
++		const uint64 peak = local->stream_buffer->PeakStreamingBytes();
++		ereport(peak > local->declared_stream_buffer_bytes * 2 ? WARNING : DEBUG1,
++		        (errmsg_internal("pg_duckdb local stream buffered peak=%llu declared=%llu",
++		                         static_cast<unsigned long long>(peak),
++		                         static_cast<unsigned long long>(local->declared_stream_buffer_bytes * 2))));
++	}
++	Close(local);
+ }
+ 
+ static bool
+@@ -2269,7 +2303,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.24", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.25", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	};
+ 	return provider;
+diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
+index 66efeed..4aca5df 100644
+--- a/src/pgduckdb_local_select_proof.cpp
++++ b/src/pgduckdb_local_select_proof.cpp
+@@ -948,7 +948,7 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
+ 		     order.null_order != duckdb::OrderByNullType::NULLS_LAST)) {
+ 			return false;
+ 		}
+-		state.proof.RecordStructure(column->relation);
++		state.proof.RecordRelation(column->relation);
+ 		state.proof.RecordStructure(column->attribute);
+ 		state.proof.RecordStructure(static_cast<uint64>(order.type));
+ 		state.proof.RecordStructure(static_cast<uint64>(order.null_order));
+@@ -990,7 +990,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 		}
+ 		output.sources.push_back(&scan);
+ 		const auto relation = RelationGetRelid(scan.bind_data->Cast<PostgresScanFunctionData>().rel);
+-		state.proof.RecordStructure(relation);
++		state.proof.RecordRelation(relation);
+ 		state.proof.RecordStructure(scan.column_ids.size());
+ 		for (const auto &column : scan.column_ids) {
+ 			state.proof.RecordStructure(column.GetPrimaryIndex());
+-- 
+2.34.1
+

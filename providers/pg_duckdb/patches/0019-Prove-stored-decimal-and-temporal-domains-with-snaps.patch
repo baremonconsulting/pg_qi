@@ -1,0 +1,354 @@
+From 2ce21dd0cfda2dc2c09dd2d811ef37b956f8bc72 Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 01:42:49 +0000
+Subject: [PATCH 19/41] Prove stored decimal and temporal domains with
+ snapshot-visible constraints
+
+---
+ include/pgduckdb/pgduckdb_local_types.h |   1 +
+ include/pgduckdb/pgduckdb_types.hpp     |   5 +
+ src/pgduckdb_local_read.cpp             | 117 +++++++++++++++++++-----
+ src/pgduckdb_local_select_proof.cpp     |   3 +-
+ src/pgduckdb_types.cpp                  |  55 ++++++-----
+ 5 files changed, 137 insertions(+), 44 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_types.h b/include/pgduckdb/pgduckdb_local_types.h
+index e73f1d6..da3e2f5 100644
+--- a/include/pgduckdb/pgduckdb_local_types.h
++++ b/include/pgduckdb/pgduckdb_local_types.h
+@@ -35,6 +35,7 @@ typedef enum PgDuckdbLocalTransportDirection {
+ #define PGDUCKDB_TRANSPORT_SCAN_LAYOUT     (1U << 2)
+ #define PGDUCKDB_TRANSPORT_MATCH_ORIGIN    (1U << 3)
+ #define PGDUCKDB_TRANSPORT_RUNTIME_DECIMAL (1U << 4)
++#define PGDUCKDB_TRANSPORT_COLUMN_DOMAIN   (1U << 5)
+ 
+ /*
+  * These guarantees hold only when all requirements are discharged. Direct
+diff --git a/include/pgduckdb/pgduckdb_types.hpp b/include/pgduckdb/pgduckdb_types.hpp
+index a01c9c8..75b154d 100644
+--- a/include/pgduckdb/pgduckdb_types.hpp
++++ b/include/pgduckdb/pgduckdb_types.hpp
+@@ -35,7 +35,12 @@ duckdb::LogicalType ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute
+ Oid GetPostgresDuckDBType(const duckdb::LogicalType &type, bool throw_error = false);
+ int32_t GetPostgresDuckDBTypemod(const duckdb::LogicalType &type);
+ duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type);
++
++enum class LocalReadStorageProof { UNSUPPORTED, DIRECT, FINITE_DECIMAL, INSTANT_INTERVAL };
++LocalReadStorageProof LocalReadStorageRequirement(Oid type, int32_t typmod, Oid collation) noexcept;
++bool LocalReadFiniteInstant(int64_t value);
+ bool SupportsLocalReadTransport(Oid type, int32_t typmod, Oid collation, bool storage) noexcept;
++/* A storage mapping alone is not evidence for the column's value domain. */
+ duckdb::LogicalType LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage);
+ bool TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null,
+                                   const duckdb::LogicalType &transport_type, duckdb::Value &result);
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 34244d0..0280e9b 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -81,6 +81,7 @@ extern "C" {
+ #include "utils/datum.h"
+ #include "utils/fmgroids.h"
+ #include "utils/lsyscache.h"
++#include "utils/numeric.h"
+ #include "utils/memutils.h"
+ #include "utils/resowner.h"
+ #include "utils/snapmgr.h"
+@@ -518,6 +519,16 @@ BoundedVarcharDatum(const FormData_pg_attribute &attribute, uint64 &bytes) {
+ 	return true;
+ }
+ 
++static bool
++IsLocalConstraintColumn(const Node *node, const FormData_pg_attribute &attribute) {
++	if (!IsA(node, Var)) {
++		return false;
++	}
++	const auto &variable = *reinterpret_cast<const Var *>(node);
++	return variable.varno == 1 && variable.varlevelsup == 0 && variable.varattno == attribute.attnum &&
++	    variable.vartype == attribute.atttypid && variable.vartypmod == attribute.atttypmod;
++}
++
+ static bool
+ OctetLengthSource(const Node *node, const FormData_pg_attribute &attribute) {
+ 	if (IsA(node, CoerceViaIO)) {
+@@ -538,21 +549,11 @@ OctetLengthSource(const Node *node, const FormData_pg_attribute &attribute) {
+ 	} else if (attribute.atttypid != TEXTOID) {
+ 		return false;
+ 	}
+-	if (!IsA(node, Var)) {
+-		return false;
+-	}
+-	const auto &variable = *reinterpret_cast<const Var *>(node);
+-	return variable.varno == 1 && variable.varlevelsup == 0 && variable.varattno == attribute.attnum &&
+-	    variable.vartype == attribute.atttypid && variable.vartypmod == attribute.atttypmod;
++	return IsLocalConstraintColumn(node, attribute);
+ }
+ 
+ static uint64
+-OctetLengthConstraintBound(const Node *node, const FormData_pg_attribute &attribute) {
+-	if (!node || !IsA(node, OpExpr)) {
+-		return 0;
+-	}
+-	const auto &comparison = *reinterpret_cast<const OpExpr *>(node);
+-	const auto procedure = get_opcode(comparison.opno);
++OctetLengthConstraintBound(const OpExpr &comparison, Oid procedure, const FormData_pg_attribute &attribute) {
+ 	if ((procedure != F_INT4LE && procedure != F_INT4LT) || list_length(comparison.args) != 2) {
+ 		return 0;
+ 	}
+@@ -574,15 +575,70 @@ OctetLengthConstraintBound(const Node *node, const FormData_pg_attribute &attrib
+ 	return static_cast<uint64>(octets) + VARHDRSZ;
+ }
+ 
++struct LocalColumnConstraint {
++	uint64 bytes = 0;
++	bool numeric_not_nan = false;
++	bool instant_lower = false;
++	bool instant_upper = false;
++};
++
++static void
++CollectLocalColumnConstraint(const Node *node, const FormData_pg_attribute &attribute, LocalReadStorageProof requirement,
++                             LocalColumnConstraint &bounds) {
++	check_stack_depth();
++	if (IsA(node, BoolExpr) && reinterpret_cast<const BoolExpr *>(node)->boolop == AND_EXPR) {
++		ListCell *term;
++		foreach (term, reinterpret_cast<const BoolExpr *>(node)->args) {
++			CollectLocalColumnConstraint(static_cast<const Node *>(lfirst(term)), attribute, requirement, bounds);
++		}
++		return;
++	}
++	if (!IsA(node, OpExpr)) {
++		return;
++	}
++	const auto &comparison = *reinterpret_cast<const OpExpr *>(node);
++	const auto procedure = get_opcode(comparison.opno);
++	if (requirement == LocalReadStorageProof::DIRECT) {
++		const auto bytes = OctetLengthConstraintBound(comparison, procedure, attribute);
++		if (bytes != 0 && (bounds.bytes == 0 || bytes < bounds.bytes)) {
++			bounds.bytes = bytes;
++		}
++		return;
++	}
++	if (list_length(comparison.args) != 2 ||
++	    !IsLocalConstraintColumn(static_cast<const Node *>(linitial(comparison.args)), attribute) ||
++	    !IsA(lsecond(comparison.args), Const)) {
++		return;
++	}
++	const auto &limit = *static_cast<const Const *>(lsecond(comparison.args));
++	if (limit.constisnull || limit.consttype != attribute.atttypid) {
++		return;
++	}
++	if (requirement == LocalReadStorageProof::FINITE_DECIMAL) {
++		bounds.numeric_not_nan |= procedure == F_NUMERIC_NE && numeric_is_nan(DatumGetNumeric(limit.constvalue));
++		return;
++	}
++	if (!LocalReadFiniteInstant(DatumGetTimestamp(limit.constvalue))) {
++		return;
++	}
++	if (attribute.atttypid == TIMESTAMPOID) {
++		bounds.instant_lower |= procedure == F_TIMESTAMP_GE || procedure == F_TIMESTAMP_GT;
++		bounds.instant_upper |= procedure == F_TIMESTAMP_LE || procedure == F_TIMESTAMP_LT;
++	} else {
++		bounds.instant_lower |= procedure == F_TIMESTAMPTZ_GE || procedure == F_TIMESTAMPTZ_GT;
++		bounds.instant_upper |= procedure == F_TIMESTAMPTZ_LE || procedure == F_TIMESTAMPTZ_LT;
++	}
++}
++
+ static uint64
+-LocalVarlenaDatumBound(Oid relation, const FormData_pg_attribute *attribute) {
++LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute, LocalReadStorageProof requirement) {
+ 	// Read the version of the constraint visible to the same MVCC snapshot
+ 	// that will read table data. A later validation cannot certify old rows.
+ 	Relation catalog = table_open(ConstraintRelationId, AccessShareLock);
+ 	ScanKeyData key;
+ 	ScanKeyInit(&key, Anum_pg_constraint_conrelid, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relation));
+ 	SysScanDesc scan = systable_beginscan(catalog, ConstraintRelidTypidNameIndexId, true, GetActiveSnapshot(), 1, &key);
+-	uint64 bound = 0;
++	LocalColumnConstraint bounds;
+ 	for (HeapTuple tuple = systable_getnext(scan); HeapTupleIsValid(tuple); tuple = systable_getnext(scan)) {
+ 		const auto &constraint = *reinterpret_cast<Form_pg_constraint>(GETSTRUCT(tuple));
+ 		if (constraint.contype != CONSTRAINT_CHECK || !constraint.convalidated
+@@ -596,15 +652,23 @@ LocalVarlenaDatumBound(Oid relation, const FormData_pg_attribute *attribute) {
+ 		auto expression = heap_getattr(tuple, Anum_pg_constraint_conbin, RelationGetDescr(catalog), &is_null);
+ 		if (!is_null) {
+ 			auto *node = static_cast<Node *>(stringToNode(TextDatumGetCString(expression)));
+-			const auto bytes = OctetLengthConstraintBound(node, *attribute);
+-			if (bytes != 0 && (bound == 0 || bytes < bound)) {
+-				bound = bytes;
+-			}
++			CollectLocalColumnConstraint(node, *attribute, requirement, bounds);
+ 		}
+ 	}
+ 	systable_endscan(scan);
+ 	table_close(catalog, AccessShareLock);
+-	return bound;
++	switch (requirement) {
++	case LocalReadStorageProof::DIRECT:
++		return bounds.bytes;
++	case LocalReadStorageProof::FINITE_DECIMAL:
++		// NUMERIC(p,s) with p <= 38 uses at most 11 base-10000 digits.
++		// The typmod excludes infinity; NaN requires the CHECK proof.
++		return bounds.numeric_not_nan ? 64 : 0;
++	case LocalReadStorageProof::INSTANT_INTERVAL:
++		return bounds.instant_lower && bounds.instant_upper ? attribute->attlen : 0;
++	default:
++		return 0;
++	}
+ }
+ 
+ static bool
+@@ -642,11 +706,16 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 		) {
+ 			return false;
+ 		}
++		const auto requirement = LocalReadStorageRequirement(attribute->atttypid, attribute->atttypmod,
++		                                                    attribute->attcollation);
++		if (requirement == LocalReadStorageProof::UNSUPPORTED) {
++			return false;
++		}
+ 		uint64 datum_bytes;
+-		if (attribute->attlen > 0) {
++		if (requirement == LocalReadStorageProof::DIRECT && attribute->attlen > 0) {
+ 			datum_bytes = attribute->attlen;
+ 		} else if (!BoundedVarcharDatum(*attribute, datum_bytes)) {
+-			datum_bytes = PostgresFunctionGuard(LocalVarlenaDatumBound, relid, attribute);
++			datum_bytes = PostgresFunctionGuard(LocalConstraintDatumBound, relid, attribute, requirement);
+ 			if (datum_bytes == 0) {
+ 				return false;
+ 			}
+@@ -1613,6 +1682,10 @@ DescribeTransport(PgDuckdbLocalReadType type, PgDuckdbLocalTransportDirection di
+ 	if (value_decimal) {
+ 		requirements |= PGDUCKDB_TRANSPORT_RUNTIME_DECIMAL;
+ 	}
++	if (direction == PGDUCKDB_TRANSPORT_COLUMN &&
++	    LocalReadStorageRequirement(type.oid, type.typmod, type.collation) != LocalReadStorageProof::DIRECT) {
++		requirements |= PGDUCKDB_TRANSPORT_COLUMN_DOMAIN;
++	}
+ 	*evidence = {type, GetPostgresDuckDBType(engine, true), value_decimal ? -1 : GetPostgresDuckDBTypemod(engine),
+ 	             direction, PGDUCKDB_TRANSPORT_DIRECT_FACTS, requirements};
+ 	return true;
+@@ -2168,7 +2241,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.21", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.22", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
+index a0a5fd3..66efeed 100644
+--- a/src/pgduckdb_local_select_proof.cpp
++++ b/src/pgduckdb_local_select_proof.cpp
+@@ -222,7 +222,8 @@ CheckNativeExpression(Node *node, NativeLocalSelect &state) {
+ 		Oid relation;
+ 		AttrNumber attribute;
+ 		return ResolveLocalColumn(*state.query, value, relation, attribute) &&
+-		    SupportsLocalReadTransport(value.vartype, value.vartypmod, value.varcollid, true);
++		    LocalReadStorageRequirement(value.vartype, value.vartypmod, value.varcollid) !=
++		        LocalReadStorageProof::UNSUPPORTED;
+ 	}
+ 	case T_Param: {
+ 		const auto &value = *reinterpret_cast<const Param *>(node);
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 9d32bb6..482ed93 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -1775,6 +1775,11 @@ TryPostgresTimestampToDuck(int64_t timestamp) {
+ 	return shifted;
+ }
+ 
++bool
++LocalReadFiniteInstant(int64_t value) {
++	return !TIMESTAMP_NOT_FINITE(value) && static_cast<bool>(TryPostgresTimestampToDuck(value));
++}
++
+ static int64_t
+ PostgresTimestampToDuck(Datum value) {
+ 	auto shifted = TryPostgresTimestampToDuck(DatumGetTimestamp(value));
+@@ -1972,28 +1977,26 @@ enum class LocalReadTypmod {
+ struct LocalReadTypeRule {
+ 	Oid oid;
+ 	LocalReadTypmod modifier;
+-	bool storage;
++	LocalReadStorageProof storage;
+ 	bool collatable;
+ };
+ 
+ using duckdb::LogicalTypeId;
+ 
+ static constexpr LocalReadTypeRule local_read_types[] = {
+-    {BOOLOID, LocalReadTypmod::NONE, true, false},
+-    {INT2OID, LocalReadTypmod::NONE, true, false},
+-    {INT4OID, LocalReadTypmod::NONE, true, false},
+-    {INT8OID, LocalReadTypmod::NONE, true, false},
+-    {TEXTOID, LocalReadTypmod::NONE, true, true},
+-    {VARCHAROID, LocalReadTypmod::CHAR_LENGTH, true, true},
+-    {UUIDOID, LocalReadTypmod::NONE, true, false},
+-    {JSONOID, LocalReadTypmod::NONE, true, false},
+-    {DATEOID, LocalReadTypmod::NONE, true, false},
+-    {TIMEOID, LocalReadTypmod::TIME_PRECISION, true, false},
+-    // A timestamp column can contain finite instants beyond DuckDB's range.
+-    {TIMESTAMPOID, LocalReadTypmod::TIME_PRECISION, false, false},
+-    {TIMESTAMPTZOID, LocalReadTypmod::TIME_PRECISION, false, false},
+-    // PostgreSQL allows NaN even in a column declared NUMERIC(p,s).
+-    {NUMERICOID, LocalReadTypmod::DECIMAL_PRECISION, false, false},
++    {BOOLOID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {INT2OID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {INT4OID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {INT8OID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {TEXTOID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, true},
++    {VARCHAROID, LocalReadTypmod::CHAR_LENGTH, LocalReadStorageProof::DIRECT, true},
++    {UUIDOID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {JSONOID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {DATEOID, LocalReadTypmod::NONE, LocalReadStorageProof::DIRECT, false},
++    {TIMEOID, LocalReadTypmod::TIME_PRECISION, LocalReadStorageProof::DIRECT, false},
++    {TIMESTAMPOID, LocalReadTypmod::TIME_PRECISION, LocalReadStorageProof::INSTANT_INTERVAL, false},
++    {TIMESTAMPTZOID, LocalReadTypmod::TIME_PRECISION, LocalReadStorageProof::INSTANT_INTERVAL, false},
++    {NUMERICOID, LocalReadTypmod::DECIMAL_PRECISION, LocalReadStorageProof::FINITE_DECIMAL, false},
+ };
+ 
+ static bool
+@@ -2021,25 +2024,35 @@ MatchesTransportTypmod(LocalReadTypmod modifier, int32_t typmod) noexcept {
+ }
+ 
+ static const LocalReadTypeRule *
+-FindLocalReadTransportRule(Oid type, int32_t typmod, Oid collation, bool storage) noexcept {
++FindLocalReadTransportRule(Oid type, int32_t typmod, Oid collation) noexcept {
+ 	for (const auto &rule : local_read_types) {
+ 		if (rule.oid == type) {
+-			return (!storage || rule.storage) && rule.collatable == OidIsValid(collation) &&
++			return rule.collatable == OidIsValid(collation) &&
+ 			    MatchesTransportTypmod(rule.modifier, typmod) ? &rule : nullptr;
+ 		}
+ 	}
+ 	return nullptr;
+ }
+ 
++LocalReadStorageProof
++LocalReadStorageRequirement(Oid type, int32_t typmod, Oid collation) noexcept {
++	const auto *rule = FindLocalReadTransportRule(type, typmod, collation);
++	if (!rule || (rule->storage == LocalReadStorageProof::FINITE_DECIMAL && typmod == -1)) {
++		return LocalReadStorageProof::UNSUPPORTED;
++	}
++	return rule->storage;
++}
++
+ bool
+ SupportsLocalReadTransport(Oid type, int32_t typmod, Oid collation, bool storage) noexcept {
+-	return FindLocalReadTransportRule(type, typmod, collation, storage) != nullptr;
++	return storage ? LocalReadStorageRequirement(type, typmod, collation) == LocalReadStorageProof::DIRECT :
++	    FindLocalReadTransportRule(type, typmod, collation) != nullptr;
+ }
+ 
+ duckdb::LogicalType
+ LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage) {
+-	const auto *rule = FindLocalReadTransportRule(type, typmod, collation, storage);
+-	if (!rule) {
++	if (storage ? LocalReadStorageRequirement(type, typmod, collation) == LocalReadStorageProof::UNSUPPORTED :
++	    !FindLocalReadTransportRule(type, typmod, collation)) {
+ 		return LogicalTypeId::INVALID;
+ 	}
+ 	// A typed numeric NULL needs a representable DECIMAL. Non-NULL input
+-- 
+2.34.1
+

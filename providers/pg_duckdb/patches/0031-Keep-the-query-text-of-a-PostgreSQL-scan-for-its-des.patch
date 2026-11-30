@@ -1,0 +1,35 @@
+From 31dcd4914c8d75a02ad5c2bca81a2a4941dd075e Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 22:42:41 +0000
+Subject: [PATCH 31/41] Keep the query text of a PostgreSQL scan for its
+ descriptor
+
+The table reader passed the scan query's text to CreateQueryDesc as a
+temporary, so the descriptor's sourceText dangled once Init returned. A hook
+that reads it later, such as auto_explain at ExecutorEnd, read freed memory.
+This happens for the scans of a qualified local read that auto_explain logs
+as top-level statements, because pg_qi runs the materialisation before the
+hooks of libraries loaded earlier. The descriptor now gets a copy in its own
+memory context.
+---
+ src/scan/postgres_table_reader.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
+index 2b36469..a31ce7e 100644
+--- a/src/scan/postgres_table_reader.cpp
++++ b/src/scan/postgres_table_reader.cpp
+@@ -132,7 +132,9 @@ PostgresTableReader::InitUnsafe(const char *table_scan_query, bool count_tuples_
+ 		planned_stmt = PlanPostgresQuery(query, table_scan_query, 0, nullptr);
+ 	}
+ 
+-	auto *query_desc = CreateQueryDesc(planned_stmt, table_scan_query, GetActiveSnapshot(), InvalidSnapshot,
++	// The descriptor keeps its source text for executor hooks until ExecutorEnd, where auto_explain logs it. The
++	// caller's text is a temporary, so the descriptor gets a copy that lives as long as it does.
++	auto *query_desc = CreateQueryDesc(planned_stmt, pstrdup(table_scan_query), GetActiveSnapshot(), InvalidSnapshot,
+ 	                                   None_Receiver, nullptr, nullptr, 0);
+ 	ExecutorStart(query_desc, 0);
+ 	table_scan_query_desc = query_desc;
+-- 
+2.34.1
+

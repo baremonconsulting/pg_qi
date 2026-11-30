@@ -7,8 +7,12 @@
 
 > [!IMPORTANT]
 > The project is in **pre-alpha development** and must not be used for
-> production routing. The superuser-controlled `allowlist` and `bound`
-> modes are for controlled validation. Routing defaults to `off`.
+> production routing. The superuser-controlled `allowlist`, `bound` and
+> `qualified` modes are for controlled validation. Routing defaults to `off`.
+> `qualified` is the capability-based route for general SELECTs. The
+> planner-time `allowlist`, `bound`, `shadow_p0` and `shadow` modes are
+> earlier lab modes. Their fixed type list, keyed rules and pinned provider
+> revisions apply only to them and do not limit `qualified`.
 
 Find installation, operations, design and evidence in the
 [documentation index](docs/README.md).
@@ -47,7 +51,12 @@ The repository currently contains:
 - a conservative shadow candidate classifier separate from the WP14
   prototype;
 - conservative client-context proof and final planner-boundary verification;
-- scoped production routing for the narrow allow-list, disabled by default;
+- execution-time `qualified` routing, disabled by default, that delegates a
+  SELECT only when a registered provider's versioned evidence passes the
+  eligibility, safety and benefit gates for that execution, and otherwise
+  keeps the PostgreSQL plan;
+- the earlier planner-time routing for a narrow allow-list, also disabled by
+  default, kept as a lab mode;
 - `pg_qi.enabled` and `pg_qi.routing_mode` operator controls;
 - SQL functions for version and preload diagnostics;
 - an explicit test-only build containing Spike 1 controls, diagnostics,
@@ -74,9 +83,10 @@ The broader WP14.2 classifier remains a test-gate prototype. See the
 - PGXS, normally installed with the PostgreSQL server development package;
 - `pg_duckdb` for preload and runtime operation of the planner integration.
 
-`pg_duckdb` is not a compile-time dependency. The current runtime adapter
-requires a real, resettable `duckdb.force_execution` GUC and therefore requires
-`pg_duckdb` to be loaded before `pg_qi`. The target CI matrix uses
+`pg_duckdb` is not a compile-time dependency. The planner-time modes' runtime
+adapter needs a real, resettable `duckdb.force_execution` GUC, so those modes
+need `pg_duckdb` loaded before `pg_qi`. Without it the production build still
+loads, and those modes cannot request DuckDB. The target CI matrix uses
 [pg_duckdb 1.2.2](https://github.com/duckdb/pg_duckdb/releases/tag/v1.2.2)
 and its embedded DuckDB 2.0.1. The exact source pins are in
 [`deps/pg_duckdb.env`](deps/pg_duckdb.env). CI shares one cached DuckDB
@@ -141,6 +151,75 @@ strictly non-intervening: it neither creates a delegation request nor changes
 ```sql
 SET pg_qi.routing_mode = 'shadow_p0';
 ```
+
+The `shadow` mode evaluates SELECT preflight independently of the legacy
+allow-list. Its rules compose across expressions and relational operations
+and accept supported literal and typed Bind inputs. Read the bounded facts
+from the same completed event as the three V2 gates:
+
+```sql
+SET pg_qi.routing_mode = 'shadow';
+SELECT account_id, count(DISTINCT item_id) FROM activity GROUP BY account_id;
+SHOW pg_qi.decision_v2;
+SHOW pg_qi.select_evidence;
+```
+
+Match the incarnation, generation and event sequence before attributing
+either record to a statement. Preflight success leaves provider eligibility,
+semantics and benefit undecided until those proofs are available. The
+`origin` field distinguishes simple, custom Bind, generic Bind,
+parameterless extended-protocol and SQL EXECUTE at outer executor start.
+`exact_plan` distinguishes the planner's original object from a structural
+match, including PostgreSQL's copy into the plan cache. Generic reuse can
+leave the sequence unchanged. Shadow uses the normal planning chain. Its
+diagnostic records contain counts and reason codes with the same access
+controls as V2.
+
+The `qualified` mode retains the native plan and makes the engine decision
+when a portal first executes. The provider reports directional type evidence
+for input datums, source columns and visible results. It identifies every
+operation module used by the candidate. The site reserves capacity and
+matches the current plan, estimates, cache, concurrency and fetch demand
+against a workload region with measured latency bounds. Delegation requires
+PASS for all three gates. PostgreSQL runs the retained plan when evidence or
+capacity is missing.
+
+`qualified` routing needs two components that this repository does not ship
+as packages. One is a provider that implements
+[`qi_select_provider.h`](src/include/pg_qi/qi_select_provider.h). The stock
+pg_duckdb 1.2.2 release does not; the pg_duckdb provider branch this work is
+developed with does, and [`providers/pg_duckdb`](providers/pg_duckdb/README.md)
+holds it as patches against pg_duckdb 1.2.2. The other is a site module with a calibration for the
+exact PostgreSQL, pg_qi, provider and engine binaries, such as the reference
+[measured site](tools/phase7/select_site/README.md). Without a current
+provider every SELECT reports `reason=provider`, a plan whose native cost and
+rows are outside every calibrated window reports `reason=uncalibrated`, and
+without a matching calibration the reason is `calibration`. The functional suites for this mode
+([`tests/phase7/select_carrier`](tests/phase7/select_carrier/README.md)) need
+that provider, so they run in the lab matrix, not in repository CI.
+
+`SHOW pg_qi.qualified_evidence` reports the latest execution-time decision
+for the superuser session. Nested decisions appear only in DEBUG1 traces,
+which also reach a session of any role that sets `client_min_messages` to
+`debug1`, for its own statements. A decision includes the selected engine, the
+number of initialised provider scans, the protocol, the invocation, and
+the matched calibration evidence when available. The current pg_duckdb
+attestation requires a finite Linux process address-space limit (`RLIMIT_AS`),
+an explicit DuckDB memory limit and a site capacity lease. A read runs DuckDB
+on the backend's own thread. To read through the DuckDB instance that
+pg_duckdb has started in a backend, set `duckdb.threads = 1` and
+`duckdb.async_threads = 0`. List `pg_qi` last in `shared_preload_libraries`,
+after `pg_duckdb`. No other loaded library may install a planner or path hook,
+such as pg_stat_statements does, or every SELECT stays native. With pg_duckdb,
+create its extension too, run as a role with the privileges of
+`duckdb.postgres_role` (by default only superusers), and declare cursors
+`NO SCROLL`. The [preconditions](docs/production-decision-contract.md#preconditions)
+list the conditions that keep every read native, and the
+[reason codes](docs/production-decision-contract.md#receipt-fields-and-reason-codes)
+explain each decision.
+[Calibration interface](src/include/pg_qi/qi_select_route.h) ·
+[Decision contract](docs/production-decision-contract.md#qualification-of-general-select-routing) ·
+[Local-read tests](tests/phase7/select_carrier/README.md)
 
 The private atomic V2 decision envelope is read with `SHOW
 pg_qi.decision_v2`. It is available only to superusers or members of an

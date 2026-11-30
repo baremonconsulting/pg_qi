@@ -13,7 +13,8 @@ OBJS = src/pg_qi.o src/qi_classify.o src/qi_context.o src/qi_decision.o \
        src/qi_stats_confidence.o src/qi_profile_parser.o src/qi_profile.o \
        src/qi_count_cert_parser.o src/qi_count_certificate.o \
        src/qi_benefit_model.o src/qi_benefit.o src/qi_spill.o \
-       src/qi_snapshot.o src/qi_lifecycle.o src/qi_explain_guard.o
+       src/qi_snapshot.o src/qi_lifecycle.o src/qi_explain_guard.o \
+       src/qi_select.o
 
 DATA = sql/pg_qi--0.0.1.sql
 
@@ -23,7 +24,7 @@ OBJS += src/qi_reenter.o src/qi_diag.o
 DATA += sql/pg_qi_spike_test--0.0.1.sql
 REGRESS = pg_qi_basic
 else
-OBJS += src/qi_bound.o
+OBJS += src/qi_bound.o src/qi_select_route.o
 REGRESS = pg_qi_shadow
 endif
 
@@ -39,6 +40,7 @@ PG_CONFIG ?= pg_config
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
+SHLIB_LINK += -lm
 ifeq ($(with_ssl),openssl)
 SHLIB_LINK += -lcrypto
 endif
@@ -49,3 +51,10 @@ pg_qi_build_identity_force:
 # Refresh each build-bound object when identities change between invocations.
 src/qi_profile.o src/qi_count_certificate.o src/qi_semantic.o: pg_qi_build_identity_force
 src/qi_profile.bc src/qi_count_certificate.bc src/qi_semantic.bc: pg_qi_build_identity_force
+
+src/qi_select.o src/qi_select.bc: src/include/pg_qi/pgduckdb_local_types.h
+src/qi_select_route.o src/qi_select_route.bc \
+src/qi_context.o src/qi_context.bc src/pg_qi.o src/pg_qi.bc: \
+    src/include/pg_qi/qi_select_provider.h src/include/pg_qi/qi_select_route.h
+src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_loaded_build_id.h
+src/qi_benefit_model.o src/qi_benefit_model.bc src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_benefit_model.h

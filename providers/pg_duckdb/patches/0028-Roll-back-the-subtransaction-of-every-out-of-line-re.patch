@@ -1,0 +1,80 @@
+From ad5ad267f91c10790a8e2d8aa0f0cd0661d7cf82 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 17:16:53 +0000
+Subject: [PATCH 28/41] Roll back the subtransaction of every out-of-line read
+
+The internal subtransaction around an out-of-line read was committed when the
+read succeeded. Committing a subtransaction advances the command counter when
+the statement has used its command ID, as an INSERT that calls a function does
+in a read-only transaction, and the router then failed the statement. The read
+writes nothing, so it is now rolled back on success as well. A rollback ends
+the progress report of an enclosing command, so reads decline while a command
+such as COPY reports progress. The attestation becomes
+pg_duckdb.local_select.29.
+---
+ src/pgduckdb_local_read.cpp | 7 +++++--
+ src/pgduckdb_types.cpp      | 9 ++++++---
+ 2 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 61e9f3e..ae808a0 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -54,6 +54,7 @@ extern "C" {
+ #include "access/table.h"
+ #include "access/xact.h"
+ #include "access/xlog.h"
++#include "utils/backend_status.h"
+ #include "catalog/objectaccess.h"
+ #include "catalog/pg_am_d.h"
+ #include "catalog/pg_constraint.h"
+@@ -1423,7 +1424,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	*output = {};
+ 	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
+ 	const bool qualified = !OidIsValid(relation);
+-	if (!snapshot || !ActiveSnapshotSet() || GetActiveSnapshot() != snapshot ||
++	// An out-of-line value is read in a subtransaction that is always rolled back, which ends a progress report.
++	const bool progress_reported = MyBEEntry && MyBEEntry->st_progress_command != PROGRESS_COMMAND_INVALID;
++	if (!snapshot || !ActiveSnapshotSet() || GetActiveSnapshot() != snapshot || progress_reported ||
+ 	    !vote || IsInParallelMode() || IsParallelWorker() || RecoveryInProgress() ||
+ 	    (XactIsoLevel != XACT_READ_COMMITTED && !(XactReadOnly && XactIsoLevel == XACT_REPEATABLE_READ)) ||
+ 	    GetDatabaseEncoding() != PG_UTF8 ||
+@@ -2485,7 +2488,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.28", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.29", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index dee7122..8ca5e67 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -2366,8 +2366,11 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
+ 
+ // A value stored out of line is read inside an internal subtransaction. A TOAST read that fails part way leaves its
+ // relation, index, index scan, buffer pins and buffer I/O to error cleanup. Rolling the subtransaction back runs
+-// that cleanup, so the native plan can still run in this transaction. A failure to start or end the
+-// subtransaction is not a source-value failure and aborts the statement.
++// that cleanup, so the native plan can still run in this transaction. A successful read is rolled back too:
++// committing a subtransaction advances the command counter when the statement has used its command ID, as an INSERT
++// that calls a function does, and the read wrote nothing. Rolling back ends an enclosing command's progress report,
++// so reads decline while a command reports progress. A failure to start or end the subtransaction is not a
++// source-value failure and aborts the statement.
+ static varlena *
+ DetoastOutOfLineValue(varlena *value) {
+ 	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
+@@ -2386,7 +2389,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			reading = true;
+ 			auto *result = pg_detoast_datum(value);
+ 			reading = false;
+-			ReleaseCurrentSubTransaction();
++			RollbackAndReleaseCurrentSubTransaction();
+ 			MemoryContextSwitchTo(caller_context);
+ 			CurrentResourceOwner = caller_owner;
+ 			return result;
+-- 
+2.34.1
+

@@ -1,0 +1,87 @@
+From 6ea253162e55a4035ce657eb6ec1a6e5a52aae9b Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 18:39:36 +0000
+Subject: [PATCH 29/41] Declare no spill into a disabled file system
+
+pg_duckdb disables its instance's local file system for roles without the
+server file roles, and duckdb.disabled_filesystems disables it for anyone.
+The provider still declared that instance's temporary-storage limit as spill
+after checking only the free space, so the declaration claimed spill space
+that DuckDB could not use. When the temporary directory's file system is
+disabled, a read now declares no spill, and a permission error from a spill
+attempt discards the materialisation before any row is exposed, like running
+out of memory. The attestation becomes pg_duckdb.local_select.30.
+---
+ src/pgduckdb_local_read.cpp | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index ae808a0..a542a92 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -1213,6 +1213,23 @@ LocalReadContextCanSubmit(duckdb::ClientContext &context) {
+ 
+ // Local reads run on the backend's thread only, so one flag serves the read in progress.
+ static bool local_read_source_value_error = false;
++// Whether the vote found that a spill would reach a disabled file system.
++static bool local_read_spill_blocked = false;
++
++// pg_duckdb disables its instance's local file system for roles without the server file roles, and
++// duckdb.disabled_filesystems can disable it for anyone. DuckDB then cannot spill to the temporary directory.
++static bool
++LocalReadSpillBlocked(duckdb::ClientContext &context, const std::string &directory) {
++	if (directory.empty()) {
++		return false;
++	}
++	try {
++		return duckdb::FileSystem::GetFileSystem(context).IsDisabledForPath(directory);
++	} catch (const duckdb::NotImplementedException &) {
++		// Only the virtual file system can disable a file system.
++		return false;
++	}
++}
+ 
+ void
+ NoteLocalReadSourceValueError() {
+@@ -1509,6 +1526,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		return declined;
+ 	};
+ 	TakeLocalReadSourceValueError();
++	local_read_spill_blocked = false;
+ 	try {
+ 		cursor->result = connection->Submit(std::move(statement));
+ 		config.get_result_collector = nullptr;
+@@ -1575,7 +1593,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		if (!can_fall_back()) {
+ 			throw;
+ 		}
+-		if (type == duckdb::ExceptionType::OUT_OF_MEMORY || type == duckdb::ExceptionType::IO) {
++		// A spill into a disabled file system fails with a permission error; the vote declared no spill for it.
++		if (type == duckdb::ExceptionType::OUT_OF_MEMORY || type == duckdb::ExceptionType::IO ||
++		    (type == duckdb::ExceptionType::PERMISSION && local_read_spill_blocked)) {
+ 			return resource_completion();
+ 		}
+ 		// PostgreSQL reads only the values its own plan needs, and returns stored text unchecked.
+@@ -2249,7 +2269,9 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 		return false;
+ 	}
+ 	uint64 spill_bytes = 0;
+-	if (!directory.empty()) {
++	// A blocked spill declares none: running out of memory then ends the attempt before any row is exposed.
++	local_read_spill_blocked = LocalReadSpillBlocked(context, directory);
++	if (!directory.empty() && !local_read_spill_blocked) {
+ 		struct statvfs space {};
+ 		if (!spill.IsValid() || spill.GetIndex() > approval.grant.spill_bytes ||
+ 		    statvfs(directory.c_str(), &space) != 0 || space.f_frsize == 0 ||
+@@ -2488,7 +2510,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.29", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.30", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+-- 
+2.34.1
+

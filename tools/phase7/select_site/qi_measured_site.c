@@ -1,0 +1,418 @@
+/*
+ * Copyright 2026 Baremon s.r.o.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Reference measured site for qualified SELECT routing. prepare.sh generates
+ * build_ids.h for the exact binaries and fit.py generates windows.h from
+ * paired measurements; see README.md.
+ */
+#include "postgres.h"
+
+#include <fcntl.h>
+#include <math.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "access/relation.h"
+#include "access/xact.h"
+#include "common/relpath.h"
+#include "fmgr.h"
+#include "miscadmin.h"
+#include "nodes/parsenodes.h"
+#include "pg_qi/qi_select_route.h"
+#include "pgstat.h"
+#include "port/atomics.h"
+#include "storage/ipc.h"
+#include "storage/lmgr.h"
+#include "storage/lwlock.h"
+#include "storage/shmem.h"
+#include "storage/procarray.h"
+#include "utils/guc.h"
+#include "utils/rel.h"
+#include "utils/relcache.h"
+#include "utils/timestamp.h"
+
+#include "build_ids.h"
+#include "windows.h"
+
+PG_MODULE_MAGIC;
+
+void _PG_init(void);
+
+typedef struct SiteLease
+{
+    QiSelectRuntimeMeasurements observed;
+    bool held;
+} SiteLease;
+
+typedef struct CacheSample
+{
+    uint64 identity;
+    uint32 minimum_residency;
+} CacheSample;
+
+static SiteLease capacity;
+static pg_atomic_uint32 *cluster_capacity;
+static shmem_request_hook_type previous_request;
+static shmem_startup_hook_type previous_startup;
+static char *cache_guc;
+static char cache_text[16];
+
+static uint64
+identity_word(uint64 hash, uint64 value)
+{
+    return (hash ^ value) * UINT64CONST(1099511628211);
+}
+
+static uint64
+identity_setting(uint64 hash, const char *name)
+{
+    const unsigned char *value = (const unsigned char *) GetConfigOption(name, false, false);
+
+    while (*value)
+        hash = identity_word(hash, *value++);
+    return identity_word(hash, 0);
+}
+
+static int
+open_main_fork(Relation relation)
+{
+#if PG_VERSION_NUM >= 180000
+    /* PostgreSQL 18 returns the path in a fixed-size value. */
+    RelPathStr path = relpathperm(relation->rd_locator, MAIN_FORKNUM);
+
+    return open(path.str, O_RDONLY | O_CLOEXEC);
+#else
+    char *path = relpathperm(relation->rd_locator, MAIN_FORKNUM);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+    pfree(path);
+    return fd;
+#endif
+}
+
+static bool
+measure_file(Relation relation, CacheSample *cache)
+{
+    int fd = open_main_fork(relation);
+    const long page_bytes = sysconf(_SC_PAGESIZE);
+    const Size chunk_size = 32 * (Size) 1024 * 1024;
+    struct stat status;
+    unsigned char *residency;
+    uint64 total = 0;
+    uint64 resident = 0;
+    bool success = false;
+
+    if (fd == -1)
+        return false;
+    if (page_bytes <= 0 || (chunk_size % page_bytes) != 0 ||
+        fstat(fd, &status) != 0 || status.st_size < 0 ||
+        status.st_size >= (off_t) RELSEG_SIZE * BLCKSZ)
+    {
+        close(fd);
+        return false;
+    }
+    residency = palloc(chunk_size / page_bytes);
+    for (off_t offset = 0; offset < status.st_size; offset += chunk_size)
+    {
+        Size bytes = Min((off_t) chunk_size, status.st_size - offset);
+        Size pages = (bytes + page_bytes - 1) / page_bytes;
+        void *view = mmap(NULL, bytes, PROT_NONE, MAP_SHARED, fd, offset);
+        int result;
+
+        if (view == MAP_FAILED)
+            goto finish;
+        result = mincore(view, bytes, residency);
+        munmap(view, bytes);
+        if (result != 0)
+            goto finish;
+        total += pages;
+        for (Size i = 0; i < pages; i++)
+            resident += (residency[i] & 1) != 0;
+    }
+    if (total != 0)
+        cache->minimum_residency = Min(cache->minimum_residency, (uint32) (1000000 * resident / total));
+    success = true;
+finish:
+    pfree(residency);
+    close(fd);
+    return success;
+}
+
+static bool
+measure_relation(Relation table, CacheSample *cache, bool *stats_current);
+
+/*
+ * Samples a relation that the plan holds no lock on, such as an index or a
+ * TOAST table. Waiting for its lock could stall a statement that PostgreSQL
+ * would run at once, so a busy relation counts as unmeasurable.
+ */
+static bool
+measure_related(Oid relid, CacheSample *cache)
+{
+    Relation relation;
+    bool valid;
+
+    if (!ConditionalLockRelationOid(relid, AccessShareLock))
+        return false;
+    relation = try_relation_open(relid, NoLock);
+    if (relation == NULL)
+    {
+        UnlockRelationOid(relid, AccessShareLock);
+        return false;
+    }
+    valid = relation->rd_rel->relkind == RELKIND_TOASTVALUE ? measure_relation(relation, cache, NULL) :
+        measure_file(relation, cache);
+    relation_close(relation, AccessShareLock);
+    return valid;
+}
+
+static bool
+measure_relation(Relation table, CacheSample *cache, bool *stats_current)
+{
+    List *indexes;
+    ListCell *cell;
+    Oid toast = table->rd_rel->reltoastrelid;
+    bool valid;
+
+    if (stats_current != NULL)
+    {
+        const PgStat_StatTabEntry *stats = pgstat_fetch_stat_tabentry(RelationGetRelid(table));
+
+        /* Missing or stale statistics make the estimates unconfident, not the site unavailable. */
+        if (stats == NULL || (stats->last_analyze_time == 0 && stats->last_autoanalyze_time == 0) ||
+            stats->live_tuples < 0 || stats->mod_since_analyze < 0 ||
+            stats->mod_since_analyze > Max(1, stats->live_tuples / 100))
+            *stats_current = false;
+    }
+
+    if (!RELKIND_HAS_STORAGE(table->rd_rel->relkind) || !measure_file(table, cache))
+        return false;
+    indexes = RelationGetIndexList(table);
+    valid = true;
+    foreach(cell, indexes)
+    {
+        valid = measure_related(lfirst_oid(cell), cache);
+        if (!valid)
+            break;
+    }
+    list_free(indexes);
+    if (valid && OidIsValid(toast))
+        valid = measure_related(toast, cache);
+    return valid;
+}
+
+static void
+request_capacity(void)
+{
+    if (previous_request)
+        previous_request();
+    RequestAddinShmemSpace(MAXALIGN(sizeof(*cluster_capacity)));
+}
+
+static void
+initialize_capacity(void)
+{
+    bool found;
+
+    if (previous_startup)
+        previous_startup();
+    LWLockAcquire(AddinShmemInitLock, LW_EXCLUSIVE);
+    cluster_capacity = ShmemInitStruct("pg_qi measured capacity", sizeof(*cluster_capacity), &found);
+    if (!found)
+        pg_atomic_init_u32(cluster_capacity, 0);
+    LWLockRelease(AddinShmemInitLock);
+}
+
+#ifndef SITE_COLLECTING
+static bool
+estimate_ceil(double value, uint64 *estimate)
+{
+    value = ceil(value);
+    if (!isfinite(value) || value < 0 || value >= 0x1p64)
+        return false;
+    *estimate = (uint64) value;
+    return true;
+}
+
+/*
+ * Whether a confirmed window could hold this request on the axes that the native
+ * plan and the request already fix, computed as the router computes them for
+ * the benefit workload. A request outside every window could only end in
+ * profile_unknown after a provider planned it, so the site refuses it first,
+ * before it samples storage or a provider is asked. The window's other axes are
+ * checked by the router once the candidate is known.
+ */
+static bool
+calibrated_shape(const QiSelectRequest *request)
+{
+    const Plan *native = request->executor->plannedstmt->planTree;
+    static const QiBenefitWorkloadAxis known[] = {
+        QI_BENEFIT_NATIVE_STARTUP_MILLICOST, QI_BENEFIT_NATIVE_TOTAL_MILLICOST, QI_BENEFIT_NATIVE_ROWS,
+        QI_BENEFIT_FETCH_ROWS, QI_BENEFIT_INVOCATION, QI_BENEFIT_OUTPUT_FORMATS,
+    };
+    uint64 axis[QI_BENEFIT_AXIS_COUNT] = {0};
+
+    /* The router refuses estimates it cannot measure; leave that decision to it. */
+    if (!estimate_ceil(native->startup_cost * 1000, &axis[QI_BENEFIT_NATIVE_STARTUP_MILLICOST]) ||
+        !estimate_ceil(native->total_cost * 1000, &axis[QI_BENEFIT_NATIVE_TOTAL_MILLICOST]) ||
+        !estimate_ceil(native->plan_rows, &axis[QI_BENEFIT_NATIVE_ROWS]))
+        return true;
+    axis[QI_BENEFIT_FETCH_ROWS] = request->fetch_count;
+    axis[QI_BENEFIT_INVOCATION] = request->invocation;
+    axis[QI_BENEFIT_OUTPUT_FORMATS] = request->context & (QI_SELECT_TEXT | QI_SELECT_BINARY);
+    for (unsigned int i = 0; i < lengthof(site_windows); i++)
+    {
+        const QiBenefitWindow *window = &site_windows[i];
+        bool inside = window->version == QI_BENEFIT_WORKLOAD_VERSION &&
+            (axis[QI_BENEFIT_FETCH_ROWS] == 0 || window->intervals.has_partial);
+
+        for (unsigned int k = 0; inside && k < lengthof(known); k++)
+            inside = axis[known[k]] >= window->lower[known[k]] && axis[known[k]] <= window->upper[known[k]];
+        if (inside)
+            return true;
+    }
+    return false;
+}
+#endif
+
+static void *
+reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRefusal *refusal)
+{
+    struct rlimit limit;
+    CacheSample cache = {.identity = UINT64CONST(14695981039346656037), .minimum_residency = 1000000};
+    ListCell *cell;
+    int connected;
+    uint32 available = 0;
+    bool stats_current = true;
+    static const char *const settings[] = {
+        "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
+        "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
+    };
+
+    *refusal = QI_SELECT_SITE_CAPACITY;
+    if (capacity.held)
+        return NULL;
+    *refusal = QI_SELECT_SITE_SCOPE;
+    if (!XactReadOnly || MaxConnections != SITE_MAX_CONNECTIONS ||
+        work_mem != SITE_WORK_MEM || getrlimit(RLIMIT_AS, &limit) != 0 ||
+        limit.rlim_cur != SITE_RLIMIT_AS)
+        return NULL;
+#ifndef SITE_COLLECTING
+    if (!calibrated_shape(request))
+        return NULL;
+#endif
+
+    connected = CountDBBackends(request->database);
+    if (connected < 1)
+        return NULL;
+    *refusal = QI_SELECT_SITE_STORAGE;
+    /*
+     * Only the relations the plan reads, which the executor has locked. The
+     * plan's relationOids also lists every regclass and oid constant.
+     */
+    foreach (cell, request->executor->plannedstmt->rtable)
+    {
+        const RangeTblEntry *entry = lfirst_node(RangeTblEntry, cell);
+        Relation relation;
+        bool sampled;
+
+        if (entry->rtekind != RTE_RELATION)
+            continue;
+        relation = RelationIdGetRelation(entry->relid);
+        if (!RelationIsValid(relation))
+            return NULL;
+        sampled = measure_relation(relation, &cache, &stats_current);
+        RelationClose(relation);
+        if (!sampled)
+            return NULL;
+    }
+    /*
+     * The runtime identity covers the effective configuration only. Relation
+     * sizes and cache state enter the workload as measured axes, so the
+     * calibration does not depend on which relation or database a query reads.
+     */
+    for (int i = 0; i < lengthof(settings); ++i)
+        cache.identity = identity_setting(cache.identity, settings[i]);
+    capacity.observed = (QiSelectRuntimeMeasurements) {
+        .cache_resident_ppm = cache.minimum_residency,
+        .concurrent_queries = connected,
+        .stats_confident = stats_current,
+        .runtime_identity = cache.identity,
+    };
+    *refusal = QI_SELECT_SITE_CAPACITY;
+    if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
+        return NULL;
+    *grant = (QiSelectResources) {limit.rlim_cur, SITE_SPILL_BYTES, limit.rlim_cur, 0};
+    capacity.held = true;
+    return &capacity;
+}
+
+static bool
+observe(void *lease, const QiSelectCandidate *candidate,
+        const QiBenefitWorkload *workload, QiSelectRuntimeMeasurements *observed)
+{
+    if (lease != &capacity || !capacity.held)
+        return false;
+    *observed = capacity.observed;
+#ifdef SITE_COLLECTING
+    for (unsigned int axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
+        if (qi_benefit_axis_is_categorical(axis))
+        {
+            uint64 identity = axis == QI_BENEFIT_RUNTIME_IDENTITY ?
+                observed->runtime_identity : workload->axis[axis];
+            site_windows[0].lower[axis] = site_windows[0].upper[axis] = identity;
+        }
+#endif
+    return true;
+}
+
+static void
+release(void *lease)
+{
+    ((SiteLease *) lease)->held = false;
+    pg_atomic_write_u32(cluster_capacity, 0);
+}
+
+static const char *
+show_cache(void)
+{
+    snprintf(cache_text, sizeof(cache_text), "%u", capacity.observed.cache_resident_ppm);
+    return cache_text;
+}
+
+void
+_PG_init(void)
+{
+    static QiSelectCalibration site = {
+        .version = QI_SELECT_CALIBRATION_VERSION,
+        .size = sizeof(QiSelectCalibration),
+        .postgres_version = PG_VERSION_NUM,
+        .provider_abi_version = QI_SELECT_PROVIDER_VERSION,
+        .postgres_build = SITE_POSTGRES_BUILD,
+        .pg_qi_build = SITE_ROUTER_BUILD,
+        .provider_name = "pg_duckdb",
+        .provider_build = SITE_PROVIDER_BUILD,
+        .engine_build = SITE_ENGINE_BUILD,
+        .attestation = SITE_PROVIDER_ATTESTATION,
+        .reserve = reserve,
+        .observe = observe,
+        .windows = site_windows,
+        .window_count = lengthof(site_windows),
+        .release = release,
+    };
+    void **registry = find_rendezvous_variable(QI_SELECT_CALIBRATIONS_SLOT);
+
+    previous_request = shmem_request_hook;
+    shmem_request_hook = request_capacity;
+    previous_startup = shmem_startup_hook;
+    shmem_startup_hook = initialize_capacity;
+    site.valid_from = SITE_VALID_FROM;
+    site.expires_at = SITE_EXPIRES_AT;
+    site.next_calibration = *registry;
+    *registry = &site;
+    DefineCustomStringVariable("qi_select_test.cache_ppm", NULL, NULL, &cache_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_cache);
+}

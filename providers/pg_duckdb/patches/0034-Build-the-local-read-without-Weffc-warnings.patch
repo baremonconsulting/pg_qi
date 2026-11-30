@@ -1,0 +1,51 @@
+From cfc44166d9dc52649fba3d32243313af2b677ff6 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 04:39:15 +0000
+Subject: [PATCH 34/41] Build the local read without -Weffc++ warnings
+
+pg_duckdb's CI builds with ERROR_ON_WARNING=1, and gcc 13 reported six
+-Weffc++ warnings in the local read: three vectors without a member
+initialiser and a scope guard with pointer members but no declared copy
+operations. Initialise the vectors and delete the guard's copy
+constructor and copy assignment.
+---
+ src/pgduckdb_local_read.cpp | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index dc2b5d1..d40dcda 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -119,7 +119,7 @@ namespace pgduckdb {
+ bool LocalReadNativePlanner(planner_hook_type downstream);
+ 
+ struct LocalReadTransportProof {
+-	duckdb::vector<QiSelectTransportRecord> records;
++	duckdb::vector<QiSelectTransportRecord> records {};
+ 	unsigned int value_count = 0;
+ 	unsigned int source_count = 0;
+ 	uint64 variable_bytes = 0;
+@@ -127,8 +127,8 @@ struct LocalReadTransportProof {
+ 
+ struct LocalReadPlanProof {
+ 	QiSelectPlanMeasurements measurements {};
+-	duckdb::vector<QiSelectPlanNode> nodes;
+-	duckdb::vector<QiSelectSourceEvidence> sources;
++	duckdb::vector<QiSelectPlanNode> nodes {};
++	duckdb::vector<QiSelectSourceEvidence> sources {};
+ 	uint64 structure = 0;
+ 	uint64 result_rows_upper = 1;
+ 	uint64 scan_chunk_bytes = 0;
+@@ -1685,6 +1685,9 @@ public:
+ 		MemoryContextSwitchTo(memory);
+ 	}
+ 
++	LocalReadScanScope(const LocalReadScanScope &) = delete;
++	LocalReadScanScope &operator=(const LocalReadScanScope &) = delete;
++
+ private:
+ 	const MemoryContext memory;
+ 	const ResourceOwner owner;
+-- 
+2.34.1
+

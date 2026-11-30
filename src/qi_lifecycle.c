@@ -330,7 +330,8 @@ qi_lifecycle_arm(const PlannedStmt *planned_stmt,
 
 void
 qi_lifecycle_executor_start(QueryDesc *query_desc, bool outermost,
-                            bool context_proven)
+                            bool context_proven, bool sql_execute,
+                            int executor_flags)
 {
     QiLifecyclePending *match = NULL;
     uint8 fingerprint[QI_LIFECYCLE_DIGEST_BYTES];
@@ -403,6 +404,10 @@ qi_lifecycle_executor_start(QueryDesc *query_desc, bool outermost,
     }
     match->query_desc = query_desc;
     match->bound = true;
+    if (match->candidate.select.preflight != QI_SELECT_NOT_OBSERVED)
+        qi_select_observe_execution(&match->candidate.select, query_desc,
+                                    match->planned_stmt == query_desc->plannedstmt,
+                                    sql_execute, executor_flags);
     MemSet(match->fingerprint, 0, sizeof(match->fingerprint));
     match->fingerprint_valid = false;
 }
@@ -521,7 +526,7 @@ qi_test_lifecycle_contract(PG_FUNCTION_ARGS)
     qi_lifecycle_pending[1].planned_stmt = &plans[1];
     MemSet(&query_desc, 0, sizeof(query_desc));
     query_desc.plannedstmt = &plans[2];
-    qi_lifecycle_executor_start(&query_desc, true, true);
+    qi_lifecycle_executor_start(&query_desc, true, true, false, 0);
     ambiguous_abstains = !qi_lifecycle_pending[0].bound &&
         !qi_lifecycle_pending[1].bound;
     qi_lifecycle_reset();
@@ -531,11 +536,11 @@ qi_test_lifecycle_contract(PG_FUNCTION_ARGS)
         qi_lifecycle_arm(&plans[0], &candidate);
     MemSet(&query_desc, 0, sizeof(query_desc));
     query_desc.plannedstmt = &plans[1];
-    qi_lifecycle_executor_start(&query_desc, true, true);
+    qi_lifecycle_executor_start(&query_desc, true, true, false, 0);
     exact_binding = !qi_lifecycle_pending[0].armed;
     (void) qi_lifecycle_arm(&plans[0], &candidate);
     query_desc.plannedstmt = &plans[0];
-    qi_lifecycle_executor_start(&query_desc, true, true);
+    qi_lifecycle_executor_start(&query_desc, true, true, false, 0);
     exact_binding = exact_binding && qi_lifecycle_pending[0].bound &&
         qi_lifecycle_pending[0].query_desc == &query_desc;
     qi_lifecycle_executor_end(&query_desc);

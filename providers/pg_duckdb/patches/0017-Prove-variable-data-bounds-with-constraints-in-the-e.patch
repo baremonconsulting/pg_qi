@@ -1,0 +1,275 @@
+From 7e1c3d1a76a0fff5ff2a4c70a33ed8766534a3af Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 01:10:48 +0000
+Subject: [PATCH 17/41] Prove variable data bounds with constraints in the
+ execution snapshot
+
+---
+ src/pgduckdb_local_read.cpp | 122 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 110 insertions(+), 12 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 6843aab..3752c75 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -46,12 +46,15 @@
+ 
+ extern "C" {
+ #include "postgres.h"
++#include "access/genam.h"
+ #include "access/htup_details.h"
+ #include "access/parallel.h"
++#include "access/table.h"
+ #include "access/xact.h"
+ #include "access/xlog.h"
+ #include "catalog/objectaccess.h"
+ #include "catalog/pg_am_d.h"
++#include "catalog/pg_constraint.h"
+ #include "catalog/pg_operator.h"
+ #include "catalog/pg_proc.h"
+ #include "catalog/pg_type_d.h"
+@@ -62,6 +65,7 @@ extern "C" {
+ #include "miscadmin.h"
+ #include "nodes/makefuncs.h"
+ #include "nodes/nodeFuncs.h"
++#include "nodes/readfuncs.h"
+ #include "pgduckdb/pgduckdb_local_read.h"
+ #include "pgduckdb/pgduckdb_local_operators.h"
+ #include "pgduckdb/pgduckdb_ruleutils.h"
+@@ -73,7 +77,9 @@ extern "C" {
+ #include "storage/lmgr.h"
+ #include "utils/rel.h"
+ #include "utils/acl.h"
++#include "utils/builtins.h"
+ #include "utils/datum.h"
++#include "utils/fmgroids.h"
+ #include "utils/lsyscache.h"
+ #include "utils/memutils.h"
+ #include "utils/resowner.h"
+@@ -109,6 +115,7 @@ struct LocalReadTransportProof {
+ 	duckdb::vector<QiSelectTransportRecord> records;
+ 	unsigned int value_count = 0;
+ 	unsigned int source_count = 0;
++	uint64 variable_bytes = 0;
+ };
+ 
+ struct LocalReadPlanProof {
+@@ -334,6 +341,10 @@ AttestInputTransport(const List *values, const List *origins, const duckdb::vect
+ 		                     original, value.constisnull)) {
+ 			return false;
+ 		}
++		if (!value.constisnull && value.constlen == -1) {
++			proof.variable_bytes = std::max<uint64>(proof.variable_bytes,
++			                                        VARSIZE_ANY(DatumGetPointer(value.constvalue)));
++		}
+ 		++proof.value_count;
+ 	}
+ 	return true;
+@@ -501,6 +512,73 @@ BoundedVarcharDatum(const FormData_pg_attribute &attribute, uint64 &bytes) {
+ 	return true;
+ }
+ 
++static uint64
++OctetLengthConstraintBound(const Node *node, AttrNumber attribute) {
++	if (!node || !IsA(node, OpExpr)) {
++		return 0;
++	}
++	const auto &comparison = *reinterpret_cast<const OpExpr *>(node);
++	const auto procedure = get_opcode(comparison.opno);
++	if ((procedure != F_INT4LE && procedure != F_INT4LT) || list_length(comparison.args) != 2) {
++		return 0;
++	}
++	const auto *lhs = static_cast<const Node *>(linitial(comparison.args));
++	const auto *rhs = static_cast<const Node *>(lsecond(comparison.args));
++	if (!IsA(lhs, FuncExpr) || !IsA(rhs, Const)) {
++		return 0;
++	}
++	const auto &length = *reinterpret_cast<const FuncExpr *>(lhs);
++	const auto &limit = *reinterpret_cast<const Const *>(rhs);
++	if (length.funcid != F_OCTET_LENGTH_TEXT || list_length(length.args) != 1 ||
++	    limit.consttype != INT4OID || limit.constisnull) {
++		return 0;
++	}
++	const auto *input = static_cast<const Node *>(linitial(length.args));
++	if (!IsA(input, Var)) {
++		return 0;
++	}
++	const auto &variable = *reinterpret_cast<const Var *>(input);
++	const int64 octets = static_cast<int64>(DatumGetInt32(limit.constvalue)) - (procedure == F_INT4LT);
++	if (variable.varno != 1 || variable.varlevelsup != 0 || variable.varattno != attribute ||
++	    variable.vartype != TEXTOID || octets < 0) {
++		return 0;
++	}
++	return static_cast<uint64>(octets) + VARHDRSZ;
++}
++
++static uint64
++LocalTextDatumBound(Oid relation, AttrNumber attribute) {
++	// Read the version of the constraint visible to the same MVCC snapshot
++	// that will read table data. A later validation cannot certify old rows.
++	Relation catalog = table_open(ConstraintRelationId, AccessShareLock);
++	ScanKeyData key;
++	ScanKeyInit(&key, Anum_pg_constraint_conrelid, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relation));
++	SysScanDesc scan = systable_beginscan(catalog, ConstraintRelidTypidNameIndexId, true, GetActiveSnapshot(), 1, &key);
++	uint64 bound = 0;
++	for (HeapTuple tuple = systable_getnext(scan); HeapTupleIsValid(tuple); tuple = systable_getnext(scan)) {
++		const auto &constraint = *reinterpret_cast<Form_pg_constraint>(GETSTRUCT(tuple));
++		if (constraint.contype != CONSTRAINT_CHECK || !constraint.convalidated
++#if PG_VERSION_NUM >= 180000
++		    || !constraint.conenforced
++#endif
++		) {
++			continue;
++		}
++		bool is_null;
++		auto expression = heap_getattr(tuple, Anum_pg_constraint_conbin, RelationGetDescr(catalog), &is_null);
++		if (!is_null) {
++			auto *node = static_cast<Node *>(stringToNode(TextDatumGetCString(expression)));
++			const auto bytes = OctetLengthConstraintBound(node, attribute);
++			if (bytes != 0 && (bound == 0 || bytes < bound)) {
++				bound = bytes;
++			}
++		}
++	}
++	systable_endscan(scan);
++	table_close(catalog, AccessShareLock);
++	return bound;
++}
++
+ static bool
+ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int scan_index,
+                          LocalReadTransportProof &proof, LocalReadPlanProof &physical) {
+@@ -540,10 +618,14 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
+ 		if (attribute->attlen > 0) {
+ 			datum_bytes = attribute->attlen;
+ 		} else if (!BoundedVarcharDatum(*attribute, datum_bytes)) {
+-			if (OidIsValid(form.reltoastrelid) || attribute->attstorage != TYPSTORAGE_PLAIN) {
++			datum_bytes = attribute->atttypid == TEXTOID ?
++			    PostgresFunctionGuard(LocalTextDatumBound, relid, static_cast<AttrNumber>(index + 1)) : 0;
++			if (datum_bytes == 0) {
+ 				return false;
+ 			}
+-			datum_bytes = BLCKSZ;
++		}
++		if (attribute->attlen == -1) {
++			proof.variable_bytes = std::max(proof.variable_bytes, datum_bytes);
+ 		}
+ 		row_bytes += datum_bytes + 64;
+ 		const auto transport = LocalReadTransportType(attribute->atttypid, attribute->atttypmod,
+@@ -568,6 +650,14 @@ LocalReadHeapBlocks(Relation relation) {
+ 	return RelationGetNumberOfBlocks(relation);
+ }
+ 
++static BlockNumber
++LocalReadToastBlocks(Oid toast_oid) {
++	Relation toast = table_open(toast_oid, AccessShareLock);
++	auto blocks = RelationGetNumberOfBlocks(toast);
++	table_close(toast, AccessShareLock);
++	return blocks;
++}
++
+ static bool
+ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+                 const LocalSelectProof &native, Snapshot snapshot, LocalReadTransportProof &proof,
+@@ -585,7 +675,9 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+ 		}
+ 		expected.erase(position);
+ 		const auto blocks = PostgresFunctionGuard(LocalReadHeapBlocks, binding.rel);
+-		const auto bytes = static_cast<uint64>(blocks) * BLCKSZ;
++		const Oid toast = binding.rel->rd_rel->reltoastrelid;
++		const auto toast_blocks = OidIsValid(toast) ? PostgresFunctionGuard(LocalReadToastBlocks, toast) : 0;
++		const auto bytes = (static_cast<uint64>(blocks) + toast_blocks) * BLCKSZ;
+ 		if (bytes > PG_UINT64_MAX - measurements.source_bytes ||
+ 		    binding.cardinality > PG_UINT64_MAX - measurements.source_rows) {
+ 			return false;
+@@ -1032,15 +1124,20 @@ LocalReadColdDatabase() {
+ static bool
+ IsLocalReadPlanningRefusal(duckdb::ExceptionType error) {
+ 	switch (error) {
++	case duckdb::ExceptionType::AUTOLOAD:
+ 	case duckdb::ExceptionType::BINDER:
+ 	case duckdb::ExceptionType::CATALOG:
+ 	case duckdb::ExceptionType::CONVERSION:
+ 	case duckdb::ExceptionType::DIVIDE_BY_ZERO:
++	case duckdb::ExceptionType::INVALID_CONFIGURATION:
+ 	case duckdb::ExceptionType::INVALID_TYPE:
++	case duckdb::ExceptionType::IO:
++	case duckdb::ExceptionType::MISSING_EXTENSION:
+ 	case duckdb::ExceptionType::NOT_IMPLEMENTED:
+-	case duckdb::ExceptionType::OUT_OF_RANGE:
+ 	case duckdb::ExceptionType::OUT_OF_MEMORY:
++	case duckdb::ExceptionType::OUT_OF_RANGE:
+ 	case duckdb::ExceptionType::PARSER:
++	case duckdb::ExceptionType::PERMISSION:
+ 		return true;
+ 	default:
+ 		return false;
+@@ -1203,7 +1300,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		database = shared ? &DuckDBManager::Get().GetDatabase() : LocalReadColdDatabase();
+ 	} catch (const duckdb::Exception &error) {
+ 		const auto type = duckdb::ErrorData(error).Type();
+-		if (!IsLocalReadPlanningRefusal(type) && type != duckdb::ExceptionType::PERMISSION) {
++		if (!IsLocalReadPlanningRefusal(type)) {
+ 			throw;
+ 		}
+ 		output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
+@@ -1752,7 +1849,7 @@ LocalAddressSpaceHeadroom(uint64 &available) {
+ }
+ 
+ static bool
+-LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 &bytes) {
++LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 variable_bytes, uint64 &bytes) {
+ 	uint64 row_bytes = 64;
+ 	for (int slot = 0; slot < executor.tupDesc->natts; ++slot) {
+ 		const auto &attribute = *TupleDescAttr(executor.tupDesc, slot);
+@@ -1764,8 +1861,7 @@ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 &bytes)
+ 		if (length > 0) {
+ 			datum_bytes = length;
+ 		} else if (!BoundedVarcharDatum(attribute, datum_bytes)) {
+-			// Variable datums come from bounded Bind values or native sources.
+-			datum_bytes = 64 * 1024;
++			datum_bytes = variable_bytes;
+ 		}
+ 		row_bytes += 64 + datum_bytes;
+ 	}
+@@ -1780,7 +1876,8 @@ LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 &bytes)
+ 
+ static bool
+ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
+-                   const LocalReadPlanProof &physical, duckdb::ClientContext &context, QiSelectResources &resources) {
++                   const LocalReadTransportProof &transport, const LocalReadPlanProof &physical,
++                   duckdb::ClientContext &context, QiSelectResources &resources) {
+ 	auto &buffers = duckdb::BufferManager::GetBufferManager(context);
+ 	const uint64 memory_limit = buffers.GetMaxMemory();
+ 	const uint64 memory_in_use = buffers.GetUsedMemory();
+@@ -1794,7 +1891,8 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+ 	uint64 address_space;
+ 	uint64 result_bytes;
+ 	if (!LocalAddressSpaceHeadroom(address_space) ||
+-	    !LocalResultBound(*approval.request.executor, rows, result_bytes) ||
++	    !LocalResultBound(*approval.request.executor, rows, std::max<uint64>(transport.variable_bytes, 64),
++	                      result_bytes) ||
+ 	    physical.scan_chunk_bytes > PG_UINT64_MAX - result_bytes ||
+ 	    result_bytes > approval.grant.result_bytes) {
+ 		return false;
+@@ -1831,7 +1929,7 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	auto &approval = *static_cast<QualifiedReadVote *>(argument);
+ 	const auto &request = approval.request;
+ 	QiSelectResources resources {};
+-	if (!LocalReadResources(approval, facts, physical, context, resources)) {
++	if (!LocalReadResources(approval, facts, transport, physical, context, resources)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+ 		return false;
+ 	}
+@@ -2008,7 +2106,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.19", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.20", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+-- 
+2.34.1
+

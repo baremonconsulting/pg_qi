@@ -67,8 +67,103 @@ typedef struct QiBenefitResult
     uint64_t absolute_margin_ns;
 } QiBenefitResult;
 
+typedef struct QiBenefitLatencyBounds
+{
+    uint64_t postgres_low_ns;
+    uint64_t postgres_high_ns;
+    uint64_t duckdb_low_ns;
+    uint64_t duckdb_high_ns;
+} QiBenefitLatencyBounds;
+
+/*
+ * One verified workload and profile envelope supplies the latency bounds. The
+ * caller incorporates proposal, Bind, execution and conversion in the bounds.
+ * Limits describe the live resource guarantee needed for a pass. A veto may
+ * use independently calibrated bounds before obtaining that guarantee.
+ */
+typedef struct QiBenefitEnvelope
+{
+    QiBenefitLatencyBounds first_row;
+    QiBenefitLatencyBounds completion;
+    uint64_t absolute_margin_ns;
+    uint32_t margin_ppm;
+    bool calibrated;
+    bool stats_confident;
+    bool limits_verified;
+    bool has_partial;
+    QiBenefitLatencyBounds partial;
+} QiBenefitEnvelope;
+
+#define QI_BENEFIT_WORKLOAD_VERSION 4U
+#define QI_BENEFIT_MIN_COVERAGE_PPM 800000U
+#define QI_BENEFIT_MIN_CONFIDENCE_PPM 900000U
+
+typedef enum QiBenefitWorkloadAxis
+{
+    QI_BENEFIT_NATIVE_STARTUP_MILLICOST,
+    QI_BENEFIT_NATIVE_TOTAL_MILLICOST,
+    QI_BENEFIT_NATIVE_ROWS,
+    QI_BENEFIT_PROVIDER_ROWS,
+    QI_BENEFIT_SOURCE_ROWS,
+    QI_BENEFIT_SOURCE_BYTES,
+    QI_BENEFIT_RESULT_BYTES,
+    QI_BENEFIT_PROVIDER_OPERATORS,
+    QI_BENEFIT_CACHE_RESIDENT_PPM,
+    QI_BENEFIT_CONCURRENT_QUERIES,
+    QI_BENEFIT_MEMORY_BYTES,
+    QI_BENEFIT_SPILL_BYTES,
+    QI_BENEFIT_PROVIDER_WORKERS,
+    QI_BENEFIT_FETCH_ROWS,
+    QI_BENEFIT_DELIVERY,
+    QI_BENEFIT_INVOCATION,
+    QI_BENEFIT_PROPOSAL_NS,
+    QI_BENEFIT_NATIVE_STRUCTURE,
+    QI_BENEFIT_PROVIDER_STRUCTURE,
+    QI_BENEFIT_RUNTIME_IDENTITY,
+    QI_BENEFIT_OUTPUT_FORMATS,
+    QI_BENEFIT_AXIS_COUNT
+} QiBenefitWorkloadAxis;
+
+static inline bool
+qi_benefit_axis_is_categorical(unsigned int axis)
+{
+    return axis == QI_BENEFIT_DELIVERY || axis == QI_BENEFIT_INVOCATION ||
+        (axis >= QI_BENEFIT_NATIVE_STRUCTURE && axis <= QI_BENEFIT_OUTPUT_FORMATS);
+}
+
+typedef struct QiBenefitWorkload
+{
+    uint64_t axis[QI_BENEFIT_AXIS_COUNT];
+    bool stats_confident;
+    bool limits_verified;
+} QiBenefitWorkload;
+
+/*
+ * Latency intervals cover the whole measured workload region, including
+ * proposal and transport. Validation uses independent held-out observations.
+ * The enclosing site registration binds this evidence to deployed binaries.
+ */
+typedef struct QiBenefitWindow
+{
+    unsigned int version;
+    const char *evidence_id;
+    uint64_t lower[QI_BENEFIT_AXIS_COUNT];
+    uint64_t upper[QI_BENEFIT_AXIS_COUNT];
+    uint32_t training_samples;
+    uint32_t validation_samples;
+    uint32_t validation_misses;
+    uint32_t minimum_coverage_ppm;
+    uint32_t confidence_ppm;
+    QiBenefitEnvelope intervals;
+} QiBenefitWindow;
+
 extern QiBenefitResult qi_benefit_model_evaluate(
     const QiBenefitModelInput *input);
+extern QiBenefitResult qi_benefit_model_evaluate_envelope(
+    const QiBenefitEnvelope *envelope);
+extern QiBenefitResult qi_benefit_model_evaluate_windows(
+    const QiBenefitWindow *windows, unsigned int window_count,
+    const QiBenefitWorkload *workload, const QiBenefitWindow **evidence);
 extern const char *qi_benefit_reason_name(QiBenefitReason reason);
 
 #endif /* PG_QI_QI_BENEFIT_MODEL_H */

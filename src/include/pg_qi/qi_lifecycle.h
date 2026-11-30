@@ -17,7 +17,8 @@ extern bool qi_lifecycle_arm(const PlannedStmt *planned_stmt,
 extern void qi_lifecycle_init(void);
 extern void qi_lifecycle_fini(void);
 extern void qi_lifecycle_executor_start(QueryDesc *query_desc, bool outermost,
-                                        bool context_proven);
+                                       bool context_proven, bool sql_execute,
+                                       int executor_flags);
 extern void qi_lifecycle_executor_run(QueryDesc *query_desc);
 extern void qi_lifecycle_executor_end(QueryDesc *query_desc);
 extern void qi_lifecycle_reset(void);

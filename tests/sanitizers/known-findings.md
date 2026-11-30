@@ -46,6 +46,15 @@ top-level statement. Its `ExecutorEnd` hook then passes the freed text to
 `auto_explain` does not log nested statements by default. pg_qi reads the
 text only in `ExecutorStart`, while the string still exists.
 
+In `qualified` mode, pg_qi's `ExecutorRun` hook materialises a delegated read
+before it calls the next hook, so an `auto_explain` loaded before pg_qi also
+logs that scan as a top-level statement. The provider branch that the mode
+uses copies the text into the scan's query descriptor
+(`src/scan/postgres_table_reader.cpp`), and the qualified suite runs a
+delegated read with `auto_explain` logging every statement, which the
+address job checks under ASan. The finding remains for the pinned stock
+pg_duckdb.
+
 The CI run used PostgreSQL 18.7 at `f5c41f6681c910b3f69951bf6fb97c6d74605d25`,
 DuckDB at `8d78114e90a53823803660bf821f6073ac87da8c` and pg_duckdb, all built
 with AddressSanitizer by Ubuntu Clang 18.1.3 on runner image

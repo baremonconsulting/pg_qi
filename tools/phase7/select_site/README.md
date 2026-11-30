@@ -1,0 +1,53 @@
+# Measured site for qualified SELECT routing
+
+`qualified` routing delegates a SELECT only when a site calibration bound to the exact PostgreSQL, pg_qi, provider
+and engine binaries shows a benefit. This directory holds a reference site module and the tools that calibrate it
+from paired measurements. The functional suites in `tests/phase7/select_carrier` use a fixture site with synthetic
+windows instead. Their latencies are not measurements.
+
+- `qi_measured_site.c` registers the calibration through `src/include/pg_qi/qi_select_route.h`. It reserves one
+  cluster-wide capacity slot and refuses requests outside the configuration it was calibrated for: a read-only
+  transaction, a server that allows two connections, 4 MB work_mem and the 3 GiB RLIMIT_AS. It counts the sessions
+  connected to the database as concurrent queries and samples OS cache residency with `mincore` for the heap, TOAST
+  and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
+  foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
+  makes it refuse with `site_storage`. It reports whether planner statistics are current, and it digests the
+  effective settings into the runtime identity. `build_ids.h` binds it to the binaries and a validity
+  window, and `windows.h` holds the fitted workload windows. Before it samples anything, it refuses with
+  `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
+  native startup cost, total cost and rows, fetch demand, invocation and output formats. pg_qi itself attaches no
+  carrier to a plan whose native cost and rows are outside every window (`not_observed;reason=uncalibrated`).
+- `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a measurement directory for the binaries installed in
+  `PG_PREFIX`. On first use it creates the benchmark database and a provider variant that differs only in its
+  attestation string.
+- `run-all.sh` runs the chain that `fit-protocol.txt` describes: training and validation under `fixture-windows.h`,
+  `fit.py`, confirmation at held-out thresholds with the fitted windows, `report.py`, the A/B/A provider replacement
+  in `check-replacement.sh`, the runtime gates in `check-gates.sh` and the point reads in `point-reads.sh`.
+  `report.py` gives the Bind form's Parse on its own and added to completion, because that form parses its prepared
+  statement once per backend, before the measured interval. The gate checks also record, for the literal and the
+  Bind, the PostgreSQL scan that pg_duckdb runs for DuckDB (`duckdb.log_pg_explain`), in `gates-report.json`.
+- `point-reads.sh` creates a cluster of TAO-style tables once, next to the benchmark heap, and runs `point-reads.py`
+  with this directory's site: object gets, association ranges and association counts by key, through literals and
+  typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
+  observing with routing off, and qualified routing. Disabled pg_qi makes no routing decision but, in the production
+  build, still observes each statement (a decision snapshot and a SHA-256 digest of the plan), so the disabled lane is
+  the closest to PostgreSQL's own path that one backend can run, not that path; `point-reads.json` gives the estimate
+  of the difference. Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
+  measurement runs three times. Within each run the overhead of the routed lane over the disabled one is paired by
+  block, because latency regimes that last several blocks affect every lane in a block alike, and the check uses the
+  median of the runs' overheads. It fails unless every query kind and protocol stays within the limits in
+  `point-reads.json` and unless no point read is delegated. `point-reads.json` records when its limits and method
+  were fixed, the owner's decision on the ratio limit, and every revision of the method. Every read's latency is kept
+  in `point-read-samples.csv.gz`.
+
+The results cover one workload and one configuration. The literal form runs over the simple query protocol and the
+Bind form as a custom plan, both with text results. The same query through Parse and Bind without parameters, or with
+binary results, has no fitted window, and the site refuses it with `site_scope` before a candidate is planned. So does
+a partial read, through a cursor or through a row limit on Execute. When PostgreSQL switches the prepared statement to
+a generic plan, that plan estimates its rows without the bound value, its native cost is below every window, and pg_qi
+attaches no carrier (`uncalibrated`). The windows admit only the cache residency that the fitting samples measured,
+and every one of them was fully cached. The results show that a calibrated region selects DuckDB where it is faster
+for that workload, including between the fitted thresholds, and falls back when the provider build changes, when a
+second session connects (`profile_unknown`, after the provider planned its candidate), and for partial reads and the
+generic plan. They also report what a declined proposal costs. Other workloads, streaming delivery, partial reads,
+several concurrent sessions, other cache residencies and default settings need their own calibration.

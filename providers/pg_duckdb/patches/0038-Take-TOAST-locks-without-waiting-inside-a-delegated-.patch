@@ -1,0 +1,217 @@
+From c99a33a1d101dcc71deee5447545f81940e92f43 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 30 Nov 2026 12:34:04 +0000
+Subject: [PATCH 38/41] Take TOAST locks without waiting inside a delegated
+ read
+
+A materialising read detoasts out-of-line values inside DuckDB's scan
+call, with interrupts held. When another transaction held a lock that
+the TOAST read needs, as REINDEX of the TOAST index by the table's owner
+does for the whole rebuild, the read waited, and cancel, lock_timeout,
+statement_timeout and termination took effect only once the lock was
+granted. A native read waits for the same lock interruptibly.
+
+Take the TOAST relation's and its indexes' locks without waiting before
+the read, inside the same internal subtransaction. When one is not
+available, the read returns to PostgreSQL with resource_completion
+before it exposes any row, and PostgreSQL's plan waits for the lock as
+it does natively.
+---
+ include/pgduckdb/pgduckdb_local_read.hpp |  3 ++
+ src/pgduckdb_local_read.cpp              | 21 ++++++++
+ src/pgduckdb_types.cpp                   | 63 +++++++++++++++++++++---
+ 3 files changed, 80 insertions(+), 7 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+index b592b3a..13d53c6 100644
+--- a/include/pgduckdb/pgduckdb_local_read.hpp
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -40,5 +40,8 @@ bool LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t
+ // compressed data or an unreadable out-of-line value, and the failure left no PostgreSQL resources behind. A
+ // materialising read can then return to PostgreSQL before it exposes any row.
+ void NoteLocalReadSourceValueError();
++// A TOAST read of a bound scan found a lock it needs held by another transaction and did not wait for it inside
++// DuckDB, where interrupts are held. A materialising read then returns to PostgreSQL, which waits interruptibly.
++void NoteLocalReadLockUnavailable();
+ 
+ } // namespace pgduckdb
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index c06e725..236ad8f 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -1295,6 +1295,21 @@ NoteLocalReadSourceValueError() {
+ 	local_read_source_value_error = true;
+ }
+ 
++// A TOAST read found a lock it needs taken by another transaction, and did not wait for it.
++static bool local_read_lock_unavailable = false;
++
++void
++NoteLocalReadLockUnavailable() {
++	local_read_lock_unavailable = true;
++}
++
++static bool
++TakeLocalReadLockUnavailable() {
++	const bool noted = local_read_lock_unavailable;
++	local_read_lock_unavailable = false;
++	return noted;
++}
++
+ static bool
+ TakeLocalReadSourceValueError() {
+ 	const bool noted = local_read_source_value_error;
+@@ -1585,6 +1600,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		return declined;
+ 	};
+ 	TakeLocalReadSourceValueError();
++	TakeLocalReadLockUnavailable();
+ 	local_read_spill_blocked = false;
+ 	try {
+ 		cursor->result = connection->Submit(std::move(statement));
+@@ -1652,9 +1668,14 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		// PostgreSQL scan errors are EXECUTOR exceptions and retain their SQLSTATE.
+ 		const auto type = duckdb::ErrorData(error).Type();
+ 		const bool source_value = TakeLocalReadSourceValueError();
++		const bool lock_unavailable = TakeLocalReadLockUnavailable();
+ 		if (!can_fall_back()) {
+ 			throw;
+ 		}
++		// PostgreSQL waits for a lock interruptibly, and a timeout or cancel then ends the statement as natively.
++		if (lock_unavailable) {
++			return resource_completion();
++		}
+ 		// A spill into a disabled file system fails with a permission error; the vote declared no spill for it.
+ 		if (type == duckdb::ExceptionType::OUT_OF_MEMORY || type == duckdb::ExceptionType::IO ||
+ 		    (type == duckdb::ExceptionType::PERMISSION && local_read_spill_blocked)) {
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 8ca5e67..b7f8adc 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -23,18 +23,23 @@ extern "C" {
+ #include "postgres.h"
+ #include "fmgr.h"
+ #include "miscadmin.h"
++#include "access/detoast.h"
++#include "access/table.h"
+ #include "access/tupdesc_details.h"
+ #include "access/xact.h"
+ #include "catalog/pg_type.h"
+ #include "common/int.h"
+ #include "executor/tuptable.h"
+ #include "mb/pg_wchar.h"
++#include "storage/lmgr.h"
+ #include "utils/array.h"
+ #include "utils/builtins.h"
+ #include "utils/date.h"
+ #include "utils/jsonb.h"
+ #include "utils/lsyscache.h"
+ #include "utils/numeric.h"
++#include "utils/rel.h"
++#include "utils/relcache.h"
+ #include "utils/resowner.h"
+ #include "utils/syscache.h"
+ #include "utils/timestamp.h"
+@@ -2364,20 +2369,48 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
+ 	}
+ }
+ 
++// Takes the locks that the TOAST read of this value takes, on the TOAST relation and each of its indexes, without
++// waiting. The read runs inside DuckDB with interrupts held, where a lock wait could be neither cancelled nor timed
++// out, as when the table's owner reindexes the TOAST index.
++static bool
++LockToastWithoutWaiting(varlena *value) {
++	varatt_external pointer;
++	VARATT_EXTERNAL_GET_POINTER(pointer, value);
++	if (!ConditionalLockRelationOid(pointer.va_toastrelid, AccessShareLock)) {
++		return false;
++	}
++	Relation toast = table_open(pointer.va_toastrelid, NoLock);
++	List *indexes = RelationGetIndexList(toast);
++	table_close(toast, NoLock);
++	bool locked = true;
++	ListCell *cell;
++	foreach (cell, indexes) {
++		if (!ConditionalLockRelationOid(lfirst_oid(cell), AccessShareLock)) {
++			locked = false;
++			break;
++		}
++	}
++	list_free(indexes);
++	return locked;
++}
++
+ // A value stored out of line is read inside an internal subtransaction. A TOAST read that fails part way leaves its
+ // relation, index, index scan, buffer pins and buffer I/O to error cleanup. Rolling the subtransaction back runs
+ // that cleanup, so the native plan can still run in this transaction. A successful read is rolled back too:
+ // committing a subtransaction advances the command counter when the statement has used its command ID, as an INSERT
+ // that calls a function does, and the read wrote nothing. Rolling back ends an enclosing command's progress report,
+-// so reads decline while a command reports progress. A failure to start or end the subtransaction is not a
+-// source-value failure and aborts the statement.
++// so reads decline while a command reports progress. The TOAST locks are taken without waiting first; when one is
++// not available, the read returns to PostgreSQL, whose plan waits for it interruptibly. A failure to start or end the
++// subtransaction, or to take the locks, is not a source-value failure and aborts the statement.
+ static varlena *
+ DetoastOutOfLineValue(varlena *value) {
+ 	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
+ 	MemoryContext caller_context = CurrentMemoryContext;
+ 	ResourceOwner caller_owner = CurrentResourceOwner;
+ 	PgInterruptHoldoffState holdoff_state;
++	volatile bool locking = false;
+ 	volatile bool reading = false;
++	volatile bool unavailable = false;
+ 
+ 	{ // PG_TRY
+ 		PgExceptionGuard guard;
+@@ -2386,19 +2419,35 @@ DetoastOutOfLineValue(varlena *value) {
+ 			PG_exception_stack = &local_sigjmp_buf;
+ 			BeginInternalSubTransaction(nullptr);
+ 			MemoryContextSwitchTo(caller_context);
+-			reading = true;
+-			auto *result = pg_detoast_datum(value);
+-			reading = false;
++			locking = true;
++			const bool locked = LockToastWithoutWaiting(value);
++			locking = false;
++			varlena *result = nullptr;
++			if (locked) {
++				reading = true;
++				result = pg_detoast_datum(value);
++				reading = false;
++			}
+ 			RollbackAndReleaseCurrentSubTransaction();
+ 			MemoryContextSwitchTo(caller_context);
+ 			CurrentResourceOwner = caller_owner;
+-			return result;
++			if (locked) {
++				return result;
++			}
++			// Set only once the subtransaction has ended, so an error in ending it takes the path below.
++			unavailable = true;
+ 		}
+ 	}
+ 
++	if (unavailable) {
++		NoteLocalReadLockUnavailable();
++		throw duckdb::Exception(duckdb::ExceptionType::EXECUTOR,
++		                        "a lock of a TOAST relation or index was not available without waiting");
++	}
+ 	CurrentMemoryContext = caller_context;
+ 	holdoff_state.Restore();
+ 	const bool source_value = reading;
++	const bool rollback = reading || locking;
+ 	ErrorData *edata = nullptr;
+ 	{ // PG_CATCH
+ 		PgExceptionGuard guard;
+@@ -2407,7 +2456,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			PG_exception_stack = &local_sigjmp_buf;
+ 			edata = CopyErrorData();
+ 			FlushErrorState();
+-			if (source_value) {
++			if (rollback) {
+ 				RollbackAndReleaseCurrentSubTransaction();
+ 			}
+ 			MemoryContextSwitchTo(caller_context);
+-- 
+2.34.1
+

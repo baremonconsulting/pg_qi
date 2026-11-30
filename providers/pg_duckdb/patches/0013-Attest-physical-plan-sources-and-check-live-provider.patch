@@ -1,0 +1,396 @@
+From ad00e74439304c65a152f9889ec5a5431a214ce4 Mon Sep 17 00:00:00 2001
+From: Codex <codex@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 00:27:53 +0000
+Subject: [PATCH 13/41] Attest physical plan sources and check live provider
+ resource ceilings
+
+---
+ include/pgduckdb/qi_select_provider.h |  39 +++++-
+ src/pgduckdb_local_read.cpp           | 181 ++++++++++++++++++++------
+ 2 files changed, 180 insertions(+), 40 deletions(-)
+
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 52cbba0..137c4c1 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -11,9 +11,11 @@
+ #include "executor/execdesc.h"
+ #include "optimizer/planner.h"
+ 
+-#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.8"
+-#define QI_SELECT_PROVIDER_VERSION 8U
++#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.9"
++#define QI_SELECT_PROVIDER_VERSION 9U
+ #define QI_SELECT_TRANSPORT_VERSION 1U
++#define QI_SELECT_PLAN_EVIDENCE_VERSION 1U
++#define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+ 
+ /* Bits describe the actual execution, independently of the SQL syntax. */
+ #define QI_SELECT_TOP_LEVEL      (1U << 0)
+@@ -189,6 +191,38 @@ typedef struct QiSelectPlanMeasurements
+     unsigned int operators;
+ } QiSelectPlanMeasurements;
+ 
++typedef struct QiSelectPlanNode
++{
++    /* A rule identity in the registered provider's attestation namespace. */
++    uint64 capability;
++    unsigned int parent;
++    unsigned int child_count;
++    /* First index after this node's subtree in the preorder evidence array. */
++    unsigned int subtree_end;
++} QiSelectPlanNode;
++
++typedef struct QiSelectSourceEvidence
++{
++    const void *source_token;
++    unsigned int node;
++    Oid postgres_relation;
++    Snapshot snapshot;
++    /* Physical PostgreSQL column crossings, excluding local bookkeeping. */
++    unsigned int transport_count;
++} QiSelectSourceEvidence;
++
++typedef struct QiSelectPlanEvidence
++{
++    unsigned int version;
++    const void *plan_token;
++    const char *provider_build;
++    const char *attestation;
++    const QiSelectPlanNode *nodes;
++    unsigned int node_count;
++    const QiSelectSourceEvidence *sources;
++    unsigned int source_count;
++} QiSelectPlanEvidence;
++
+ typedef struct QiSelectProvider QiSelectProvider;
+ 
+ typedef struct QiSelectCandidate
+@@ -211,6 +245,7 @@ typedef struct QiSelectCandidate
+     const QiSelectOperationRecord *operations;
+     unsigned int operation_count;
+     QiSelectPlanMeasurements measurements;
++    const QiSelectPlanEvidence *plan_evidence;
+ } QiSelectCandidate;
+ 
+ typedef struct QiSelectProviderReceipt
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 66a3635..064b7c1 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -22,8 +22,11 @@
+ #include "duckdb/planner/expression/bound_reference_expression.hpp"
+ #include "duckdb/storage/buffer_manager.hpp"
+ 
++#include <cstdio>
+ #include <sys/resource.h>
++#include <sys/statvfs.h>
+ #include <tuple>
++#include <unistd.h>
+ 
+ #include "pgduckdb/catalog/pgduckdb_transaction.hpp"
+ #include "pgduckdb/pgduckdb_duckdb.hpp"
+@@ -105,10 +108,17 @@ struct LocalReadTransportProof {
+ 	unsigned int source_count = 0;
+ };
+ 
++struct LocalReadPlanProof {
++	QiSelectPlanMeasurements measurements {};
++	duckdb::vector<QiSelectPlanNode> nodes;
++	duckdb::vector<QiSelectSourceEvidence> sources;
++	uint64 result_rows_upper = 1;
++};
++
+ using LocalReadPlanVote = bool (*)(const PgDuckdbLocalReadProbeResult &receipt,
+                                   const duckdb::PreparedStatementData &candidate,
+                                   duckdb::ClientContext &context, const LocalReadTransportProof &transport,
+-                                  const QiSelectPlanMeasurements &measurements,
++                                  const LocalReadPlanProof &physical,
+                                   void *argument);
+ 
+ static constexpr const char *PROBE_STOP = "pg_duckdb local read probe stopped before execution";
+@@ -382,10 +392,17 @@ AttestOutputTransport(const Query &query, const duckdb::vector<duckdb::Value> &b
+ static bool
+ RecordPostgresScans(const duckdb::PhysicalOperator &node, PgDuckdbLocalReadProbeResult &output,
+                     duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+-                    unsigned int depth, unsigned int &operators) {
++                    unsigned int depth, unsigned int &operators, LocalReadPlanProof *physical,
++                    unsigned int parent) {
+ 	if (depth == 48 || ++operators > 2048) {
+ 		return false;
+ 	}
++	const auto node_index = operators - 1;
++	const auto children = node.GetChildren();
++	if (physical) {
++		physical->nodes.push_back({static_cast<uint64>(node.type) + 1, parent,
++		                           static_cast<unsigned int>(children.size()), 0});
++	}
+ 	if (node.type == duckdb::PhysicalOperatorType::TABLE_SCAN) {
+ 		const auto &scan = node.Cast<duckdb::PhysicalTableScan>();
+ 		if (scan.function.init_global != InitializeLocalReadScan ||
+@@ -399,22 +416,32 @@ RecordPostgresScans(const duckdb::PhysicalOperator &node, PgDuckdbLocalReadProbe
+ 		output.postgres_scans++;
+ 		output.scanned_relation = RelationGetRelid(binding.rel);
+ 		scans.push_back(&scan);
++		if (physical) {
++			unsigned int columns = 0;
++			for (const auto &column : scan.column_ids) {
++				columns += column.GetPrimaryIndex() != UINT64_MAX;
++			}
++			physical->sources.push_back({&scan, node_index, output.scanned_relation, binding.snapshot, columns});
++		}
+ 		if ((scan.table_filters && scan.table_filters->FilterCount() != 0) || scan.dynamic_filters) {
+ 			output.scan_pushdown = true;
+ 		}
+ 	}
+-	for (const auto child : node.GetChildren()) {
+-		if (!RecordPostgresScans(child.get(), output, scans, depth + 1, operators)) {
++	for (const auto child : children) {
++		if (!RecordPostgresScans(child.get(), output, scans, depth + 1, operators, physical, node_index)) {
+ 			return false;
+ 		}
+ 	}
++	if (physical) {
++		physical->nodes[node_index].subtree_end = operators;
++	}
+ 	return true;
+ }
+ 
+ static void
+ RecordPlan(const duckdb::PreparedStatementData &candidate, PgDuckdbLocalReadProbeResult &output,
+            duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+-           QiSelectPlanMeasurements *measurements = nullptr) {
++           LocalReadPlanProof *physical = nullptr) {
+ 	if (candidate.statement_type != duckdb::StatementType::SELECT_STATEMENT ||
+ 	    !candidate.properties.modified_databases.empty()) {
+ 		return;
+@@ -422,10 +449,11 @@ RecordPlan(const duckdb::PreparedStatementData &candidate, PgDuckdbLocalReadProb
+ 	RecordDescriptor(candidate.types, output);
+ 	unsigned int operators = 0;
+ 	output.physical_plan = candidate.physical_plan != nullptr &&
+-	    RecordPostgresScans(candidate.physical_plan->Root(), output, scans, 0, operators);
+-	if (output.physical_plan && measurements) {
+-		measurements->operators = operators;
+-		measurements->output_rows = candidate.physical_plan->Root().estimated_cardinality;
++	    RecordPostgresScans(candidate.physical_plan->Root(), output, scans, 0, operators, physical,
++	                        QI_SELECT_PLAN_NO_PARENT);
++	if (output.physical_plan && physical) {
++		physical->measurements.operators = operators;
++		physical->measurements.output_rows = candidate.physical_plan->Root().estimated_cardinality;
+ 	}
+ 	output.always_rebind = candidate.properties.always_require_rebind;
+ }
+@@ -487,9 +515,9 @@ LocalReadHeapBlocks(Relation relation) {
+ static bool
+ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+                 const LocalSelectProof &native, Snapshot snapshot, LocalReadTransportProof &proof,
+-                QiSelectPlanMeasurements &measurements) {
++                LocalReadPlanProof &physical) {
+ 	auto expected = native.relations;
+-	uint64 max_rows = 1;
++	auto &measurements = physical.measurements;
+ 	for (unsigned int i = 0; i < scans.size(); ++i) {
+ 		const auto *scan = scans[i];
+ 		const auto &binding = scan->bind_data->Cast<PostgresScanFunctionData>();
+@@ -508,15 +536,14 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+ 		}
+ 		measurements.source_bytes += bytes;
+ 		measurements.source_rows += binding.cardinality;
+-		// COUNT in both engines uses signed 64-bit state. Bound the
+-		// product of visible input rows even when the join is many-to-many.
+-		if (native.aggregates != 0) {
+-			const auto rows = static_cast<uint64>(blocks) * MaxHeapTuplesPerPage;
+-			if (rows > 0 && max_rows > PG_INT64_MAX / rows) {
+-				return false;
+-			}
+-			max_rows *= rows;
++		// Bound the product of visible rows even for a many-to-many join.
++		// COUNT in both engines uses signed 64-bit state.
++		const auto rows = static_cast<uint64>(blocks) * MaxHeapTuplesPerPage;
++		const auto max_rows = native.aggregates != 0 ? static_cast<uint64>(PG_INT64_MAX) : PG_UINT64_MAX;
++		if (rows > 0 && physical.result_rows_upper > max_rows / rows) {
++			return false;
+ 		}
++		physical.result_rows_upper *= rows;
+ 	}
+ 	proof.source_count = proof.records.size() - proof.value_count;
+ 	if (proof.source_count > 1) {
+@@ -685,12 +712,12 @@ public:
+ 			throw duckdb::InternalException("pg_duckdb local read received a second physical plan");
+ 		}
+ 		LocalReadTransportProof transport;
+-		QiSelectPlanMeasurements measurements {};
+-		RecordPlan(candidate, receipt, selected_scans, &measurements);
++		LocalReadPlanProof physical;
++		RecordPlan(candidate, receipt, selected_scans, &physical);
+ 		if (receipt.status != PGDUCKDB_LOCAL_READ_DESCRIPTOR || !receipt.physical_plan ||
+ 		    receipt.always_rebind || (receipt.scan_pushdown && !allows_pushdown) ||
+ 		    !AttestInputTransport(values, bound_slots, transport) ||
+-		    !ProveLocalScans(selected_scans, native_proof, snapshot, transport, measurements) ||
++		    !ProveLocalScans(selected_scans, native_proof, snapshot, transport, physical) ||
+ 		    !SameStatement() || LocalReadInterruptPending()) {
+ 			Decline();
+ 		}
+@@ -720,7 +747,7 @@ public:
+ 		// This hook receives the plan retained by DuckDB's active query,
+ 		// after any rebind and before Executor::Initialize.
+ 		auto collector = duckdb::PhysicalResultCollector::GetResultCollector(context, candidate);
+-		if (!vote(receipt, candidate, context, transport, measurements, argument)) {
++		if (!vote(receipt, candidate, context, transport, physical, argument)) {
+ 			Decline();
+ 		}
+ 		types = candidate.types;
+@@ -1176,7 +1203,7 @@ struct LocalReadLegacyVote {
+ 
+ static bool
+ VoteLegacy(const PgDuckdbLocalReadProbeResult &receipt, const duckdb::PreparedStatementData &,
+-           duckdb::ClientContext &, const LocalReadTransportProof &, const QiSelectPlanMeasurements &, void *argument) {
++           duckdb::ClientContext &, const LocalReadTransportProof &, const LocalReadPlanProof &, void *argument) {
+ 	const auto &legacy = *static_cast<LocalReadLegacyVote *>(argument);
+ 	return legacy.vote(&receipt, legacy.argument);
+ }
+@@ -1535,21 +1562,95 @@ struct QualifiedReadVote {
+ };
+ 
+ static bool
+-VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedStatementData &plan,
+-              duckdb::ClientContext &context, const LocalReadTransportProof &transport,
+-              const QiSelectPlanMeasurements &measurements, void *argument) {
+-	auto &approval = *static_cast<QualifiedReadVote *>(argument);
+-	const auto &request = approval.request;
++LocalAddressSpaceHeadroom(uint64 &available) {
++	struct rlimit limit {};
++	if (getrlimit(RLIMIT_AS, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) {
++		return false;
++	}
++	const auto page_bytes = sysconf(_SC_PAGESIZE);
++	auto *status = std::fopen("/proc/self/statm", "re");
++	if (page_bytes <= 0 || !status) {
++		if (status) {
++			std::fclose(status);
++		}
++		return false;
++	}
++	unsigned long long pages;
++	const auto fields = std::fscanf(status, "%llu", &pages);
++	std::fclose(status);
++	if (fields != 1 || pages >= limit.rlim_cur / page_bytes) {
++		return false;
++	}
++	available = limit.rlim_cur - pages * page_bytes;
++	return true;
++}
++
++static bool
++LocalResultBound(const QueryDesc &executor, uint64 retained_rows, uint64 &bytes) {
++	uint64 row_bytes = 64;
++	for (int slot = 0; slot < executor.tupDesc->natts; ++slot) {
++		const auto length = TupleDescAttr(executor.tupDesc, slot)->attlen;
++		if (length == 0 || length < -1) {
++			return false;
++		}
++		// Value binding limits variable datums to 64 KiB and this
++		// provider's source proof excludes TOAST-backed values.
++		row_bytes += 64 + (length == -1 ? 64 * 1024 : length);
++	}
++	// Account for an engine row and its copy into the PostgreSQL receiver.
++	const auto rows = std::max<uint64>(retained_rows, 1);
++	if (rows > PG_UINT64_MAX / (2 * row_bytes)) {
++		return false;
++	}
++	bytes = 2 * row_bytes * rows;
++	return true;
++}
++
++static bool
++LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadProbeResult &facts,
++                   const LocalReadPlanProof &physical, duckdb::ClientContext &context, QiSelectResources &resources) {
+ 	auto &buffers = duckdb::BufferManager::GetBufferManager(context);
++	const uint64 memory_limit = buffers.GetMaxMemory();
++	const uint64 memory_in_use = buffers.GetUsedMemory();
+ 	auto spill = buffers.GetMaxSwap();
+ 	if (!spill.IsValid()) {
+ 		spill = duckdb::DBConfig::GetConfig(context).options.maximum_swap_space;
+ 	}
+-	struct rlimit limit {};
+-	if (getrlimit(RLIMIT_AS, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY ||
+-	    limit.rlim_cur > approval.grant.memory_bytes || limit.rlim_cur > approval.grant.result_bytes ||
+-	    (!buffers.GetTemporaryDirectory().empty() &&
+-	     (!spill.IsValid() || spill.GetIndex() > approval.grant.spill_bytes))) {
++	const auto directory = buffers.GetTemporaryDirectory();
++	const uint64 rows = facts.scalar_result ? 1 : approval.streaming ?
++	    std::min<uint64>(physical.result_rows_upper, STANDARD_VECTOR_SIZE) : physical.result_rows_upper;
++	uint64 address_space;
++	uint64 result_bytes;
++	if (!LocalAddressSpaceHeadroom(address_space) ||
++	    !LocalResultBound(*approval.request.executor, rows, result_bytes) ||
++	    memory_in_use >= memory_limit || result_bytes > address_space ||
++	    memory_limit - memory_in_use > address_space - result_bytes ||
++	    result_bytes > approval.grant.result_bytes || result_bytes > approval.grant.memory_bytes ||
++	    memory_limit > approval.grant.memory_bytes - result_bytes) {
++		return false;
++	}
++	uint64 spill_bytes = 0;
++	if (!directory.empty()) {
++		struct statvfs space {};
++		if (!spill.IsValid() || spill.GetIndex() > approval.grant.spill_bytes ||
++		    statvfs(directory.c_str(), &space) != 0 || space.f_frsize == 0 ||
++		    spill.GetIndex() / space.f_frsize + (spill.GetIndex() % space.f_frsize != 0) > space.f_bavail) {
++			return false;
++		}
++		spill_bytes = spill.GetIndex();
++	}
++	resources = {memory_limit + result_bytes, spill_bytes, result_bytes, 0};
++	return true;
++}
++
++static bool
++VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedStatementData &plan,
++              duckdb::ClientContext &context, const LocalReadTransportProof &transport,
++              const LocalReadPlanProof &physical, void *argument) {
++	auto &approval = *static_cast<QualifiedReadVote *>(argument);
++	const auto &request = approval.request;
++	QiSelectResources resources {};
++	if (!LocalReadResources(approval, facts, physical, context, resources)) {
+ 		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
+ 		return false;
+ 	}
+@@ -1593,19 +1694,23 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 		const auto &column = facts.destination[i];
+ 		columns[i] = {column.oid, column.typmod, column.collation};
+ 	}
+-	const auto spill_bound = buffers.GetTemporaryDirectory().empty() ? 0 : spill.GetIndex();
+ 	const QiSelectTransportManifest manifest = {
+ 	    QI_SELECT_TRANSPORT_VERSION, &plan, approval.provider.build, approval.provider.attestation,
+ 	    transport.records.data(), static_cast<unsigned int>(transport.records.size()),
+ 	    transport.value_count, transport.source_count,
+ 	};
++	const QiSelectPlanEvidence plan_evidence = {
++	    QI_SELECT_PLAN_EVIDENCE_VERSION, &plan, approval.provider.build, approval.provider.attestation,
++	    physical.nodes.data(), static_cast<unsigned int>(physical.nodes.size()),
++	    physical.sources.data(), static_cast<unsigned int>(physical.sources.size()),
++	};
+ 	const QiSelectCandidate candidate = {
+ 	    &request, &approval.provider, &plan, fingerprint ? fingerprint : 1,
+ 	    QI_SELECT_REQUIRED_PROOFS, contexts, approval.streaming ? QI_SELECT_STREAMING : QI_SELECT_MATERIALIZED,
+ 	    columns, facts.columns,
+-	    facts.postgres_scans, {limit.rlim_cur, spill_bound, limit.rlim_cur, 0},
++	    facts.postgres_scans, resources,
+ 	    &facts, PGDUCKDB_LOCAL_READ_PROBE_VERSION, &manifest, operations.data(),
+-	    static_cast<unsigned int>(operations.size()), measurements,
++	    static_cast<unsigned int>(operations.size()), physical.measurements, &plan_evidence,
+ 	};
+ 	return approval.vote(&candidate, approval.argument);
+ }
+@@ -1722,7 +1827,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.13", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.15", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
+ 	};
+ 	return provider;
+-- 
+2.34.1
+

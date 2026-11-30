@@ -1,0 +1,911 @@
+From 0954549d75c09bae1f8dbc3feb6627b952a423c1 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sat, 28 Nov 2026 20:45:40 +0000
+Subject: [PATCH 06/41] Attest typed SELECT input, storage and output at
+ physical adoption
+
+---
+ Makefile                                |   1 +
+ include/pgduckdb/pgduckdb_local_read.h  |  10 +-
+ include/pgduckdb/pgduckdb_local_types.h |  31 +++
+ include/pgduckdb/pgduckdb_types.hpp     |   4 +
+ src/pgduckdb_local_read.cpp             | 293 +++++++++++++++++++++---
+ src/pgduckdb_types.cpp                  | 257 +++++++++++++++++++--
+ 6 files changed, 539 insertions(+), 57 deletions(-)
+ create mode 100644 include/pgduckdb/pgduckdb_local_types.h
+
+diff --git a/Makefile b/Makefile
+index 020491e..16adb3f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -161,6 +161,7 @@ include Makefile.global
+ # Only pass the version define to the one file that needs it, so that ccache
+ # doesn't invalidate everything on every commit.
+ src/pgduckdb.o: PG_CPPFLAGS += -DPG_DUCKDB_VERSION="\"$(PG_DUCKDB_VERSION)\""
++src/pgduckdb_local_read.o: override CPPFLAGS += -DPG_DUCKDB_VERSION="\"$(PG_DUCKDB_VERSION)\""
+ 
+ ifdef DUCKDB_BUNDLED_LZ4
+ # PGXS has already copied PG_CPPFLAGS into CPPFLAGS here, so add to CPPFLAGS directly
+diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
+index bad8d0e..076e8be 100644
+--- a/include/pgduckdb/pgduckdb_local_read.h
++++ b/include/pgduckdb/pgduckdb_local_read.h
+@@ -3,9 +3,11 @@
+ #include "postgres.h"
+ #include "nodes/parsenodes.h"
+ #include "nodes/execnodes.h"
++#include "pgduckdb/pgduckdb_local_types.h"
+ 
+ #define PGDUCKDB_LOCAL_READ_PROBE_SLOT "pg_duckdb.local_read_probe"
+-#define PGDUCKDB_LOCAL_READ_PROBE_VERSION 2U
++#define PGDUCKDB_LOCAL_READ_PROBE_VERSION 3U
++#define PGDUCKDB_LOCAL_READ_TRANSPORT_REVISION 1U
+ #define PGDUCKDB_LOCAL_READ_MAX_COLUMNS 64
+ 
+ typedef enum PgDuckdbLocalReadProbeStatus {
+@@ -29,6 +31,9 @@ typedef struct PgDuckdbLocalReadProbeResult {
+ 	Oid scanned_relation;
+ 	unsigned int scan_initializations;
+ 	bool committed;
++	/* Adopt sets this for the exact plan. It describes transport only. */
++	bool transport_attested;
++	PgDuckdbLocalReadType destination[PGDUCKDB_LOCAL_READ_MAX_COLUMNS];
+ } PgDuckdbLocalReadProbeResult;
+ 
+ typedef struct PgDuckdbLocalReadCursor PgDuckdbLocalReadCursor;
+@@ -54,6 +59,9 @@ typedef struct PgDuckdbLocalReadProbe {
+ 	                                 PgDuckdbLocalReadProbeResult *result);
+ 	bool (*next)(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot);
+ 	void (*close)(PgDuckdbLocalReadCursor *cursor);
++	unsigned int interface_size;
++	unsigned int receipt_size;
++	const PgDuckdbLocalReadTypeCatalog *types;
+ } PgDuckdbLocalReadProbe;
+ 
+ extern void RegisterPgDuckdbLocalReadProbe(void);
+diff --git a/include/pgduckdb/pgduckdb_local_types.h b/include/pgduckdb/pgduckdb_local_types.h
+new file mode 100644
+index 0000000..6bec591
+--- /dev/null
++++ b/include/pgduckdb/pgduckdb_local_types.h
+@@ -0,0 +1,31 @@
++/* Public local SELECT transport contract, shared with pg_duckdb. */
++#ifndef PGDUCKDB_LOCAL_TYPES_H
++#define PGDUCKDB_LOCAL_TYPES_H
++
++#include "postgres.h"
++
++#define PGDUCKDB_LOCAL_TYPES_SLOT "pg_duckdb.local_read_types"
++#define PGDUCKDB_LOCAL_TYPES_VERSION 1U
++
++typedef struct PgDuckdbLocalReadType {
++	Oid oid;
++	int32 typmod;
++	Oid collation;
++} PgDuckdbLocalReadType;
++
++typedef struct PgDuckdbLocalReadTypeCatalog {
++	unsigned int version;
++	unsigned int size;
++	unsigned int postgres_version;
++	unsigned int transport_revision;
++	const char *provider_version;
++	const char *engine_source_id;
++	/*
++	 * A prospective lookup with no allocations or side effects. For storage,
++	 * the rule covers every legal stored value. For binding, the rule still
++	 * requires checking the actual Datum. Neither establishes operator parity.
++	 */
++	bool (*supports_transport)(PgDuckdbLocalReadType type, bool storage);
++} PgDuckdbLocalReadTypeCatalog;
++
++#endif
+diff --git a/include/pgduckdb/pgduckdb_types.hpp b/include/pgduckdb/pgduckdb_types.hpp
+index d1edd4b..a01c9c8 100644
+--- a/include/pgduckdb/pgduckdb_types.hpp
++++ b/include/pgduckdb/pgduckdb_types.hpp
+@@ -35,6 +35,10 @@ duckdb::LogicalType ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute
+ Oid GetPostgresDuckDBType(const duckdb::LogicalType &type, bool throw_error = false);
+ int32_t GetPostgresDuckDBTypemod(const duckdb::LogicalType &type);
+ duckdb::Value ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type);
++bool SupportsLocalReadTransport(Oid type, int32_t typmod, Oid collation, bool storage) noexcept;
++duckdb::LogicalType LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage);
++bool TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null,
++                                  const duckdb::LogicalType &transport_type, duckdb::Value &result);
+ void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
+ bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
+ void InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot);
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index eb9b636..c505c6d 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -2,6 +2,7 @@
+ #include "duckdb/common/exception/conversion_exception.hpp"
+ #include "duckdb/common/enums/debug_statement_verification.hpp"
+ #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
++#include "duckdb/execution/operator/projection/physical_projection.hpp"
+ #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+ #include "duckdb/execution/physical_plan_generator.hpp"
+ #include "duckdb/main/client_data.hpp"
+@@ -14,6 +15,8 @@
+ #include "duckdb/parser/parser.hpp"
+ #include "duckdb/parser/statement/select_statement.hpp"
+ #include "duckdb/planner/table_filter_set.hpp"
++#include "duckdb/planner/expression/bound_constant_expression.hpp"
++#include "duckdb/planner/expression/bound_reference_expression.hpp"
+ 
+ #include "pgduckdb/catalog/pgduckdb_transaction.hpp"
+ #include "pgduckdb/pgduckdb_duckdb.hpp"
+@@ -37,12 +40,14 @@ extern "C" {
+ #include "fmgr.h"
+ #include "mb/pg_wchar.h"
+ #include "miscadmin.h"
++#include "nodes/nodeFuncs.h"
+ #include "pgduckdb/pgduckdb_local_read.h"
+ #include "pgduckdb/pgduckdb_ruleutils.h"
+ #if PG_VERSION_NUM >= 170000
+ #include "storage/proc.h"
+ #endif
+ #include "utils/rel.h"
++#include "utils/lsyscache.h"
+ #include "utils/snapmgr.h"
+ #include "varatt.h"
+ }
+@@ -50,6 +55,8 @@ extern "C" {
+ struct PgDuckdbLocalReadCursor {
+ 	duckdb::unique_ptr<duckdb::QueryResult> result = nullptr;
+ 	duckdb::unique_ptr<duckdb::DataChunk> chunk = nullptr;
++	duckdb::vector<duckdb::LogicalType> types {};
++	duckdb::vector<PgDuckdbLocalReadType> destination {};
+ 	duckdb::idx_t row = 0;
+ };
+ 
+@@ -99,11 +106,159 @@ RecordDescriptor(const duckdb::vector<duckdb::LogicalType> &types, PgDuckdbLocal
+ 	output.status = PGDUCKDB_LOCAL_READ_DESCRIPTOR;
+ 	output.columns = types.size();
+ 	for (unsigned int column = 0; column < output.columns; ++column) {
+-		output.types[column] = GetPostgresDuckDBType(types[column], false);
++		try {
++			output.types[column] = GetPostgresDuckDBType(types[column], true);
++		} catch (const duckdb::NotImplementedException &) {
++			output.status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
++			return;
++		}
+ 		output.typmods[column] = GetPostgresDuckDBTypemod(types[column]);
+ 	}
+ }
+ 
++static PgDuckdbLocalReadType
++DescribeDestination(const Node *expression) {
++	return {exprType(expression), exprTypmod(expression), exprCollation(expression)};
++}
++
++struct LocalReadOrigin {
++	const duckdb::Value *constant = nullptr;
++	duckdb::idx_t heap_column = UINT64_MAX;
++};
++
++static LocalReadOrigin
++FindOutputOrigin(const duckdb::PhysicalOperator &root, const duckdb::PhysicalTableScan &scan,
++                 duckdb::idx_t column) {
++	auto *node = &root;
++	for (unsigned int depth = 0; depth < 48; ++depth) {
++		switch (node->type) {
++		case duckdb::PhysicalOperatorType::PROJECTION: {
++			const auto &projection = node->Cast<duckdb::PhysicalProjection>().select_list;
++			if (column >= projection.size()) {
++				return {};
++			}
++			const auto &expression = *projection[column];
++			if (expression.GetExpressionClass() == duckdb::ExpressionClass::BOUND_CONSTANT) {
++				return {&expression.Cast<duckdb::BoundConstantExpression>().GetValue(), UINT64_MAX};
++			}
++			if (expression.GetExpressionClass() != duckdb::ExpressionClass::BOUND_REF) {
++				return {};
++			}
++			column = expression.Cast<duckdb::BoundReferenceExpression>().Index();
++			break;
++		}
++		case duckdb::PhysicalOperatorType::FILTER:
++			break;
++		case duckdb::PhysicalOperatorType::TABLE_SCAN:
++			if (node != &scan) {
++				return {};
++			}
++			if (scan.function.filter_prune) {
++				if (column >= scan.projection_ids.size()) {
++					return {};
++				}
++				column = scan.projection_ids[column];
++			}
++			if (column >= scan.column_ids.size() || scan.column_ids[column].HasChildren()) {
++				return {};
++			}
++			return {nullptr, scan.column_ids[column].GetPrimaryIndex()};
++		default:
++			return {};
++		}
++		auto children = node->GetChildren();
++		if (children.size() != 1) {
++			return {};
++		}
++		node = &children[0].get();
++	}
++	return {};
++}
++
++static bool
++MatchesStoredOutput(const Query &query, const Var &variable, const duckdb::PhysicalTableScan &scan,
++                    LocalReadOrigin origin) {
++	auto relation = scan.bind_data->Cast<PostgresScanFunctionData>().rel;
++	auto desc = RelationGetDescr(relation);
++	if (variable.varlevelsup != 0 || variable.varno <= 0 || variable.varno > list_length(query.rtable) ||
++	    variable.varattno <= 0 || variable.varattno > desc->natts ||
++	    origin.heap_column != static_cast<duckdb::idx_t>(variable.varattno - 1)) {
++		return false;
++	}
++	const auto *entry = static_cast<const RangeTblEntry *>(list_nth(query.rtable, variable.varno - 1));
++	const auto *attribute = TupleDescAttr(desc, variable.varattno - 1);
++	return entry->rtekind == RTE_RELATION && entry->relid == RelationGetRelid(relation) && !attribute->attisdropped &&
++	    variable.vartype == attribute->atttypid && variable.vartypmod == attribute->atttypmod &&
++	    variable.varcollid == attribute->attcollation;
++}
++
++static bool
++MatchesBoundOutput(const duckdb::Value &bound, LocalReadOrigin origin) {
++	if (!origin.constant || origin.constant->type() != bound.type() ||
++	    origin.constant->IsNull() != bound.IsNull()) {
++		return false;
++	}
++	if (bound.IsNull()) {
++		return true;
++	}
++	if (bound.type().id() == duckdb::LogicalTypeId::VARCHAR) {
++		return duckdb::StringValue::Get(*origin.constant) == duckdb::StringValue::Get(bound);
++	}
++	return duckdb::Value::NotDistinctFrom(*origin.constant, bound);
++}
++
++static void
++AttestOutputTransport(const Query &query, const duckdb::vector<duckdb::Value> &bound_slots,
++                      const duckdb::PreparedStatementData &candidate, const duckdb::PhysicalTableScan *scan,
++                      PgDuckdbLocalReadProbeResult &output) {
++	if (output.status != PGDUCKDB_LOCAL_READ_DESCRIPTOR || !output.physical_plan || !scan ||
++	    output.postgres_scans != 1) {
++		return;
++	}
++	const auto &root = candidate.physical_plan->Root();
++	unsigned int column = 0;
++	ListCell *cell;
++	foreach (cell, query.targetList) {
++		const auto *target = static_cast<const TargetEntry *>(lfirst(cell));
++		if (target->resjunk) {
++			continue;
++		}
++		if (column >= output.columns) {
++			return;
++		}
++		const auto *expression = reinterpret_cast<const Node *>(target->expr);
++		const auto destination = PostgresFunctionGuard(DescribeDestination, expression);
++		duckdb::LogicalType expected = duckdb::LogicalType::INVALID;
++		if (IsA(expression, Param)) {
++			const auto *slot = reinterpret_cast<const Param *>(expression);
++			if (slot->paramkind != PARAM_EXTERN || slot->paramid <= 0 ||
++			    static_cast<size_t>(slot->paramid) > bound_slots.size()) {
++				return;
++			}
++			const auto &bound = bound_slots[slot->paramid - 1];
++			if (!MatchesBoundOutput(bound, FindOutputOrigin(root, *scan, column))) {
++				return;
++			}
++			expected = bound.type();
++		} else {
++			expected = LocalReadTransportType(destination.oid, destination.typmod, destination.collation, true);
++			if (IsA(expression, Var)) {
++				const auto &variable = *reinterpret_cast<const Var *>(expression);
++				if (!MatchesStoredOutput(query, variable, *scan, FindOutputOrigin(root, *scan, column))) {
++					return;
++				}
++			} else if (output.types[column] != destination.oid || output.typmods[column] != destination.typmod) {
++				return;
++			}
++		}
++		if (expected == duckdb::LogicalType::INVALID || expected != candidate.types[column]) {
++			return;
++		}
++		output.destination[column++] = destination;
++	}
++	output.transport_attested = column == output.columns;
++}
++
+ static bool
+ RecordPostgresScans(const duckdb::PhysicalOperator &node, PgDuckdbLocalReadProbeResult &output,
+                     const duckdb::PhysicalTableScan *&postgres_scan, unsigned int depth, unsigned int &operators) {
+@@ -171,6 +326,12 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan) {
+ 		) {
+ 			return false;
+ 		}
++		const auto transport = LocalReadTransportType(attribute->atttypid, attribute->atttypmod,
++		                                              attribute->attcollation, true);
++		if (transport == duckdb::LogicalType::INVALID ||
++		    index >= scan.returned_types.size() || scan.returned_types[index] != transport) {
++			return false;
++		}
+ 	}
+ 	return true;
+ }
+@@ -200,8 +361,10 @@ private:
+ 
+ class LocalReadAdoption : public LocalReadPreviewContext {
+ public:
+-	LocalReadAdoption(Oid relation_p, Snapshot snapshot_p)
+-	    : relation(relation_p), snapshot(snapshot_p), role(GetUserId()),
++	LocalReadAdoption(Oid relation_p, Snapshot snapshot_p, const Query &query_p,
++	                  duckdb::vector<duckdb::Value> bound_slots_p)
++	    : relation(relation_p), snapshot(snapshot_p), query(query_p), bound_slots(std::move(bound_slots_p)),
++	      role(GetUserId()),
+ 	      command_id(GetCurrentCommandId(false)), snapshot_command_id(snapshot_p->curcid) {
+ 		receipt.status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 	}
+@@ -223,12 +386,17 @@ public:
+ 		    !SupportsBoundScanColumns(*selected_scan) || !SameStatement() || LocalReadInterruptPending()) {
+ 			Decline();
+ 		}
++		AttestOutputTransport(query, bound_slots, candidate, selected_scan, receipt);
++		if (!receipt.transport_attested) {
++			Decline();
++		}
+ 		// This hook receives the plan retained by DuckDB's active query,
+ 		// after any rebind and before Executor::Initialize.
+ 		auto collector = duckdb::PhysicalResultCollector::GetResultCollector(context, candidate);
+ 		if (!vote(&receipt, argument)) {
+ 			Decline();
+ 		}
++		types = candidate.types;
+ 		receipt.committed = true;
+ 		return collector;
+ 	}
+@@ -247,6 +415,7 @@ public:
+ 	}
+ 
+ 	PgDuckdbLocalReadProbeResult receipt {};
++	duckdb::vector<duckdb::LogicalType> types {};
+ 
+ private:
+ 	[[noreturn]] void Decline() {
+@@ -262,32 +431,46 @@ private:
+ 	const duckdb::PhysicalTableScan *selected_scan = nullptr;
+ 	const Oid relation;
+ 	const Snapshot snapshot;
++	const Query &query;
++	const duckdb::vector<duckdb::Value> bound_slots;
+ 	const Oid role;
+ 	const CommandId command_id;
+ 	const CommandId snapshot_command_id;
+ };
+ 
+-static duckdb::LogicalType
+-SlotType(Oid type) {
+-	switch (type) {
+-	case BOOLOID:
+-		return duckdb::LogicalType::BOOLEAN;
+-	case INT2OID:
+-		return duckdb::LogicalType::SMALLINT;
+-	case INT4OID:
+-		return duckdb::LogicalType::INTEGER;
+-	case INT8OID:
+-		return duckdb::LogicalType::BIGINT;
+-	case TEXTOID:
+-	case VARCHAROID:
+-		return duckdb::LogicalType::VARCHAR;
+-	default:
+-		return duckdb::LogicalType::INVALID;
++static bool
++ConvertSlot(const Const *value, const duckdb::LogicalType *type, duckdb::Value *result) {
++	return TryConvertLocalReadParameter(value->constvalue, value->consttype, value->consttypmod,
++	                                    value->constisnull, *type, *result);
++}
++
++static bool
++HasInvalidSlot(Node *node, void *context) {
++	if (!node) {
++		return false;
++	}
++	if (IsA(node, Query)) {
++		return query_tree_walker(reinterpret_cast<Query *>(node), HasInvalidSlot, context, 0);
++	}
++	if (IsA(node, Param)) {
++		const auto &parameter = *reinterpret_cast<const Param *>(node);
++		if (parameter.paramkind != PARAM_EXTERN) {
++			return false;
++		}
++		const auto *slots = static_cast<const List *>(context);
++		if (parameter.paramid <= 0 || parameter.paramid > list_length(slots)) {
++			return true;
++		}
++		const auto *value = static_cast<const Const *>(list_nth(slots, parameter.paramid - 1));
++		return !value || !IsA(value, Const) || value->consttype != parameter.paramtype ||
++		    value->consttypmod != parameter.paramtypmod || value->constcollid != parameter.paramcollid;
+ 	}
++	return expression_tree_walker(node, HasInvalidSlot, context);
+ }
+ 
+ static bool
+-BindPreviewSlots(duckdb::SelectStatement &statement, const List *values) {
++BindPreviewSlots(duckdb::SelectStatement &statement, const List *values,
++                 duckdb::vector<duckdb::Value> &bound_slots) {
+ 	duckdb::identifier_map_t<duckdb::Value> inputs;
+ 	if (list_length(values) > 128) {
+ 		return false;
+@@ -297,18 +480,29 @@ BindPreviewSlots(duckdb::SelectStatement &statement, const List *values) {
+ 		if (value == nullptr || !IsA(value, Const)) {
+ 			return false;
+ 		}
+-		const auto type = SlotType(value->consttype);
++		const auto type = LocalReadTransportType(value->consttype, value->consttypmod, value->constcollid, false);
+ 		if (type == duckdb::LogicalType::INVALID) {
+ 			return false;
+ 		}
+-		if (!value->constisnull && value->constlen == -1 && VARATT_IS_EXTERNAL(DatumGetPointer(value->constvalue))) {
++		int16 length;
++		bool byval;
++		PostgresFunctionGuard(get_typlenbyval, value->consttype, &length, &byval);
++		if (value->constlen != length || value->constbyval != byval) {
++			return false;
++		}
++		if (!value->constisnull && !byval) {
++			const auto *datum = DatumGetPointer(value->constvalue);
++			if (datum == nullptr || (length == -1 && (VARATT_IS_EXTERNAL(datum) || VARATT_IS_COMPRESSED(datum)))) {
++				return false;
++			}
++		}
++		duckdb::Value bound;
++		if (!PostgresFunctionGuard(ConvertSlot, value, &type, &bound)) {
+ 			return false;
+ 		}
++		bound_slots.push_back(bound);
+ 		auto name = duckdb::Identifier(std::to_string(index + 1));
+-		inputs.emplace(std::move(name), value->constisnull
+-		                                   ? duckdb::Value(type)
+-		                                   : PostgresFunctionGuard(ConvertPostgresParameterToDuckValue,
+-		                                                           value->constvalue, value->consttype));
++		inputs.emplace(std::move(name), std::move(bound));
+ 	}
+ 
+ 	bool valid = true;
+@@ -342,6 +536,7 @@ BindPreviewSlots(duckdb::SelectStatement &statement, const List *values) {
+ static duckdb::Connection *
+ LocalReadSharedConnection(const Query *query) {
+ 	if (query->commandType != CMD_SELECT || !DuckDBManager::IsInitialized() ||
++	    GetDatabaseEncoding() != PG_UTF8 ||
+ 	    !ActiveSnapshotSet() ||
+ 	    !IsMVCCSnapshot(GetActiveSnapshot()) || IsSubTransaction() ||
+ 	    duckdb_enable_external_access || (duckdb_allowed_directories && *duckdb_allowed_directories) ||
+@@ -384,7 +579,13 @@ IsLocalReadPlanningRefusal(duckdb::ExceptionType error) {
+ }
+ 
+ static duckdb::unique_ptr<duckdb::SQLStatement>
+-ParseLocalRead(Query *query, const List *values, PgDuckdbLocalReadProbeResult &output) {
++ParseLocalRead(Query *query, const List *values, PgDuckdbLocalReadProbeResult &output,
++               duckdb::vector<duckdb::Value> &bound_slots) {
++	if (list_length(values) > 128 ||
++	    PostgresFunctionGuard(HasInvalidSlot, reinterpret_cast<Node *>(query), const_cast<List *>(values))) {
++		output.status = PGDUCKDB_LOCAL_READ_BINDING;
++		return nullptr;
++	}
+ 	const auto *sql = PostgresFunctionGuard(pgduckdb_get_querydef, query);
+ 
+ 	auto parser = duckdb::Parser::GetBuiltinParser();
+@@ -396,7 +597,7 @@ ParseLocalRead(Query *query, const List *values, PgDuckdbLocalReadProbeResult &o
+ 			return nullptr;
+ 		}
+ 		auto &statement = parser.statements[0]->Cast<duckdb::SelectStatement>();
+-		if (!BindPreviewSlots(statement, values)) {
++		if (!BindPreviewSlots(statement, values, bound_slots)) {
+ 			output.status = PGDUCKDB_LOCAL_READ_BINDING;
+ 			return nullptr;
+ 		}
+@@ -422,7 +623,8 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ 	if (!shared) {
+ 		return;
+ 	}
+-	auto statement = ParseLocalRead(query, values, *output);
++	duckdb::vector<duckdb::Value> bound_slots;
++	auto statement = ParseLocalRead(query, values, *output, bound_slots);
+ 	if (!statement) {
+ 		return;
+ 	}
+@@ -512,7 +714,8 @@ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, PgDuckd
+ 	if (!shared || duckdb::TaskScheduler::GetScheduler(*shared->context).NumberOfThreads() != 1) {
+ 		return nullptr;
+ 	}
+-	auto statement = ParseLocalRead(query, values, *output);
++	duckdb::vector<duckdb::Value> bound_slots;
++	auto statement = ParseLocalRead(query, values, *output, bound_slots);
+ 	if (!statement) {
+ 		return nullptr;
+ 	}
+@@ -522,7 +725,7 @@ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, PgDuckd
+ 		return nullptr;
+ 	}
+ 	auto cursor = duckdb::make_uniq<PgDuckdbLocalReadCursor>();
+-	auto choice = duckdb::make_shared_ptr<LocalReadAdoption>(relation, snapshot);
++	auto choice = duckdb::make_shared_ptr<LocalReadAdoption>(relation, snapshot, *query, std::move(bound_slots));
+ 	context.registered_state->Insert(LOCAL_READ_PREVIEW_CONTEXT, choice);
+ 	SetLocalReadRelation(context, relation);
+ 	auto &config = duckdb::ClientConfig::GetConfig(context);
+@@ -578,6 +781,8 @@ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, PgDuckd
+ 	    context.transaction.HasActiveTransaction() || !finished) {
+ 		throw duckdb::InternalException("pg_duckdb local read ended without the committed scan");
+ 	}
++	cursor->types = std::move(choice->types);
++	cursor->destination.assign(output->destination, output->destination + output->columns);
+ 	return cursor.release();
+ }
+ 
+@@ -612,6 +817,13 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 		throw duckdb::InvalidInputException("pg_duckdb local read cursor and slot have different widths");
+ 	}
+ 	for (duckdb::idx_t column = 0; column < cursor->chunk->ColumnCount(); column++) {
++		const auto *attribute = TupleDescAttr(slot->tts_tupleDescriptor, column);
++		const auto &destination = cursor->destination[column];
++		if (attribute->atttypid != destination.oid || attribute->atttypmod != destination.typmod ||
++		    attribute->attcollation != destination.collation ||
++		    cursor->chunk->data[column].GetType() != cursor->types[column]) {
++			throw duckdb::InternalException("pg_duckdb local read result differs from the attested descriptor");
++		}
+ 		auto value = cursor->chunk->GetValue(column, cursor->row);
+ 		slot->tts_isnull[column] = value.IsNull();
+ 		if (!value.IsNull() && !PostgresFunctionGuard(ConvertLocalReadValue, slot, &value, column)) {
+@@ -635,10 +847,25 @@ Close(PgDuckdbLocalReadCursor *cursor) noexcept {
+ 	delete cursor;
+ }
+ 
++static bool
++SupportsTransport(PgDuckdbLocalReadType type, bool storage) {
++	return GetDatabaseEncoding() == PG_UTF8 &&
++	    SupportsLocalReadTransport(type.oid, type.typmod, type.collation, storage);
++}
++
+ } // namespace pgduckdb
+ 
+ extern "C" void
+ RegisterPgDuckdbLocalReadProbe(void) {
++	static PgDuckdbLocalReadTypeCatalog catalog = {
++	    PGDUCKDB_LOCAL_TYPES_VERSION,
++	    sizeof(PgDuckdbLocalReadTypeCatalog),
++	    PG_VERSION_NUM,
++	    PGDUCKDB_LOCAL_READ_TRANSPORT_REVISION,
++	    PG_DUCKDB_VERSION,
++	    duckdb::DuckDB::SourceID(),
++	    pgduckdb::SupportsTransport,
++	};
+ 	static PgDuckdbLocalReadProbe probe = {
+ 	    PGDUCKDB_LOCAL_READ_PROBE_VERSION,
+ 	    pgduckdb::PreviewFromPostgres,
+@@ -646,6 +873,10 @@ RegisterPgDuckdbLocalReadProbe(void) {
+ 	    pgduckdb::AdoptFromPostgres,
+ 	    pgduckdb::NextFromPostgres,
+ 	    pgduckdb::Close,
++	    sizeof(PgDuckdbLocalReadProbe),
++	    sizeof(PgDuckdbLocalReadProbeResult),
++	    &catalog,
+ 	};
+ 	*find_rendezvous_variable(PGDUCKDB_LOCAL_READ_PROBE_SLOT) = &probe;
++	*find_rendezvous_variable(PGDUCKDB_LOCAL_TYPES_SLOT) = &catalog;
+ }
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 3f33430..fcca443 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -27,6 +27,7 @@ extern "C" {
+ #include "catalog/pg_type.h"
+ #include "common/int.h"
+ #include "executor/tuptable.h"
++#include "mb/pg_wchar.h"
+ #include "utils/array.h"
+ #include "utils/builtins.h"
+ #include "utils/date.h"
+@@ -425,14 +426,19 @@ ConvertNumeric(const duckdb::Value &ddb_value, idx_t scale, NumericVar &result)
+ 	// note that while it is technically possible to leave out zeros here this adds even more complications
+ 	// so we just always write digits for the full "scale", even if not strictly required
+ 	idx_t fractional_ndigits = (scale + DEC_DIGITS - 1) / DEC_DIGITS;
+-	// fractional digits are LEFT aligned (for some unknown reason)
+-	// that means if we write ".12" with a scale of 2 we actually need to write "1200", instead of "12"
+-	// this means we need to "correct" the number 12 by multiplying by 100 in this case
+-	// this correction factor is the "number of digits to the next full number"
+-	int32_t correction = fractional_ndigits * DEC_DIGITS - scale;
+-	fractional_part *= T(OP::GetPowerOfTen(correction));
+-	for (idx_t i = 0; i < fractional_ndigits; i++) {
+-		fractional_digits[i] = uint16_t(fractional_part % NBASE);
++	// PostgreSQL pads the last fractional group on the right. Pad that group
++	// only, since scaling the entire fraction can overflow the DuckDB type.
++	idx_t group = 0;
++	const auto tail_digits = scale % DEC_DIGITS;
++	if (tail_digits != 0) {
++		const auto unit = T(OP::GetPowerOfTen(tail_digits));
++		const auto last_group = uint16_t(fractional_part % unit);
++		const auto padding = DecimalConversionInteger::GetPowerOfTen(DEC_DIGITS - tail_digits);
++		fractional_digits[group++] = uint16_t(last_group * padding);
++		fractional_part /= unit;
++	}
++	for (; group < fractional_ndigits; group++) {
++		fractional_digits[group] = uint16_t(fractional_part % NBASE);
+ 		fractional_part /= NBASE;
+ 	}
+ 
+@@ -507,15 +513,15 @@ static Datum
+ ConvertUUIDDatum(const duckdb::Value &value) {
+ 	D_ASSERT(value.type().id() == duckdb::LogicalTypeId::UUID);
+ 	D_ASSERT(value.type().InternalType() == duckdb::PhysicalType::INT128);
+-	auto duckdb_uuid = value.GetValue<hugeint_t>();
++	const auto duckdb_uuid = value.GetValue<hugeint_t>();
+ 	pg_uuid_t *postgres_uuid = (pg_uuid_t *)palloc(sizeof(pg_uuid_t));
+ 
+-	duckdb_uuid.upper ^= (uint64_t(1) << 63);
+-	// Convert duckdb_uuid to bytes and store in postgres_uuid.data
+-	uint8_t *uuid_bytes = (uint8_t *)&duckdb_uuid;
+-
+-	for (int i = 0; i < UUID_LEN; ++i) {
+-		postgres_uuid->data[i] = uuid_bytes[UUID_LEN - 1 - i];
++	const auto high = static_cast<uint64_t>(duckdb_uuid.upper) ^ (uint64_t(1) << 63);
++	const auto low = duckdb_uuid.lower;
++	for (int i = 0; i < UUID_LEN / 2; ++i) {
++		const auto shift = (UUID_LEN / 2 - 1 - i) * 8;
++		postgres_uuid->data[i] = static_cast<uint8_t>(high >> shift);
++		postgres_uuid->data[UUID_LEN / 2 + i] = static_cast<uint8_t>(low >> shift);
+ 	}
+ 
+ 	return UUIDPGetDatum(postgres_uuid);
+@@ -586,14 +592,14 @@ DatumGetTimeTz(Datum value) {
+ 
+ static hugeint_t
+ DatumGetUUID(Datum value) {
+-	const Pointer pg_uuid = DatumGetPointer(value);
+-	hugeint_t duck_uuid;
+-	D_ASSERT(UUID_LEN == sizeof(hugeint_t));
+-	for (idx_t i = 0; i < UUID_LEN; i++) {
+-		((uint8_t *)&duck_uuid)[UUID_LEN - 1 - i] = ((uint8_t *)pg_uuid)[i];
+-	}
+-	duck_uuid.upper ^= (uint64_t(1) << 63);
+-	return duck_uuid;
++	const auto *uuid = DatumGetUUIDP(value);
++	uint64_t high = 0;
++	uint64_t low = 0;
++	for (int i = 0; i < UUID_LEN / 2; ++i) {
++		high = (high << 8) | uuid->data[i];
++		low = (low << 8) | uuid->data[UUID_LEN / 2 + i];
++	}
++	return hugeint_t(static_cast<int64_t>(high ^ (uint64_t(1) << 63)), low);
+ }
+ 
+ template <int32_t OID>
+@@ -1872,8 +1878,8 @@ ConvertDecimal(const NumericVar &numeric) {
+  * Values that don't fit in a DuckDB DECIMAL are handled like NUMERIC columns
+  * that cannot be converted to a DECIMAL.
+  */
+-static duckdb::Value
+-ConvertNumericParameter(Datum value) {
++static duckdb::optional<duckdb::Value>
++ConvertExactNumericParameter(Datum value) {
+ 	Numeric numeric = DatumGetNumeric(value);
+ 	if (!NUMERIC_IS_SPECIAL(numeric)) {
+ 		auto numeric_var = FromNumeric(numeric);
+@@ -1895,6 +1901,15 @@ ConvertNumericParameter(Datum value) {
+ 			                              scale);
+ 		}
+ 	}
++	return duckdb::nullopt;
++}
++
++static duckdb::Value
++ConvertNumericParameter(Datum value) {
++	auto exact = ConvertExactNumericParameter(value);
++	if (exact) {
++		return std::move(*exact);
++	}
+ 
+ 	if (!duckdb_convert_unsupported_numeric_to_double) {
+ 		elog(ERROR,
+@@ -1961,6 +1976,198 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
+ 	}
+ }
+ 
++/*
++ * Transport certificates for the local-read ABI. A mapping that exists in
++ * the general extension can still be lossy. These declarations cover direct
++ * value transport, including NULL, without authorizing operators or casts.
++ * For storage, the coverage has to include every value admitted by PostgreSQL.
++ */
++enum class LocalReadTypmod {
++	NONE,
++	CHAR_LENGTH,
++	TIME_PRECISION,
++	DECIMAL_PRECISION,
++};
++
++struct LocalReadTypeRule {
++	Oid oid;
++	duckdb::LogicalTypeId engine_type;
++	LocalReadTypmod modifier;
++	bool storage;
++	bool collatable;
++};
++
++using duckdb::LogicalTypeId;
++
++static constexpr LocalReadTypeRule local_read_types[] = {
++    {BOOLOID, LogicalTypeId::BOOLEAN, LocalReadTypmod::NONE, true, false},
++    {INT2OID, LogicalTypeId::SMALLINT, LocalReadTypmod::NONE, true, false},
++    {INT4OID, LogicalTypeId::INTEGER, LocalReadTypmod::NONE, true, false},
++    {INT8OID, LogicalTypeId::BIGINT, LocalReadTypmod::NONE, true, false},
++    {TEXTOID, LogicalTypeId::VARCHAR, LocalReadTypmod::NONE, true, true},
++    {VARCHAROID, LogicalTypeId::VARCHAR, LocalReadTypmod::CHAR_LENGTH, true, true},
++    {UUIDOID, LogicalTypeId::UUID, LocalReadTypmod::NONE, true, false},
++    {JSONOID, LogicalTypeId::VARCHAR, LocalReadTypmod::NONE, true, false},
++    {DATEOID, LogicalTypeId::DATE, LocalReadTypmod::NONE, true, false},
++    {TIMEOID, LogicalTypeId::TIME, LocalReadTypmod::TIME_PRECISION, true, false},
++    // A timestamp column can contain finite instants beyond DuckDB's range.
++    {TIMESTAMPOID, LogicalTypeId::TIMESTAMP, LocalReadTypmod::TIME_PRECISION, false, false},
++    {TIMESTAMPTZOID, LogicalTypeId::TIMESTAMP_TZ, LocalReadTypmod::TIME_PRECISION, false, false},
++    // PostgreSQL allows NaN even in a column declared NUMERIC(p,s).
++    {NUMERICOID, LogicalTypeId::DECIMAL, LocalReadTypmod::DECIMAL_PRECISION, false, false},
++};
++
++static bool
++MatchesTransportTypmod(LocalReadTypmod modifier, int32_t typmod) noexcept {
++	if (typmod == -1) {
++		return true;
++	}
++	switch (modifier) {
++	case LocalReadTypmod::NONE:
++		return false;
++	case LocalReadTypmod::CHAR_LENGTH:
++		return typmod > VARHDRSZ;
++	case LocalReadTypmod::TIME_PRECISION:
++		return typmod >= 0 && typmod <= MAX_TIMESTAMP_PRECISION;
++	case LocalReadTypmod::DECIMAL_PRECISION: {
++		if (typmod < VARHDRSZ) {
++			return false;
++		}
++		const auto precision = numeric_typmod_precision(typmod);
++		const auto scale = numeric_typmod_scale(typmod);
++		return precision >= 1 && precision <= duckdb::Decimal::MAX_WIDTH_INT128 && scale >= 0 && scale <= precision;
++	}
++	}
++	return false;
++}
++
++static const LocalReadTypeRule *
++FindLocalReadTransportRule(Oid type, int32_t typmod, Oid collation, bool storage) noexcept {
++	for (const auto &rule : local_read_types) {
++		if (rule.oid == type) {
++			return (!storage || rule.storage) && rule.collatable == OidIsValid(collation) &&
++			    MatchesTransportTypmod(rule.modifier, typmod) ? &rule : nullptr;
++		}
++	}
++	return nullptr;
++}
++
++bool
++SupportsLocalReadTransport(Oid type, int32_t typmod, Oid collation, bool storage) noexcept {
++	return FindLocalReadTransportRule(type, typmod, collation, storage) != nullptr;
++}
++
++duckdb::LogicalType
++LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage) {
++	const auto *rule = FindLocalReadTransportRule(type, typmod, collation, storage);
++	if (!rule) {
++		return LogicalTypeId::INVALID;
++	}
++	if (rule->oid == JSONOID) {
++		return duckdb::LogicalType::JSON();
++	}
++	if (rule->modifier == LocalReadTypmod::DECIMAL_PRECISION) {
++		// An unconstrained typed NULL still needs a DuckDB type.
++		return typmod == -1 ? duckdb::LogicalType::DECIMAL(1, 0)
++		                    : duckdb::LogicalType::DECIMAL(numeric_typmod_precision(typmod), numeric_typmod_scale(typmod));
++	}
++	return rule->engine_type;
++}
++
++static bool
++MatchesTimePrecision(int64_t microseconds, int32_t typmod) {
++	constexpr int32_t step[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
++	return typmod == -1 || microseconds % step[typmod] == 0;
++}
++
++bool
++TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null,
++                             const duckdb::LogicalType &transport_type, duckdb::Value &result) {
++	if (is_null) {
++		result = duckdb::Value(transport_type);
++		return true;
++	}
++	switch (type) {
++	case TEXTOID:
++	case VARCHAROID:
++	case JSONOID: {
++		const auto *datum = reinterpret_cast<const varlena *>(DatumGetPointer(value));
++		const auto size = VARSIZE_ANY_EXHDR(datum);
++		const auto *bytes = VARDATA_ANY(datum);
++		if (!duckdb::Value::StringIsValid(bytes, size) || memchr(bytes, '\0', size) != nullptr) {
++			return false;
++		}
++		if (type == VARCHAROID && typmod != -1 && pg_mbstrlen_with_len(bytes, size) > typmod - VARHDRSZ) {
++			return false;
++		}
++		// JSON in PostgreSQL preserves the original lexical bytes.
++		result = duckdb::Value(std::string_view(bytes, size)).WithType(transport_type);
++		return true;
++	}
++	case NUMERICOID: {
++		auto exact = ConvertExactNumericParameter(value);
++		if (!exact) {
++			return false;
++		}
++		if (typmod != -1) {
++			const auto width = duckdb::DecimalType::GetWidth(exact->type());
++			const auto scale = duckdb::DecimalType::GetScale(exact->type());
++			if (width > duckdb::DecimalType::GetWidth(transport_type) ||
++			    scale != duckdb::DecimalType::GetScale(transport_type)) {
++				return false;
++			}
++			exact = exact->DefaultTryCastAs(transport_type);
++			if (!exact) {
++				return false;
++			}
++		}
++		result = std::move(*exact);
++		return true;
++	}
++	case DATEOID: {
++		const auto date = DatumGetDateADT(value);
++		if (DATE_IS_NOBEGIN(date)) {
++			result = duckdb::Value::DATE(duckdb::date_t::ninfinity());
++		} else if (DATE_IS_NOEND(date)) {
++			result = duckdb::Value::DATE(duckdb::date_t::infinity());
++		} else if (IS_VALID_DATE(date)) {
++			result = duckdb::Value::DATE(duckdb::date_t(date + PGDUCKDB_DUCK_DATE_OFFSET));
++		} else {
++			return false;
++		}
++		return true;
++	}
++	case TIMEOID: {
++		const auto time = DatumGetInt64(value);
++		if (time < 0 || time > USECS_PER_DAY || !MatchesTimePrecision(time, typmod)) {
++			return false;
++		}
++		break;
++	}
++	case TIMESTAMPOID:
++	case TIMESTAMPTZOID: {
++		const auto timestamp = static_cast<int64_t>(DatumGetTimestamp(value));
++		int64_t shifted;
++		if (TIMESTAMP_IS_NOBEGIN(timestamp)) {
++			shifted = static_cast<int64_t>(duckdb::timestamp_t::ninfinity());
++		} else if (TIMESTAMP_IS_NOEND(timestamp)) {
++			shifted = static_cast<int64_t>(duckdb::timestamp_t::infinity());
++		} else if (!IS_VALID_TIMESTAMP(timestamp) || !MatchesTimePrecision(timestamp, typmod) ||
++		           pg_add_s64_overflow(timestamp, PGDUCKDB_DUCK_TIMESTAMP_OFFSET, &shifted) ||
++		           !ValidTimestampOrTimestampTz(shifted)) {
++			return false;
++		}
++		result = type == TIMESTAMPOID ? duckdb::Value::TIMESTAMP(duckdb::timestamp_t(shifted))
++		                             : duckdb::Value::TIMESTAMPTZ(duckdb::timestamp_tz_t(shifted));
++		return true;
++	}
++	default:
++		break;
++	}
++	result = ConvertPostgresParameterToDuckValue(value, type);
++	return result.type() == transport_type;
++}
++
+ void
+ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, idx_t offset) {
+ 	auto &type = result.GetType();
+-- 
+2.34.1
+

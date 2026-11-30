@@ -1,0 +1,80 @@
+From 658ffced552b9f426d93ad5233610a5725b4adc9 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Sun, 29 Nov 2026 10:34:27 +0000
+Subject: [PATCH 24/41] Name DuckDB's planner scan and decline forced execution
+ in the provider
+
+pg_qi provider interface 13 lets a provider declare the custom scans through
+which its own planner integration runs a statement. pg_duckdb declares
+DuckDBScan, so pg_qi reports such plans as DuckDB without proposing them.
+
+With duckdb.force_execution on, the session asks for pg_duckdb's own planner
+path, and the private read declines that request itself.
+
+Attestation pg_duckdb.local_select.26.
+---
+ include/pgduckdb/qi_select_provider.h | 10 ++++++++--
+ src/pgduckdb_local_read.cpp           |  8 ++++++--
+ 2 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 3c6b203..d859c68 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -11,8 +11,8 @@
+ #include "executor/execdesc.h"
+ #include "optimizer/planner.h"
+ 
+-#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.12"
+-#define QI_SELECT_PROVIDER_VERSION 12U
++#define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.13"
++#define QI_SELECT_PROVIDER_VERSION 13U
+ #define QI_SELECT_TRANSPORT_VERSION 2U
+ #define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+ #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+@@ -307,6 +307,12 @@ struct QiSelectProvider
+     bool (*rewind)(void *cursor);
+     /* The original Query is carried through an executor-bearing nested plan. */
+     bool (*nested_carrier)(const Query *query);
++    /*
++     * Custom scan names, ending with NULL, through which the provider's own
++     * planner integration already runs a plan in its engine. pg_qi reports
++     * such a plan as running in that engine and proposes it to no provider.
++     */
++    const char *const *engine_scans;
+ };
+ 
+ #endif
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 0b5dacd..6b686a5 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -2264,7 +2264,8 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	const bool attested_invocation = nested ?
+ 	    request->invocation == QI_SELECT_INVOKE_SPI && (request->context & QI_SELECT_READ_ONLY) != 0 :
+ 	    (request->context & QI_SELECT_PORTAL) != 0;
+-	if (!request->query || (request->context & unsupported) || !attested_invocation ||
++	// duckdb.force_execution asks for pg_duckdb's own planner path, so the private read declines.
++	if (!request->query || (request->context & unsupported) || !attested_invocation || duckdb_force_execution ||
+ 	    !ScanDirectionIsForward(request->direction) ||
+ 	    ExecutorCheckPerms_hook || object_access_hook || needs_fmgr_hook ||
+ 	    request->executor->crosscheck_snapshot) {
+@@ -2354,11 +2355,14 @@ static QiSelectProvider &
+ QualifiedReadProvider() {
+ 	static char provider_build[QI_BUILD_ID_CAPACITY];
+ 	static char engine_build[QI_BUILD_ID_CAPACITY];
++	// pg_duckdb's planner hook runs whole statements in DuckDB through this custom scan.
++	static const char *const engine_scans[] = {"DuckDBScan", nullptr};
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.25", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.26", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
++	    engine_scans,
+ 	};
+ 	return provider;
+ }
+-- 
+2.34.1
+
