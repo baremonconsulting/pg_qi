@@ -288,9 +288,17 @@ total, that one the calling thread, and no asynchronous I/O threads. The
 instance a read starts creates none. pg_duckdb's instance needs
 `duckdb.threads = 1` and `duckdb.async_threads = 0`. The backend then keeps a
 single thread, so glibc serves it from its main malloc arena and no
-per-thread arenas take address space. The read holds interrupts while it
-runs. Cancel, termination, timeouts and a lost client connection stop it at
-the next DuckDB task or 64-block range of a PostgreSQL scan, and the
+per-thread arenas take address space. During candidate inspection the provider
+uses conditional locks on the source TOAST relation, `pg_constraint` and
+its constraint lookup index. If any of those locks is unavailable, the
+provider declines before scanning or returning rows. With pg_duckdb as
+the only provider, the receipt records `reason=transport` and zero provider
+scans. PostgreSQL then runs its plan with its ordinary lock and interrupt
+handling.
+
+The read holds interrupts while it runs. Cancel, termination, timeouts and
+a lost client connection stop it at the next DuckDB task or 64-block range
+of a PostgreSQL scan, and the
 statement or backend then ends after DuckDB has returned. A ProcSignalBarrier,
 a request to log the backend's memory contexts and the client connection
 check are served at the same points, as a native heap scan serves them at
