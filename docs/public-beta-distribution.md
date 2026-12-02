@@ -19,7 +19,7 @@ the applied provider tree and the resolved binaries.
 
 - The audited `duckdb-library-1` ZIP from CI run `46450751775` contained
   `libduckdb.so`. The updated packaging keeps that filename at the archive
-  root and adds the upstream DuckDB and vendored licence files under
+  root and adds the upstream DuckDB, vendored code and data licence files under
   `licences/duckdb/`. [Audited run](https://github.com/baremonconsulting/pg_qi/actions/runs/46450751775)
 - The audited `asan-postgresql-1` ZIP from the stock Sanitizers run
   `46446939099` held an installed PostgreSQL 18 prefix with PostgreSQL,
@@ -30,6 +30,12 @@ the applied provider tree and the resolved binaries.
 - The Qualified beta workflow retains build and test evidence. Its upload list
   covers manifests, checksums, receipts and logs.
   [Workflow](../.github/workflows/qualified-beta.yml)
+
+DuckDB's ICU extension embeds generated collation and time-zone data.
+The notices include CLDR 48, Unicode Character Database 17.0 and the ICU
+data distribution of IANA tzdb 2026f used by the pinned DuckDB source.
+Check the generated source's dataset versions when updating the DuckDB pin.
+[Data notices](../providers/pg_duckdb/notices/duckdb-data) · [DuckDB ICU source](https://github.com/duckdb/duckdb/tree/8d78114e90a53823803660bf821f6073ac87da8c/extension/icu)
 
 The release owner confirms the source archive's distribution rights and the
 disposition of the CI runtime artefacts. A proposed binary release requires

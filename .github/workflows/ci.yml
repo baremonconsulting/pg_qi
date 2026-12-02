@@ -34,7 +34,8 @@ jobs:
           set -euo pipefail
           source deps/pg_duckdb.env
           build_script_sha=$(sha256sum .github/scripts/ci-build-pg-duckdb.sh \
-            .github/scripts/ci-copy-duckdb-notices.sh | sha256sum | cut -d ' ' -f1)
+            .github/scripts/ci-copy-duckdb-notices.sh providers/pg_duckdb/notices/duckdb-data/* \
+            | sha256sum | cut -d ' ' -f1)
           printf 'key=duckdb-%s-%s-%s-%s-%s-%s\n' \
             "$RUNNER_ARCH" "$ImageOS" "$ImageVersion" "$DUCKDB_SHA" "$PG_DUCKDB_SHA" "$build_script_sha" >>"$GITHUB_OUTPUT"
       - name: Cache the DuckDB library
@@ -60,6 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           test -s "$RUNNER_TEMP/duckdb-cache/licences/duckdb/LICENSE"
+          diff -qr providers/pg_duckdb/notices/duckdb-data "$RUNNER_TEMP/duckdb-cache/licences/duckdb/duckdb-data"
           digest=$(bash .github/scripts/ci-sha256.sh "$RUNNER_TEMP/duckdb-cache/libduckdb.so")
           printf 'sha256=%s\n' "$digest" >>"$GITHUB_OUTPUT"
           printf 'Shared DuckDB library SHA-256 %s\n' "$digest"

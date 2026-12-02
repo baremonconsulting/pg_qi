@@ -3,6 +3,9 @@ set -euo pipefail
 
 duckdb=${1:?pinned DuckDB source directory is required}
 output=${2:?DuckDB notices output directory is required}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+source "$root/deps/pg_duckdb.env"
+test "$(git -C "$duckdb" rev-parse HEAD)" = "$DUCKDB_SHA"
 mkdir -p "$output"
 
 git -C "$duckdb" ls-files -z -- LICENSE third_party extension |
@@ -15,3 +18,4 @@ git -C "$duckdb" ls-files -z -- LICENSE third_party extension |
         esac
     done
 test -s "$output/LICENSE"
+cp -r "$root/providers/pg_duckdb/notices/duckdb-data" "$output/"
