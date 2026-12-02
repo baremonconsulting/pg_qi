@@ -16,8 +16,6 @@ jobs:
     timeout-minutes: 90
     env:
       CLANG_VERSION: "18"
-      CCACHE_DIR: ${{ runner.temp }}/beta-cache/ccache
-      DUCKDB_QUALIFIED_DOWNLOADS: ${{ runner.temp }}/beta-cache/downloads
       BETA_MEASURE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -30,6 +28,10 @@ jobs:
             bison flex ccache "clang-$CLANG_VERSION" libicu-dev liblz4-dev libreadline-dev libssl-dev \
             libzstd-dev pkg-config ripgrep zlib1g-dev
           printf '%s\n' /usr/lib/ccache >>"$GITHUB_PATH"
+          {
+            printf 'CCACHE_DIR=%s/beta-cache/ccache\n' "$RUNNER_TEMP"
+            printf 'DUCKDB_QUALIFIED_DOWNLOADS=%s/beta-cache/downloads\n' "$RUNNER_TEMP"
+          } >>"$GITHUB_ENV"
       - name: Identify runner and compiler
         id: toolchain
         run: |
