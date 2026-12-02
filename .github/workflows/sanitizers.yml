@@ -146,8 +146,8 @@ jobs:
         if: matrix.sanitizer == 'address'
         run: |
           set -euo pipefail
-          artifact="$RUNNER_TEMP/asan-postgresql"
-          licences="$artifact/licences"
+          package_dir="$RUNNER_TEMP/asan-postgresql"
+          licences="$package_dir/licences"
           mkdir -p "$licences"/{postgresql,pg_qi,pg_duckdb}
           cp LICENSE NOTICE "$licences/pg_qi/"
           cp "$RUNNER_TEMP/pg_duckdb-18/LICENSE" "$licences/pg_duckdb/"
@@ -158,7 +158,7 @@ jobs:
               --output "$licences/postgresql/COPYRIGHT"
           fi
           bash .github/scripts/ci-copy-duckdb-notices.sh "$RUNNER_TEMP/pg_duckdb-18/third_party/duckdb" "$licences/duckdb"
-          tar -czf "$artifact/asan-postgresql.tar.gz" -C "$PG_INSTALL_ROOT" 18
+          tar -czf "$package_dir/asan-postgresql.tar.gz" -C "$PG_INSTALL_ROOT" 18
       - name: Publish the ASan installation for sqlsmith
         if: matrix.sanitizer == 'address'
         uses: actions/upload-artifact@v6
