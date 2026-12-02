@@ -11,10 +11,7 @@ headers="$site/../../../src/include"
 pgbin=$("$config" --bindir)
 pglib=$("$config" --pkglibdir)
 
-for header in qi_select_provider.h qi_loaded_build_id.h pgduckdb_local_types.h pgduckdb_local_operators.h; do
-    cmp "$provider/include/pgduckdb/$header" "$headers/pg_qi/$header"
-done
-cmp <(sed 's@pgduckdb/pgduckdb_local_types.h@pg_qi/pgduckdb_local_types.h@' "$provider/include/pgduckdb/pgduckdb_local_read.h") "$headers/pg_qi/pgduckdb_local_read.h"
+bash "$site/../../../scripts/beta/check-provider-headers.sh" "$provider"
 test ! -e "$output"
 mkdir -m 0700 "$output"
 output=$(realpath "$output")
