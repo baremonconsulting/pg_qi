@@ -144,13 +144,27 @@ jobs:
           bash .github/scripts/ci-production-boundary.sh 18 "$SANITIZER_EVIDENCE_DIR"
       - name: Archive the production ASan installation
         if: matrix.sanitizer == 'address'
-        run: tar -czf "$RUNNER_TEMP/asan-postgresql.tar.gz" -C "$PG_INSTALL_ROOT" 18
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/asan-postgresql"
+          licences="$artifact/licences"
+          mkdir -p "$licences"/{postgresql,pg_qi,pg_duckdb}
+          cp LICENSE NOTICE "$licences/pg_qi/"
+          cp "$RUNNER_TEMP/pg_duckdb-18/LICENSE" "$licences/pg_duckdb/"
+          if [ -r "$RUNNER_TEMP/postgresql-18-source/COPYRIGHT" ]; then
+            cp "$RUNNER_TEMP/postgresql-18-source/COPYRIGHT" "$licences/postgresql/"
+          else
+            curl --fail --location --retry 3 "https://raw.githubusercontent.com/postgres/postgres/$PG18_SHA/COPYRIGHT" \
+              --output "$licences/postgresql/COPYRIGHT"
+          fi
+          bash .github/scripts/ci-copy-duckdb-notices.sh "$RUNNER_TEMP/pg_duckdb-18/third_party/duckdb" "$licences/duckdb"
+          tar -czf "$artifact/asan-postgresql.tar.gz" -C "$PG_INSTALL_ROOT" 18
       - name: Publish the ASan installation for sqlsmith
         if: matrix.sanitizer == 'address'
         uses: actions/upload-artifact@v6
         with:
           name: asan-postgresql-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/asan-postgresql.tar.gz
+          path: ${{ runner.temp }}/asan-postgresql/
           compression-level: 0
           if-no-files-found: error
       - name: Run the production and test suites

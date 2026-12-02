@@ -33,14 +33,15 @@ jobs:
         run: |
           set -euo pipefail
           source deps/pg_duckdb.env
-          build_script_sha=$(bash .github/scripts/ci-sha256.sh .github/scripts/ci-build-pg-duckdb.sh)
+          build_script_sha=$(sha256sum .github/scripts/ci-build-pg-duckdb.sh \
+            .github/scripts/ci-copy-duckdb-notices.sh | sha256sum | cut -d ' ' -f1)
           printf 'key=duckdb-%s-%s-%s-%s-%s-%s\n' \
             "$RUNNER_ARCH" "$ImageOS" "$ImageVersion" "$DUCKDB_SHA" "$PG_DUCKDB_SHA" "$build_script_sha" >>"$GITHUB_OUTPUT"
       - name: Cache the DuckDB library
         id: cache
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/duckdb-cache/libduckdb.so
+          path: ${{ runner.temp }}/duckdb-cache/
           key: ${{ steps.key.outputs.key }}
       - name: Install build dependencies
         if: steps.cache.outputs.cache-hit != 'true'
@@ -49,12 +50,16 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           PG_DUCKDB_BUILD_MODE: duckdb-only
-        run: bash .github/scripts/ci-build-pg-duckdb.sh 17
+        run: |
+          bash .github/scripts/ci-build-pg-duckdb.sh 17
+          bash .github/scripts/ci-copy-duckdb-notices.sh "$RUNNER_TEMP/pg_duckdb-17/third_party/duckdb" \
+            "$RUNNER_TEMP/duckdb-cache/licences/duckdb"
       - name: Record the DuckDB library identity
         id: library
         shell: bash
         run: |
           set -euo pipefail
+          test -s "$RUNNER_TEMP/duckdb-cache/licences/duckdb/LICENSE"
           digest=$(bash .github/scripts/ci-sha256.sh "$RUNNER_TEMP/duckdb-cache/libduckdb.so")
           printf 'sha256=%s\n' "$digest" >>"$GITHUB_OUTPUT"
           printf 'Shared DuckDB library SHA-256 %s\n' "$digest"
@@ -63,7 +68,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: duckdb-library-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/duckdb-cache/libduckdb.so
+          path: ${{ runner.temp }}/duckdb-cache/
           if-no-files-found: error
 
   compile:

@@ -41,7 +41,10 @@ CI builds it. `tests/phase7/select_carrier/check_qualified.sh` takes the patched
 
 ## Licence
 
-pg_duckdb is under the MIT licence; `LICENSE` is its licence text. The patches modify pg_duckdb under the same licence.
+The upstream pg_duckdb material in the patch series is under the MIT licence.
+In the applied tree, `include/pgduckdb/qi_loaded_build_id.h` and
+`include/pgduckdb/qi_select_provider.h` retain their pg_qi Apache-2.0 notices.
+[Upstream licence](LICENSE) · [pg_qi licence](../../LICENSE) · [pg_qi notice](../../NOTICE)
 
 ## Known issues
 
