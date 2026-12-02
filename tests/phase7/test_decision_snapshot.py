@@ -30,6 +30,17 @@ class SnapshotReaderTest(unittest.TestCase):
         with self.assertRaises(SnapshotError):
             parse_v2(none.replace("v=2;sv=2", "sv=2;v=2"))
 
+    def test_archived_allowlist_keeps_its_mode_and_attribution(self):
+        value = COMPLETE.replace("mode=shadow_p0", "mode=allowlist").replace(
+            "p0=bounded;p0_reason=ok", "p0=unknown;p0_reason=no_query").replace(
+            "policy=pass_through;force=off;engine=unknown;verification=unverified;"
+            "observation=no_authoritative_match",
+            "policy=request_delegation;force=qi_stack;engine=duckdb;verification=verified;"
+            "observation=duckdb_scan_at_downstream_boundary")
+        record = parse_snapshot(version=2, v2=value)
+        self.assertEqual((record["mode"], record["policy"], record["engine"]),
+                         ("allowlist", "request_delegation", "duckdb"))
+
     def test_select_shadow_activation_is_closed(self):
         value = COMPLETE.replace("mode=shadow_p0", "mode=shadow").replace(
             "p0=bounded;p0_reason=ok", "p0=unknown;p0_reason=no_query")

@@ -53,10 +53,13 @@ typedef struct QiV2SnapshotCandidate
     bool enabled_at_decision;
     QiShadowContext context;
     QiV2Decision decision;
+    QiV2Decision p0_decision;
     QiVerification verification;
     QiShadowObservation observation;
     QiShadowP0FactsState p0_state;
     QiShadowP0FactsReason p0_reason;
+    QiShadowP0Capability p0_capability;
+    bool p0_observed;
     QiSemanticFacts semantic;
     QiNativePlanFeatures plan_features;
     QiStatsConfidence stats_confidence;
@@ -82,16 +85,16 @@ extern bool qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
                                 QiVerification verification,
                                 QiShadowObservation observation,
                                 QiSemanticFacts semantic,
-                                QiShadowP0FactsState p0_state,
-                                QiShadowP0FactsReason p0_reason,
                                 QiNativePlanFeatures plan_features,
                                 QiStatsConfidence stats_confidence,
                                 QiProfileEvidence profile_evidence,
                                 QiBenefitResult benefit,
                                 QiSpillEvidence spill,
+                                const QiShadowP0Facts *p0,
                                 const QiBoundAssessment *bound,
                                 const QiSelectEvidence *select);
 extern bool qi_snapshot_commit(const QiV2SnapshotCandidate *candidate);
+extern bool qi_snapshot_can_certify_count(const QiV2SnapshotCandidate *candidate);
 extern void qi_snapshot_confirm_count(QiV2SnapshotCandidate *candidate,
                                       const QueryDesc *query_desc);
 extern bool qi_snapshot_utility_resets(const Node *utility_stmt);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict, fail-closed readers for pg_qi V1 and V2 decision snapshots."""
+"""Strict readers for current and historical pg_qi decision snapshots."""
 
 from __future__ import annotations
 
@@ -44,6 +44,19 @@ V2_COMPLETE_ORDER = (
     "lifecycle",
 )
 V2_NONE_ORDER = ("v", "sv", "s", "cid", "g", "e")
+
+V3_COMPLETE_ORDER = (
+    "v", "sv", "s", "cid", "g", "e", "mode", "enabled", "context",
+    "barrier", "policy", "request_applied", "force", "engine",
+    "verification", "observation", "lifecycle",
+    "legacy_p0.present", "legacy_p0.version", "legacy_p0.state",
+    "legacy_p0.facts", "legacy_p0.reason", "legacy_p0.capability",
+    "legacy_p0.eligible", "legacy_p0.safe", "legacy_p0.beneficial",
+    "legacy_p0.recommendation", "legacy_p0.decision_reason",
+    "legacy_p0.rule", "legacy_p0.model", "legacy_p0.certificate",
+    "select.present", "select.version", "select.state", "select.preflight",
+    "select.eligible", "select.safe", "select.beneficial",
+)
 
 KNOWN_REASONS = {0, 100, 200, 300, 400, 500, 600, 700, 800, 900}
 
@@ -302,11 +315,126 @@ def parse_v2(text: str) -> dict[str, str | int]:
     return values
 
 
+def _lane_present(values: Mapping[str, str], lane: str) -> bool:
+    present = _one_of(values[lane + ".present"], lane + " presence", {"on", "off"}) == "on"
+    if values[lane + ".version"] != ("1" if present else "0"):
+        raise SnapshotError(f"{lane} version contradicts presence")
+    return present
+
+
+def _validate_v3_p0(values: Mapping[str, str]) -> bool:
+    present = _lane_present(values, "legacy_p0")
+    state = _one_of(values["legacy_p0.state"], "P0 state", {
+        "not_observed", "rejected", "bounded", "plan_observed",
+        "execution_certified", "execution_unproved",
+    })
+    facts = _one_of(values["legacy_p0.facts"], "P0 facts", {"not_observed", "unknown", "bounded"})
+    reason = _one_of(values["legacy_p0.reason"], "P0 reason", {
+        "ok", "no_query", "limit", "catalog_miss", "unsupported_shape",
+        "unsupported_node", "unsupported_relation", "catalog_mismatch",
+    })
+    capability = _one_of(values["legacy_p0.capability"], "P0 capability", {
+        "unknown", "count_star", "count_int4", "min_int4", "max_int4",
+    })
+    gate_fields = ("eligible", "safe", "beneficial")
+    decision = {key: values["legacy_p0." + key] for key in
+                (*gate_fields, "recommendation", "rule", "model", "certificate")}
+    decision["barrier"] = values["barrier"]
+    decision["reason"] = values["legacy_p0.decision_reason"]
+    _validate_decision(decision)
+    if not present:
+        if ((state, facts, reason, capability) !=
+                ("not_observed", "not_observed", "no_query", "unknown") or
+                any(decision[key] != "not_evaluated" for key in gate_fields)):
+            raise SnapshotError("absent P0 lane carries evidence")
+        return False
+    if (state == "not_observed" or facts == "not_observed" or
+            (facts == "bounded") != (reason == "ok") or
+            (state == "rejected") != (facts == "unknown")):
+        raise SnapshotError("P0 state, facts and reason contradict each other")
+    if ((state == "execution_certified") != (decision["safe"] == "pass") or
+            state == "execution_certified" and capability != "count_star"):
+        raise SnapshotError("P0 certification lacks matching evidence")
+    return True
+
+
+def _validate_v3_select(values: Mapping[str, str]) -> bool:
+    present = _lane_present(values, "select")
+    state = _one_of(values["select.state"], "SELECT state", {
+        "not_observed", "rejected", "preflight_candidate", "native_plan_observed",
+        "execution_attributed", "execution_unproved",
+    })
+    preflight = _one_of(values["select.preflight"], "SELECT preflight", {
+        "not_observed", "preflight_passed", "command", "security_context",
+        "side_effects", "unqualified_relation", "unqualified_node",
+        "unqualified_type", "unqualified_operation", "unbound_parameter",
+        "unqualified_parameter", "budget", "no_table",
+    })
+    gates = tuple(_one_of(values["select." + key], "SELECT " + key,
+                          {"not_evaluated", "unknown", "pass", "veto"})
+                  for key in ("eligible", "safe", "beneficial"))
+    if not present:
+        if ((state, preflight) != ("not_observed", "not_observed") or
+                any(gate != "not_evaluated" for gate in gates)):
+            raise SnapshotError("absent SELECT lane carries evidence")
+        return False
+    if (state == "not_observed" or preflight == "not_observed" or
+            (state == "rejected") == (preflight == "preflight_passed")):
+        raise SnapshotError("SELECT state and preflight contradict each other")
+    return True
+
+
+def parse_v3(text: str) -> dict[str, str]:
+    values = _parse_pairs(text)
+    if values.get("v") != "3" or values.get("sv") != "3":
+        raise SnapshotError("unsupported composite contract or envelope version")
+    state = values.get("s")
+    if state in {"denied", "withheld", "unavailable", "exhausted", "invalid"}:
+        if tuple(values) != ("v", "sv", "s"):
+            raise SnapshotError("non-evidence composite state has extra fields or incorrect order")
+        return values
+    if state not in {"none", "complete"} or tuple(values) != (
+            V2_NONE_ORDER if state == "none" else V3_COMPLETE_ORDER):
+        raise SnapshotError("composite envelope fields are not exact")
+    if not CID.fullmatch(values["cid"]):
+        raise SnapshotError("invalid composite incarnation")
+    _u64(values["g"], "generation", 1)
+    sequence = _u64(values["e"], "event sequence")
+    if (sequence == 0) != (state == "none"):
+        raise SnapshotError("composite event state contradicts its sequence")
+    if state == "none":
+        return values
+    _one_of(values["mode"], "mode", {"off", "shadow"})
+    _one_of(values["enabled"], "enabled", {"on", "off"})
+    _one_of(values["force"], "force", {"off", "external"})
+    if ((values["context"], values["lifecycle"], values["barrier"],
+         values["policy"], values["request_applied"]) !=
+            ("proven_client", "fresh_execution", "closed", "pass_through", "off")):
+        raise SnapshotError("composite event is not a proven pass-through observation")
+    _one_of(values["engine"], "engine", {"unknown", "duckdb"})
+    _one_of(values["verification"], "verification", {"unverified", "verified"})
+    _one_of(values["observation"], "observation", {
+        "none", "no_authoritative_match", "duckdb_scan_at_downstream_boundary",
+    })
+    provider_seen = values["observation"] == "duckdb_scan_at_downstream_boundary"
+    if ((values["engine"] == "duckdb") != provider_seen or
+            values["verification"] == "verified" and not provider_seen):
+        raise SnapshotError("composite engine and observation contradict each other")
+    p0_present = _validate_v3_p0(values)
+    select_present = _validate_v3_select(values)
+    if ((p0_present or select_present) and
+            (values["mode"], values["enabled"], values["force"]) != ("shadow", "on", "off")):
+        raise SnapshotError("evidence lanes are present outside enabled shadow observation")
+    return values
+
+
 def parse_snapshot(*, version: int, v1: Mapping[str, str] | None = None,
-                   v2: str | None = None) -> dict[str, str | int]:
-    """Dispatch explicitly. A present malformed V2 never falls back to V1."""
-    if version == 1 and v1 is not None and v2 is None:
+                   v2: str | None = None, v3: str | None = None) -> dict[str, str | int]:
+    """Dispatch one exact version without falling back after validation fails."""
+    if version == 1 and v1 is not None and v2 is None and v3 is None:
         return parse_v1(v1)
-    if version == 2 and v2 is not None and v1 is None:
+    if version == 2 and v2 is not None and v1 is None and v3 is None:
         return parse_v2(v2)
+    if version == 3 and v3 is not None and v1 is None and v2 is None:
+        return parse_v3(v3)
     raise SnapshotError("snapshot version and payload are not exact")

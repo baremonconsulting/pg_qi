@@ -177,32 +177,35 @@ SQL
 probe() {
     local label=$1 expected=$2 query=$3 transaction=$4 before_subject=${5:-}
     printf '%s\n' \
-        "$transaction" 'SET LOCAL pg_qi.routing_mode = shadow_p0;' \
+        "$transaction" 'SET LOCAL pg_qi.routing_mode = shadow;' \
         'SET LOCAL max_parallel_workers_per_gather = 0;' \
         "$before_subject" \
         "SET LOCAL pg_qi_witness.subject_token = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';" \
         'SET LOCAL pg_qi_witness.armed = on;' "$query" \
-        'SHOW pg_qi.decision_v2;' 'SHOW pg_qi_witness.last_record;' \
+        'SHOW pg_qi.decision_snapshot;' 'SHOW pg_qi_witness.last_record;' \
         'SHOW duckdb.force_execution;' 'ROLLBACK;' | "${psql[@]}" >"$out/probe-$label.log"
     PYTHONPATH="$PWD" python3 - "$out/probe-$label.log" "$expected" <<'PY'
 from pathlib import Path
 import sys
 from tools.phase7.count_matrix import NROWS
-from tools.phase7.decision_snapshot import parse_v2
+from tools.phase7.decision_snapshot import parse_v3
 from tools.phase7.witness_record import parse_witness
 
 lines = Path(sys.argv[1]).read_text().splitlines()
-record = parse_v2(next(line for line in lines if line.startswith('v=2;')))
+record = parse_v3(next(line for line in lines if line.startswith('v=3;')))
 witness = parse_witness(next(line for line in lines if line.startswith('v=1;')))
 assert record['s'] == 'complete' and record['policy'] == 'pass_through', record
-assert record['barrier'] == 'closed' and record['recommendation'] != 'would_delegate', record
+assert record['mode'] == 'shadow' and record['barrier'] == 'closed', record
+assert record['legacy_p0.recommendation'] != 'would_delegate', record
+assert record['select.safe'] != 'pass', record
 assert record['force'] == 'off' and lines[-1] == 'off', lines
 assert witness.engine == 'postgres' and witness.sequence == 1, witness
 expected = sys.argv[2]
 if expected == 'no-pass':
-    assert record['safe'] != 'pass', record
+    assert record['legacy_p0.safe'] != 'pass', record
 else:
-    assert record['safe'] == expected, record
+    assert record['legacy_p0.safe'] == expected, record
+assert (record['legacy_p0.state'] == 'execution_certified') == (expected == 'pass'), record
 if expected == 'pass':
     assert lines[0] == str(NROWS), lines
 PY
@@ -283,11 +286,11 @@ probe not-yet-valid unknown "$subject" "$readonly_rr"
 
 configure "$certificate" "$approval"
 "${psql[@]}" >"$out/probe-same-backend-revocation.log" <<'SQL'
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 SET max_parallel_workers_per_gather = 0;
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_catalog.count(*) FROM pq35_matrix.mixed;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 ROLLBACK;
 ALTER SYSTEM RESET pg_qi.count_certificate;
 ALTER SYSTEM RESET pg_qi.count_certificate_approved_sha256;
@@ -295,20 +298,20 @@ SELECT pg_reload_conf();
 SELECT pg_sleep(1);
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_catalog.count(*) FROM pq35_matrix.mixed;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 ROLLBACK;
 SQL
 PYTHONPATH="$PWD" python3 - "$out/probe-same-backend-revocation.log" <<'PY'
 from pathlib import Path
 import sys
 from tools.phase7.count_matrix import NROWS
-from tools.phase7.decision_snapshot import parse_v2
+from tools.phase7.decision_snapshot import parse_v3
 
 lines = Path(sys.argv[1]).read_text().splitlines()
-before, after = [parse_v2(line) for line in lines if line.startswith('v=2;')]
+before, after = [parse_v3(line) for line in lines if line.startswith('v=3;')]
 assert lines.count(str(NROWS)) == 2, lines
 assert before['cid'] == after['cid'] and int(after['e']) > int(before['e']), (before, after)
-assert before['safe'] == 'pass' and after['safe'] == 'unknown', (before, after)
+assert before['legacy_p0.safe'] == 'pass' and after['legacy_p0.safe'] == 'unknown', (before, after)
 assert all(r['barrier'] == 'closed' and r['policy'] == 'pass_through' and
            r['force'] == 'off' for r in (before, after)), (before, after)
 PY

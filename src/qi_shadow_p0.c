@@ -508,6 +508,19 @@ qi_shadow_p0_query_shape_supported(const Query *query,
     return true;
 }
 
+const char *
+qi_shadow_p0_capability_name(QiShadowP0Capability capability)
+{
+    const struct config_enum_entry *entry;
+
+    for (entry = qi_shadow_p0_capability_options; entry->name != NULL; entry++)
+    {
+        if (entry->val == (int) capability)
+            return entry->name;
+    }
+    return "invalid";
+}
+
 void
 qi_shadow_p0_publish_facts(QiShadowP0Facts facts)
 {

@@ -483,6 +483,11 @@ done:
             reason = QI_SHADOW_CONTEXT_UNPROVED_REASON;
         else if (mode_at_decision == QI_ROUTING_SHADOW)
         {
+            shadow_p0_facts = qi_shadow_p0_observe_query(parse);
+            semantic_facts = qi_semantic_observe_query(parse, &shadow_p0_facts);
+            shadow_p0_facts_observed = true;
+            inspect_spill = qi_spill_query_requested(parse);
+
             select = qi_select_preflight(parse, bound_params);
             eligibility.candidate = select.preflight == QI_SELECT_PREFLIGHT_PASSED;
             if (!eligibility.candidate)
@@ -657,11 +662,8 @@ done:
                 enabled_at_decision, context, policy_intent,
                 decision_force_origin, observed_engine, verification,
                 observation, semantic_facts,
-                shadow_p0_facts_observed ? shadow_p0_facts.state :
-                    QI_SHADOW_P0_FACTS_UNKNOWN,
-                shadow_p0_facts_observed ? shadow_p0_facts.reason :
-                    QI_SHADOW_P0_FACTS_NO_QUERY,
                 plan_features, stats_confidence, profile_evidence, benefit, spill,
+                shadow_p0_facts_observed ? &shadow_p0_facts : NULL,
                 bound_assessed ? &bound : NULL,
                 select.preflight != QI_SELECT_NOT_OBSERVED ? &select : NULL);
 

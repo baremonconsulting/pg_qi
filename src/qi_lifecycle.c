@@ -321,7 +321,7 @@ qi_lifecycle_arm(const PlannedStmt *planned_stmt,
         QI_PLAN_LIFECYCLE_FRESH_EXECUTION;
     qi_lifecycle_pending[free_slot].armed = true;
     qi_lifecycle_pending[free_slot].fingerprint_valid = true;
-    if (candidate->semantic.count_scope && candidate->mode_at_decision == QI_ROUTING_SHADOW_P0 &&
+    if (qi_snapshot_can_certify_count(candidate) &&
         qi_count_certificate_bind(&certificate))
         qi_lifecycle_guard_certificate(&qi_lifecycle_pending[free_slot], planned_stmt,
                                        &certificate);
