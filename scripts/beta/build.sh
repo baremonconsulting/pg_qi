@@ -26,13 +26,19 @@ source "$root/.github/scripts/ci-postgresql-pin.sh" 18
 source "$root/deps/pg_duckdb.env"
 
 sanitizer=${BETA_SANITIZER:-none}
+clang_version=${CLANG_VERSION:-18}
+# Use the qualified C++ toolchain for the provider at the pinned DuckDB ABI.
+# The PostgreSQL compiler and the embedded DuckDB compiler are selected separately.
+export PG_DUCKDB_CC=clang-$clang_version PG_DUCKDB_CXX=clang++-$clang_version
+command -v "$PG_DUCKDB_CC" >/dev/null
+command -v "$PG_DUCKDB_CXX" >/dev/null
 export PG_DUCKDB_VARIANT=qualified PG_DUCKDB_BUILD_MODE=prebuilt
 unset PG_DUCKDB_SANITIZER
 case "$sanitizer" in
     none) ;;
     address|undefined)
         export PG_DUCKDB_BUILD_MODE=source
-        export DUCKDB_CC=clang-${CLANG_VERSION:-18} DUCKDB_CXX=clang++-${CLANG_VERSION:-18}
+        export DUCKDB_CC=$PG_DUCKDB_CC DUCKDB_CXX=$PG_DUCKDB_CXX
         if [ "$sanitizer" = address ]; then
             export PG_DUCKDB_SANITIZER=address
             export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:detect_stack_use_after_return=0}
@@ -87,6 +93,9 @@ libraries=("$pglib/pg_qi.so" "$pglib/pg_duckdb.so" "$pglib/libduckdb.so")
     source /etc/os-release
     printf 'distribution=%s\n' "$PRETTY_NAME"
     printf 'compiler_version=%s\n' "$("$("$PG_CONFIG" --cc)" --version | sed -n '1p')"
+    printf 'pg_duckdb_cc=%s\npg_duckdb_cxx=%s\n' "$PG_DUCKDB_CC" "$PG_DUCKDB_CXX"
+    printf 'pg_duckdb_cc_version=%s\n' "$("$PG_DUCKDB_CC" --version | sed -n '1p')"
+    printf 'pg_duckdb_cxx_version=%s\n' "$("$PG_DUCKDB_CXX" --version | sed -n '1p')"
     printf 'ld=%s\n' "$(ld --version | sed -n '1p')"
     for binary in "$pgbin/postgres" "${libraries[@]}"; do
         elf_id=$(readelf -n "$binary" | awk '/Build ID:/ && !seen++ { print $3 }')

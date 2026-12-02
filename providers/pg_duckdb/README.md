@@ -18,6 +18,13 @@ pg_duckdb 1.2.2.
 
 ## Building it
 
+For the Linux x86_64 public beta, use [the source archive build](../../scripts/beta/build.sh)
+with Clang 18 and Clang++ 18 installed. The recipe selects those compilers
+for pg_duckdb and verifies the checksum of the pinned DuckDB 2.0.1 archive.
+The build manifest records the PostgreSQL and pg_duckdb compilers separately.
+
+To develop the provider with a separately built DuckDB:
+
 ```sh
 git clone https://github.com/duckdb/pg_duckdb.git
 cd pg_duckdb

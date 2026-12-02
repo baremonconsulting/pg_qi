@@ -117,6 +117,10 @@ case "$build_mode" in
         ;;
 esac
 
+if [ -n "${PG_DUCKDB_CC:-}" ] || [ -n "${PG_DUCKDB_CXX:-}" ]; then
+    build_options+=("CC=${PG_DUCKDB_CC:?Both provider compilers are required}"
+                   "CXX=${PG_DUCKDB_CXX:?Both provider compilers are required}")
+fi
 make -C "$work_dir" -j2 "${build_options[@]}"
 install_make=(make)
 if [ ! -w "$("$PG_CONFIG" --pkglibdir)" ] || [ ! -w "$("$PG_CONFIG" --sharedir)/extension" ]; then
