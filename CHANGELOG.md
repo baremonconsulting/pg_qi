@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   reach stays native. The planner-time `allowlist`, `bound` and `shadow`
   modes remain as lab modes.
 
+- A source build and a Qualified beta check for the pinned PostgreSQL 18.7,
+  patched pg_duckdb and DuckDB stack. The beta check verifies installation,
+  routing receipts and qualified read behaviour. Its measured run fits and
+  confirms a calibration for the exact installed binaries.
+  [Beta operator guide](docs/public-beta.md)
+
 - A [documentation index](docs/README.md) for installation, operation,
   architecture and test evidence, linked from the project README.
 - Experimental routing for qualified generated analytical reads during
@@ -145,10 +151,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   branch that `qualified` mode uses keeps the text alive, also for the scans
   of a delegated read that `auto_explain` logs.
   [duckdb/pg_duckdb#1150](https://github.com/duckdb/pg_duckdb/issues/1150)
-- Routing is pre-alpha and default-off. The planner-time modes use a narrow
-  static allow-list, and `qualified` mode delegates on provider capability
-  evidence. External policy management and telemetry export are not
-  implemented.
+- Routing defaults to `off`. The beta qualification covers `qualified`
+  mode on the pinned stack. The planner-time modes remain lab paths.
+  [Configuration and evidence](docs/configuration.md)
 - The planner-time modes need `pg_duckdb` to provide a real, resettable
   `duckdb.force_execution` GUC before `pg_qi` is initialised. The production
   build loads without it.

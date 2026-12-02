@@ -19,6 +19,10 @@ fail-closed eligibility, prepared-plan and fallback sections below, govern the
 planner-time modes. [Qualification of general
 SELECT routing](#qualification-of-general-select-routing) is the contract for
 `qualified`, and it takes precedence for that mode where the two differ.
+The beta publishes the build stack, operator settings and examples for the
+qualified receipt. Tie those examples to actual execution evidence from the
+candidate's verification.
+[Beta operator guide](public-beta.md) · [Configuration and evidence](configuration.md)
 
 The contract separates four facts that must never be collapsed into one:
 
@@ -78,8 +82,10 @@ For each new plan, the implementation must apply this order:
    or incompatible policy passes through.
 8. **Scoped request.** When classification and policy both allow delegation,
    open an owning frame and scope the adapter change to that frame.
-9. **Downstream planning.** Call the predecessor exactly once, or
-   `standard_planner()` when none exists. Preserve the original error.
+9. **Downstream planning.** An ordinary pass calls the predecessor once, or
+   `standard_planner()` when none exists. In `bound`, a clean decline can
+   trigger native planning with the original `Query` and Bind parameters
+   after owned force has been restored. Preserve the original error.
 10. **Verification.** Inspect the authoritative plan at the agreed final
    verification boundary and record the observed engine independently of the
    requested engine.

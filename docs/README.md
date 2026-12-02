@@ -2,12 +2,18 @@
 
 ## Install and operate
 
-- [Installation](../README.md#installation) covers preload order, extension
-  setup and routing controls.
+- [Public beta quickstart](public-beta.md) covers the pinned source build,
+  installation, preflight, actual delegation and a native refusal.
+- [Configuration](configuration.md) lists the routing modes, production
+  settings and versioned diagnostics.
+- [STOP and restore](public-beta-rollback.md) covers open portals and
+  full-stack recovery.
+- [Source distribution](public-beta-distribution.md), [release notes](public-beta-release-notes.md)
+  and [support](public-beta-support.md) cover the proposed beta and reporting.
 - [Known issues](../README.md#known-issues) describes current provider
   limitations, including disk spill.
-- [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) explains how to run
-  a controlled pilot, read diagnostics and rehearse rollback.
+- [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) records the
+  historical Phase 4 pilot for the planner-time modes.
 - [Production compatibility CI](production-compatibility-ci.md) describes
   the tested build matrix and the checks for each supported version.
 - [Security policy](../SECURITY.md) explains the current safety boundary and

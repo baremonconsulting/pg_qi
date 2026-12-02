@@ -2,13 +2,11 @@
 
 ## Status
 
-This document describes the current `pg_qi` codebase after Spike 1, the
-production/test split and the PostgreSQL 19.0 compatibility target. The
-project remains pre-alpha. The production build installs planner, executor and
-utility hooks, evaluates a conservative allow-list and records local plan
-evidence. Experimental routing is explicit, `SUSET` and disabled by default.
-The planner-time sections below describe the earlier lab modes. The
-execution-time `qualified` mode has its own section.
+The production build installs planner, executor and utility hooks. Routing
+is explicit, `SUSET` and disabled by default. The beta uses execution-time
+`qualified` routing on the pinned stack. The planner-time sections below
+describe the earlier lab modes.
+[Beta operator guide](public-beta.md) · [Qualified execution-time routing](#qualified-execution-time-routing)
 
 The [production decision contract](production-decision-contract.md) defines
 the required behaviour and [PGQI-4B](phase4/PGQI-4B-controlled-routing.md)
@@ -59,9 +57,13 @@ SQL functions and GUC registration available but cannot retroactively install
 the hook.
 
 At preload, `pg_qi` saves the existing `planner_hook` and installs its own.
-For every planning event it calls the saved hook exactly once, or calls
-`standard_planner()` when no predecessor exists. On unload, it restores the
-saved hook only if it still owns the global hook slot. Load order therefore
+An ordinary planning pass calls the saved hook once, or calls
+`standard_planner()` when no predecessor exists. In `bound` mode an
+approved Bind can first plan a query with its inputs materialised. If the
+candidate declines cleanly, pg_qi restores owned force and plans the
+original query with its Bind parameters. A planning error propagates.
+On unload, pg_qi restores the saved hook only if it still owns the global
+hook slot. Load order therefore
 defines hook order; `pg_qi` never assumes that it is the only planner-hook
 extension.
 
@@ -75,7 +77,7 @@ caller or later-loaded outer hook
                 |
                 +-- optional scoped owned-force request
                 |
-                +-- saved hook or standard planner (exactly once per call)
+                +-- saved hook or standard planner (once per planning pass)
                                       |
                                       v
                               observe returned plan
@@ -240,7 +242,8 @@ is normative for this mode.
 
 ## Observed execution engine
 
-Policy intent and observed plan are separate facts. The detector recognises a
+In the planner-time modes, policy intent and the observed plan are separate
+facts. The detector recognises a
 `CustomScan` whose provider name is exactly `DuckDBScan`, including supported
 child and subplan locations. A positive match proves that the plan returned to
 the `pg_qi` hook contains that provider. A negative match is not a universal
@@ -300,7 +303,8 @@ machine-readable values. Existing meanings are not reused.
 
 ## Release boundary
 
-PGQI-4B implements the controlled single-backend routing mechanics in the
-[production decision contract](production-decision-contract.md). It remains
-pre-alpha and default-off until the complete acceptance matrix, independent
-review and human review are finished.
+The public technical beta qualifies execution-time routing on the patched
+provider stack. The stock compatibility matrix covers the production
+observer path across PostgreSQL majors. Isolated beta operation requires a
+calibration that matches the exact binaries, runtime and workload.
+[Qualification workflow](../.github/workflows/qualified-beta.yml) · [Compatibility CI](production-compatibility-ci.md) · [Configuration](configuration.md)

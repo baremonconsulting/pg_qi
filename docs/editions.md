@@ -2,9 +2,9 @@
 
 > [!NOTE]
 > This document defines the intended editions model. Items marked **planned**
-> do not exist yet. The production build has a default-off experimental
-> PGQI-4B allow-list router; see
-> [Current state](../README.md#current-state) in the README.
+> are future work. The production build includes default-off execution-time
+> `qualified` routing and the earlier planner-time lab modes.
+> [Public technical beta](public-beta.md)
 
 ## The single-extension rule
 
@@ -22,22 +22,26 @@ There are no proprietary, feature-gated or functionally different binary variant
 
 ## Open-source scope
 
-All source code committed to this repository is licensed under Apache License 2.0. Once published under that licence, the granted rights are not withdrawn from existing versions.
+The pg_qi extension is licensed under Apache License 2.0. Upstream material
+in the provider patch series and fetched build inputs retain their
+applicable licences and notices.
+[Distribution and notices](public-beta-distribution.md)
 
-The complete single-instance router will be open source in this repository, including every safety mechanism. Safety features will never be paywalled. Most of the router is planned and not yet implemented:
+The single-instance router and its safety mechanisms are open source in
+this repository.
 
 | Component | Status |
 |---|---|
-| Planner-hook integration and `pg_duckdb` delegation adapter | Implemented; production allow-list requests are explicit and scoped |
+| Planner-hook integration and `pg_duckdb` delegation adapter | Implemented with scoped requests for the planner-time lab modes |
 | Off switch (`pg_qi.enabled`) | Implemented; when disabled, pg_qi makes no new routing request. Cached plans, running work and external force remain separate lifecycle concerns |
-| Query classification | Conservative PGQI-4B allow-list classifier runs in production; broader WP14 prototype remains test-only |
-| Routing rules and eligibility policy | Experimental static `off`/`allowlist` policy implemented; external policy is planned |
-| Admission control | Planned |
+| Query classification | Qualified routing uses provider capability proofs for each candidate. The earlier narrow classifier is part of the planner-time lab modes. |
+| Routing rules and eligibility policy | Execution-time selection uses matching semantic and calibrated benefit evidence. External policy is planned. |
+| Admission control | Qualified routing requires a provider resource grant and site lease. Fleet-wide limits are planned. |
 | Execution watchdog | Planned |
 | Quarantine | Planned |
 | Manual allow-lists and block-lists | Planned |
-| Explain reason codes | Versioned backend-local shadow and routing reasons implemented |
-| Local decision telemetry | Backend-local read-only shadow snapshot implemented; export and durable telemetry planned |
+| Explain reason codes | Versioned backend-local shadow and qualified reason codes |
+| Local decision telemetry | Read-only backend-local shadow and qualified receipts. Export and durable telemetry are planned. |
 
 Once these components exist, everything needed to operate one instance safely will live in this repository.
 

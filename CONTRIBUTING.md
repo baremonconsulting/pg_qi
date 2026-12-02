@@ -4,7 +4,10 @@ Thank you for considering a contribution to `pg_qi`.
 
 ## Project stage
 
-The project is pre-alpha. Interfaces and file layout may change. Discuss substantial architectural work in an issue before implementation.
+The project is preparing a public technical beta for isolated evaluation of
+the pinned qualified stack. Discuss substantial architectural work in an
+issue before implementation.
+[Beta operator guide](docs/public-beta.md)
 
 ## Development environment
 
@@ -57,7 +60,9 @@ condition that changes how the reader should use the result.
 
 ## Licence and provenance
 
-All contributions accepted into this repository are licensed under Apache License 2.0.
+Contributions to pg_qi are licensed under Apache License 2.0. Third-party
+material retains its applicable licence and attribution.
+[Distribution and notices](docs/public-beta-distribution.md)
 
 By submitting a contribution, you confirm that you have the right to submit it under that licence. Do not submit proprietary code, confidential information, customer query text, customer schema names, credentials or data values.
 

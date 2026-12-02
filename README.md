@@ -6,13 +6,11 @@
 `pg_qi` is a PostgreSQL execution-policy extension for safe and explainable query-engine selection, initially targeting [`pg_duckdb`](https://github.com/duckdb/pg_duckdb).
 
 > [!IMPORTANT]
-> The project is in **pre-alpha development** and must not be used for
-> production routing. The superuser-controlled `allowlist`, `bound` and
-> `qualified` modes are for controlled validation. Routing defaults to `off`.
-> `qualified` is the capability-based route for general SELECTs. The
-> planner-time `allowlist`, `bound`, `shadow_p0` and `shadow` modes are
-> earlier lab modes. Their fixed type list, keyed rules and pinned provider
-> revisions apply only to them and do not limit `qualified`.
+> The **public technical beta candidate** targets isolated evaluation on
+> Linux x86_64 with PostgreSQL 18.7 and the pinned patched pg_duckdb provider.
+> Routing defaults to `off`. The beta uses `qualified` routing, which checks
+> provider capabilities, correctness and measured benefit for each execution.
+> [Build, qualify and operate the beta](docs/public-beta.md)
 
 Find installation, operations, design and evidence in the
 [documentation index](docs/README.md).
@@ -99,6 +97,8 @@ PostgreSQL 19 support is pinned to the final 19.0 commit
 
 ## Build
 
+These commands build the extension for development.
+
 ```bash
 make
 sudo make install
@@ -113,6 +113,9 @@ sudo make PG_CONFIG=/path/to/pg_config install
 
 ## Installation
 
+Use the [beta quickstart](docs/public-beta.md) to build the complete
+qualified stack and run it in isolated test clusters.
+
 Add `pg_duckdb` and `pg_qi`, in that order, to
 `shared_preload_libraries`:
 
@@ -120,9 +123,11 @@ Add `pg_duckdb` and `pg_qi`, in that order, to
 shared_preload_libraries = 'pg_duckdb,pg_qi'
 ```
 
-Restart PostgreSQL, then install the extension in each database where it is required:
+Restart PostgreSQL, then install the extensions in each database where
+they are required.
 
 ```sql
+CREATE EXTENSION pg_duckdb;
 CREATE EXTENSION pg_qi;
 ```
 
@@ -135,10 +140,11 @@ SHOW pg_qi.enabled;
 SHOW pg_qi.routing_mode;
 ```
 
-The current production hook preserves the downstream planner-hook chain and
-calls the next planner hook (or PostgreSQL's standard planner) exactly once.
-Routing is disabled by default. A superuser may enable the experimental narrow
-allow-list for the current configuration scope:
+An ordinary planning pass calls the saved downstream hook, or
+PostgreSQL's standard planner, once. In `bound` mode, a forced candidate
+that declines can be followed by a second pass over the original query and
+its Bind parameters. Routing defaults to `off`. A superuser can exercise the
+experimental narrow allow-list in a lab session.
 
 ```sql
 SET pg_qi.routing_mode = 'allowlist';
@@ -194,9 +200,11 @@ exact PostgreSQL, pg_qi, provider and engine binaries, such as the reference
 [measured site](tools/phase7/select_site/README.md). Without a current
 provider every SELECT reports `reason=provider`, a plan whose native cost and
 rows are outside every calibrated window reports `reason=uncalibrated`, and
-without a matching calibration the reason is `calibration`. The functional suites for this mode
-([`tests/phase7/select_carrier`](tests/phase7/select_carrier/README.md)) need
-that provider, so they run in the lab matrix, not in repository CI.
+without a matching calibration the reason is `calibration`. The
+Qualified beta workflow builds the patched provider and runs the functional
+suites from the workflow revision's archive.
+[Local-read tests](tests/phase7/select_carrier/README.md) ·
+[Qualified beta workflow](.github/workflows/qualified-beta.yml)
 
 `SHOW pg_qi.qualified_evidence` reports the latest execution-time decision
 for the superuser session. Nested decisions appear only in DEBUG1 traces,
@@ -245,7 +253,7 @@ not a production router or telemetry interface. Its witness library is built
 only from `tests/phase7/witness` and is checked absent from `pg_qi.so`. See
 [`docs/phase7/PQ7-4-differential-oracle.md`](docs/phase7/PQ7-4-differential-oracle.md).
 
-Do not enable this mode for production workloads in the pre-alpha release.
+Use `bound` for lab work. The beta operator path uses `qualified`.
 
 The completed backend-local snapshot is available through read-only
 `pg_qi.shadow_*` settings. Use `SHOW`, which does not itself create a plan:
@@ -289,7 +297,10 @@ The bounded pilot gate and operator procedure are documented in
 
 ## Editions
 
-There is a single production PostgreSQL extension, `pg_qi`, and it is fully open source under Apache License 2.0. When the complete single-instance router is implemented, it will be open source in this repository, including every safety mechanism; safety features will never be paywalled. Most of the router is still planned.
+There is a single production PostgreSQL extension, `pg_qi`. Its source and
+safety mechanisms are open source under Apache License 2.0. The provider
+patch series and upstream build inputs carry their respective licences.
+[Public beta distribution and notices](docs/public-beta-distribution.md)
 
 The planned Baremon Query Intelligence Platform will run outside the database and consume `pg_qi` telemetry through a public, versioned contract that is not yet defined. Baremon may also provide certified builds, assessments, support and professional services. Certified builds use the same extension name and provide identical functionality. See [docs/editions.md](docs/editions.md) for the status of each component.
 

@@ -1,6 +1,6 @@
 # Production compatibility CI
 
-The production compatibility job is the required verification gate for the
+The stock-provider production compatibility job verifies the
 observer-only `shadow_p0` path
 against PostgreSQL 16.16, 17.12, 18.7, and 19.0. Each matrix leg builds the
 corresponding PostgreSQL release from a pinned upstream commit and records the
@@ -16,6 +16,22 @@ test-only pg_qi files in the PostgreSQL installation. The external hook fixture
 is test infrastructure and is not part of the pg_qi production artefact. CI
 removes it after the probes and repeats the production-boundary check before
 retaining final evidence.
+
+## Qualified beta gate
+
+The separate Qualified beta workflow exports the exact workflow SHA and
+builds PostgreSQL 18.7, the patched provider and pg_qi into a private
+prefix. It checks the source, dependencies, installed binaries and
+extension installation. Functional suites verify both an actual selected
+route and native refusals. The stock-provider negative control remains
+part of the ordinary compatibility CI.
+
+The pull request run verifies GitHub's generated merge commit and records
+`NOT_RUN` for measurement. The main and manual runs additionally fit and
+confirm the measured site, check provider replacement and retain paired
+timings. Use a completed measurement run at the release SHA for any public
+timing claims.
+[Qualified beta workflow](../.github/workflows/qualified-beta.yml) · [Reproduce the qualification](public-beta.md)
 
 ## Non-interference gates
 
