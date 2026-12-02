@@ -7,6 +7,13 @@ pg_config="$PREFIX/bin/pg_config"
 pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
 phase=${1:?choose training, validation or confirmation}
+case "$phase" in
+    training|validation|confirmation) ;;
+    *) printf 'Unknown phase %s\n' "$phase" >&2; exit 2 ;;
+esac
+mkdir -m 700 "$dir/.phase-$phase"
+sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/$phase-inputs.txt"
+test ! -e "$dir/measurement-progress.jsonl"
 if "$pgbin/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then exit 1; fi
 make -C "$dir" PG_CONFIG="$pg_config" -B all > "$dir/$phase-build.log" 2>&1
 sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/qi_measured_site.so" > "$dir/$phase-binaries.sha256"
@@ -14,9 +21,6 @@ sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/
 trap '"$pgbin/pg_ctl" -D "$DATA" -m fast -w stop >> "$dir/$phase-cleanup.log"' EXIT
 if [[ "$phase" == training ]]; then
     "$pgbin/psql" -X -h "$dir/socket" -v ON_ERROR_STOP=1 -c 'ANALYZE comparison_heap' postgres > "$dir/$phase-analyze.log"
-fi
-if [[ -e "$dir/measurement-progress.jsonl" ]]; then
-    mv "$dir/measurement-progress.jsonl" "$dir/previous-measurement-progress.jsonl"
 fi
 PGQI_BENCH_DATA="$DATA" PYTHONPATH="$QI_SRC/tests/phase7/select_carrier" python3 "$dir/measure.py" "$dir" triple | tee "$dir/$phase-timings.txt"
 mv "$dir/samples.json" "$dir/$phase-samples.json"

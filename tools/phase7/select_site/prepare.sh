@@ -2,8 +2,8 @@
 # Prepares one measurement directory for the exact binaries installed in a PostgreSQL prefix.
 # Usage: prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT
 # PG_PREFIX holds the pg_qi, pg_duckdb and libduckdb builds to measure. PG_DUCKDB_SOURCE is the
-# built provider tree, used for the attestation-only variant of the A/B/A check. WORK_ROOT keeps the
-# benchmark database and the measurement directories. The new directory is printed on stdout.
+# built provider tree, used for the attestation-only variant of the A/B/A check. Each attempt keeps
+# its own database, provider variant and evidence under WORK_ROOT. The new directory is printed on stdout.
 set -euo pipefail
 prefix=$(realpath "${1:?PostgreSQL prefix}")
 provider=$(realpath "${2:?pg_duckdb source tree}")
@@ -15,18 +15,19 @@ pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
 mkdir -p -m 700 "$work_root" "$work_root/perf"
 work_root=$(realpath "$work_root")
-data_root="$work_root/bench"
 dir=$(mktemp -d "$work_root/perf/b.XXXXXX")
 chmod 700 "$dir"
+printf 'Measurement evidence %s\n' "$dir" >&2
+data_root="$dir/bench"
 cp "$template"/{Makefile,qi_measured_site.c,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-replacement.sh,check-gates.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
 mkdir -m 700 "$dir/socket" "$dir/include"
 cp -r "$qi/src/include/pg_qi" "$dir/include/"
 
 # Same-ABI provider variant whose only change is the attestation string.
 version=$(git -C "$provider" rev-parse --short HEAD)
-variant="$work_root/variant-$version"
-if [ ! -f "$variant/pg_duckdb.so" ]; then
-    rm -rf "$variant"; mkdir -p "$variant/third_party"
+variant="$dir/variant"
+mkdir -p "$variant/third_party"
+(
     cp -r "$provider"/{src,include,sql,Makefile,Makefile.global,pg_duckdb.control} "$variant/"
     cp -p "$provider/third_party/pg_duckdb_extensions.cmake" "$variant/third_party/"
     ln -s "$provider/third_party/duckdb" "$variant/third_party/duckdb"
@@ -34,23 +35,24 @@ if [ ! -f "$variant/pg_duckdb.so" ]; then
     mkdir -p "$variant/.git/modules/third_party/duckdb"
     touch -d '2000-01-01' "$variant/.git/modules/third_party/duckdb/HEAD"
     test "$variant/third_party/pg_duckdb_extensions.cmake" -ot "$provider/third_party/duckdb/build/release/src/libduckdb.so"
-    duckdb_before=$(stat -c '%Y %s' "$provider/third_party/duckdb/build/release/src/libduckdb.so")
+    sha256sum "$provider/third_party/duckdb/build/release/src/libduckdb.so" >"$variant/engine.sha256"
     find "$variant/src" \( -name "*.o" -o -name "*.bc" \) -delete
     current=$(strings "$pglib/pg_duckdb.so" | grep -E '^pg_duckdb\.local_select\.[0-9]+$')
     next="pg_duckdb.local_select.$(( ${current##*.} + 1 ))"
     sed -i "s/\"$current\"/\"$next\"/" "$variant/src/pgduckdb_local_read.cpp"
     diff -u "$provider/src/pgduckdb_local_read.cpp" "$variant/src/pgduckdb_local_read.cpp" >"$variant/attestation-change.diff" || true
     make -C "$variant" PG_CONFIG="$pg_config" PG_DUCKDB_VERSION="$version" -j4 pg_duckdb.so >"$variant/build.log" 2>&1
-    test "$(stat -c '%Y %s' "$provider/third_party/duckdb/build/release/src/libduckdb.so")" = "$duckdb_before"
+    sha256sum -c "$variant/engine.sha256" >"$variant/engine-verified.txt"
     sha256sum "$variant/pg_duckdb.so" >"$variant/binaries.sha256"
-fi
+)
 
-# One synthetic heap shared by every phase of every measurement directory.
-if [ ! -d "$data_root/data" ]; then
+# One synthetic heap shared by the phases of this attempt.
+(
     mkdir -p -m 700 "$data_root" "$data_root/socket"
     "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$data_root/data" >"$data_root/initdb.log"
     "$pgbin/pg_ctl" -D "$data_root/data" -l "$data_root/setup-postmaster.log" -w start \
         -o "-k $data_root/socket -c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off" >/dev/null
+    trap '"$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"' EXIT
     "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres >"$data_root/setup.log" 2>&1 <<'SQL'
 CREATE EXTENSION pg_duckdb;
 CREATE EXTENSION pg_qi;
@@ -69,12 +71,13 @@ SELECT i,
 VACUUM (FREEZE, ANALYZE) comparison_heap;
 SELECT count(*), pg_relation_size('comparison_heap') FROM comparison_heap;
 SQL
-    "$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >/dev/null
+    "$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"
+    trap - EXIT
     cat > "$data_root/manifest.txt" <<'TXT'
 Data directory created by tools/phase7/select_site/prepare.sh. comparison_heap has 2,100,000 rows
 with ids 1..2100000 and seven smallint keys from hashint8 with fixed ranges, frozen and analysed.
 TXT
-fi
+)
 
 build_id() { readelf -n "$1" | awk '/Build ID:/ && !seen++ {print $3}'; }
 read -r valid_from expires_at < <(python3 -c 'import time; n = int((time.time() - 946684800) * 1e6); print(n - 60_000_000, n + 12 * 3600 * 1_000_000)')
@@ -86,17 +89,19 @@ read -r valid_from expires_at < <(python3 -c 'import time; n = int((time.time() 
     printf '#define SITE_PROVIDER_ATTESTATION "%s"\n' "$(strings "$pglib/pg_duckdb.so" | grep -E '^pg_duckdb\.local_select\.[0-9]+$')"
     printf '#define SITE_VALID_FROM INT64CONST(%s)\n#define SITE_EXPIRES_AT INT64CONST(%s)\n' "$valid_from" "$expires_at"
 } >"$dir/build_ids.h"
-cat > "$dir/env.sh" <<ENV
-PREFIX=$prefix
-DATA=$data_root/data
-QI_SRC=$qi
-VARIANT_PROVIDER=$variant/pg_duckdb.so
-ENV
+printf 'PREFIX=%q\nDATA=%q\nQI_SRC=%q\nVARIANT_PROVIDER=%q\n' \
+    "$prefix" "$data_root/data" "$qi" "$variant/pg_duckdb.so" >"$dir/env.sh"
 {
-    printf 'pg_qi %s\n' "$(git -C "$qi" log -1 --format='%H %s')"
+    if [ -e "$qi/.git" ]; then
+        printf 'pg_qi %s\n' "$(git -C "$qi" log -1 --format='%H %s')"
+        printf 'pg_qi status [%s]\n' "$(git -C "$qi" status --porcelain | tr '\n' ' ')"
+    else
+        [[ ${PG_QI_BUILD_ID:-} =~ ^[0-9a-f]{40}$ ]]
+        printf 'pg_qi %s (source export)\n' "$PG_QI_BUILD_ID"
+    fi
     printf 'pg_duckdb %s\n' "$(git -C "$provider" log -1 --format='%H %s')"
     printf 'DuckDB %s\n' "$(git -C "$provider/third_party/duckdb" log -1 --format='%H %s')"
-    printf 'pg_qi status [%s] pg_duckdb status [%s]\n' "$(git -C "$qi" status --porcelain | tr '\n' ' ')" "$(git -C "$provider" status --porcelain | tr '\n' ' ')"
+    printf 'pg_duckdb status [%s]\n' "$(git -C "$provider" status --porcelain | tr '\n' ' ')"
     printf 'host %s, %s CPUs, %s MiB memory, %s\n' "$(uname -srm)" "$(nproc)" "$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)" "$(ldd --version | head -n 1)"
 } >"$dir/revisions.txt"
 sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$variant/pg_duckdb.so" >"$dir/prepared-binaries.sha256"

@@ -3,6 +3,8 @@ set -euo pipefail
 dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 source "$dir/env.sh"
+mkdir -m 700 "$dir/.phase-replacement"
+sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/replacement-inputs.txt"
 expected=$PREFIX
 replacement=$(mktemp -d "$dir/replacement.XXXXXXXX")
 expected_bin=$(realpath "$("$expected/bin/pg_config" --bindir)")

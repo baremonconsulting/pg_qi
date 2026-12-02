@@ -4,6 +4,8 @@ set -euo pipefail
 dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 source "$dir/env.sh"
+mkdir -m 700 "$dir/.phase-gates"
+sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/gates-inputs.txt"
 pg_config="$PREFIX/bin/pg_config"
 pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
