@@ -1,0 +1,84 @@
+From f205ac9de47ae3c8b38fe6554d385da26f9d510b Mon Sep 17 00:00:00 2001
+From: Codex <codex@local.invalid>
+Date: Wed, 2 Dec 2026 08:30:27 +0000
+Subject: [PATCH] Decline qualified reads when proof locks are busy
+
+---
+ src/pgduckdb_local_read.cpp | 32 ++++++++++++++++++++++++--------
+ 1 file changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 7f44a76..cfbc48e 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -700,7 +700,16 @@ static uint64
+ LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute, LocalReadStorageProof requirement) {
+ 	// Read the version of the constraint visible to the same MVCC snapshot
+ 	// that will read table data. A later validation cannot certify old rows.
+-	Relation catalog = table_open(ConstraintRelationId, AccessShareLock);
++	// Candidate inspection cannot wait for PostgreSQL relation locks. The
++	// system scan takes its own reference to the already held index lock.
++	if (!ConditionalLockRelationOid(ConstraintRelationId, AccessShareLock)) {
++		return 0;
++	}
++	if (!ConditionalLockRelationOid(ConstraintRelidTypidNameIndexId, AccessShareLock)) {
++		UnlockRelationOid(ConstraintRelationId, AccessShareLock);
++		return 0;
++	}
++	Relation catalog = table_open(ConstraintRelationId, NoLock);
+ 	ScanKeyData key;
+ 	ScanKeyInit(&key, Anum_pg_constraint_conrelid, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relation));
+ 	SysScanDesc scan = systable_beginscan(catalog, ConstraintRelidTypidNameIndexId, true, GetActiveSnapshot(), 1, &key);
+@@ -722,6 +731,7 @@ LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute,
+ 		}
+ 	}
+ 	systable_endscan(scan);
++	UnlockRelationOid(ConstraintRelidTypidNameIndexId, AccessShareLock);
+ 	table_close(catalog, AccessShareLock);
+ 	switch (requirement) {
+ 	case LocalReadStorageProof::DIRECT:
+@@ -824,12 +834,15 @@ LocalReadHeapBlocks(Relation relation) {
+ 	return RelationGetNumberOfBlocks(relation);
+ }
+ 
+-static BlockNumber
+-LocalReadToastBlocks(Oid toast_oid) {
+-	Relation toast = table_open(toast_oid, AccessShareLock);
+-	auto blocks = RelationGetNumberOfBlocks(toast);
++static bool
++LocalReadToastBlocks(Oid toast_oid, BlockNumber *blocks) {
++	if (!ConditionalLockRelationOid(toast_oid, AccessShareLock)) {
++		return false;
++	}
++	Relation toast = table_open(toast_oid, NoLock);
++	*blocks = RelationGetNumberOfBlocks(toast);
+ 	table_close(toast, AccessShareLock);
+-	return blocks;
++	return true;
+ }
+ 
+ static bool
+@@ -850,7 +863,10 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+ 		expected.erase(position);
+ 		const auto blocks = PostgresFunctionGuard(LocalReadHeapBlocks, binding.rel);
+ 		const Oid toast = binding.rel->rd_rel->reltoastrelid;
+-		const auto toast_blocks = OidIsValid(toast) ? PostgresFunctionGuard(LocalReadToastBlocks, toast) : 0;
++		BlockNumber toast_blocks = 0;
++		if (OidIsValid(toast) && !PostgresFunctionGuard(LocalReadToastBlocks, toast, &toast_blocks)) {
++			return false;
++		}
+ 		const auto bytes = (static_cast<uint64>(blocks) + toast_blocks) * BLCKSZ;
+ 		if (bytes > PG_UINT64_MAX - measurements.source_bytes ||
+ 		    binding.cardinality > PG_UINT64_MAX - measurements.source_rows) {
+@@ -2634,7 +2650,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.32", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.33", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+-- 
+2.34.1
+
