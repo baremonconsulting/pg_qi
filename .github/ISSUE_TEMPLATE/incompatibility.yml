@@ -1,0 +1,41 @@
+name: Compatibility issue
+description: Report a configuration or workload that behaves differently in the beta
+title: "[Compatibility]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For suspected security problems, follow the private channel in SECURITY.md.
+  - type: input
+    id: postgresql
+    attributes:
+      label: PostgreSQL version
+    validations:
+      required: true
+  - type: input
+    id: pg_qi_revision
+    attributes:
+      label: pg_qi tag or commit SHA
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Provider variant and build
+      description: Include the version and applied tree when available.
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Configuration and sanitised reason
+      description: Include operating system, preload order, routing mode, and the decision's engine and reason fields.
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: Expected and observed behaviour
+      description: Describe both engine results on representative test data. Remove credentials, customer SQL and data.
+    validations:
+      required: true
