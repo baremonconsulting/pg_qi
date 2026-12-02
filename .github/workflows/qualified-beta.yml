@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
+      CLANG_VERSION: "18"
       CCACHE_DIR: ${{ runner.temp }}/beta-cache/ccache
       DUCKDB_QUALIFIED_DOWNLOADS: ${{ runner.temp }}/beta-cache/downloads
       BETA_MEASURE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
@@ -26,12 +27,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            bison flex ccache libicu-dev liblz4-dev libreadline-dev libssl-dev libzstd-dev pkg-config zlib1g-dev
+            bison flex ccache "clang-$CLANG_VERSION" libicu-dev liblz4-dev libreadline-dev libssl-dev \
+            libzstd-dev pkg-config ripgrep zlib1g-dev
           printf '%s\n' /usr/lib/ccache >>"$GITHUB_PATH"
       - name: Identify runner and compiler
         id: toolchain
         run: |
-          fingerprint=$(printf '%s\n' "$ImageOS" "$ImageVersion" "$(gcc -dumpfullversion)" "$(g++ -dumpfullversion)" |
+          fingerprint=$(printf '%s\n' "$ImageOS" "$ImageVersion" "$(gcc -dumpfullversion)" "$(g++ -dumpfullversion)" \
+            "$(clang-"$CLANG_VERSION" --version)" "$(clang++-"$CLANG_VERSION" --version)" |
             sha256sum | cut -d ' ' -f1)
           printf 'key=%s\n' "$fingerprint" >>"$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -69,6 +72,7 @@ jobs:
             ${{ runner.temp }}/beta-results/*.log
             ${{ runner.temp }}/beta-results/*.txt
             ${{ runner.temp }}/beta-results/*.exit
+            ${{ runner.temp }}/beta-results/*.status
             ${{ runner.temp }}/beta-results/*/suite.status
             ${{ runner.temp }}/beta-results/*/*.sha256
             ${{ runner.temp }}/beta-results/*/exit.txt

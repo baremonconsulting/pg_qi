@@ -11,6 +11,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -- "$output"
 output=$(realpath "$output")
 trap 'printf "%s\n" "$?" >"$output/qualification.exit"' EXIT
+printf 'NOT_RUN\n' >"$output/measurement.status"
 
 export PG_CONFIG="$build/prefix/bin/pg_config"
 export PG_DUCKDB_SOURCE="$build/upstream/pg_duckdb-18"
@@ -57,6 +58,7 @@ bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
 bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
 
 if [ "${BETA_MEASURE:-0}" = 1 ]; then
+    printf 'FAIL\n' >"$output/measurement.status"
     provider_cc=$(sed -n 's/^pg_duckdb_cc=//p' "$build/manifest.txt")
     provider_cxx=$(sed -n 's/^pg_duckdb_cxx=//p' "$build/manifest.txt")
     {
@@ -70,6 +72,7 @@ if [ "${BETA_MEASURE:-0}" = 1 ]; then
         "$output/measure" 2>"$output/prepare-measurement.log")
     printf '%s\n' "$measured" >"$output/measurement-directory.txt"
     bash "$measured/run-all.sh" >"$output/measurement.log" 2>&1
+    printf 'PASS\n' >"$output/measurement.status"
 fi
 
 printf 'Qualified beta PASS %s\n' "$revision" | tee "$output/result.txt"

@@ -251,6 +251,8 @@ jobs:
             "$running_pg_qi_sha" "$running_pg_duckdb_sha" "$running_duckdb_sha" \
             >"ci-artifacts/production-shadow-pg$major/runtime-provider.txt"
           PGHOST="$pghost" PGUSER="$USER" make PG_CONFIG="$pgbin/pg_config" PG_QI_TESTING=0 installcheck
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" \
+            bash tests/phase7/select_carrier/check_stock.sh "ci-artifacts/production-shadow-pg$major/qualified-stock.txt"
           PGHOST="$pghost" PGUSER="$USER" bash tests/outer_hook/verify.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/outer_hook/verify_runtime.sh "$major" \
             "ci-artifacts/production-shadow-pg$major/pq42-runtime" preloaded
