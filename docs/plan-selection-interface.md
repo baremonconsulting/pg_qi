@@ -12,17 +12,21 @@ one branch produces rows; the native branch is initialised before the selection 
 ## What happens today
 
 1. **Planning.** For a candidate query, pg_qi's planner hook wraps the native plan in the carrier custom scan
-   `PgQiLocalSelect`, unless no window of a registered calibration admits the native plan's cost and rows. Such a
-   plan keeps no carrier, and its receipt says `uncalibrated`. No provider is asked.
-2. **ExecutorStart** (`qi_executor_start` in `src/qi_context.c`). `qi_select_route_start` replaces the carrier with
-   the native `PlannedStmt`, which it keeps in a memory context of its own. Then `standard_ExecutorStart` runs
+   `PgQiLocalSelect`. If calibrations are registered and every window excludes the native plan's cost and row
+   estimate, the planner keeps the native plan alone and the receipt says `uncalibrated`. With zero registered
+   calibrations, the planner still attaches the carrier for a compatible provider. The executor retains the
+   native plan and reports `reason=calibration`.
+2. **PortalStart and ExecutorStart.** For a SELECT portal, PostgreSQL makes the snapshot active in `PortalStart`
+   and gives it to the `QueryDesc` before calling `ExecutorStart`. `qi_select_route_start` then replaces the carrier
+   with the native `PlannedStmt`, which it keeps in a memory context of its own. Then `standard_ExecutorStart` runs
    `InitPlan` for the native plan. That checks the permissions of the range table (`ExecCheckPermissions`), opens the
    relations, whose locks are already held, and builds the `PlanState` tree and the result descriptor. No row is
    read, and no site or provider is asked.
 3. **First ExecutorRun** (`qi_executor_run`, then `qi_select_route_run` in `src/qi_select_route.c`). The request
-   carries what is known only now: the fetch count of this run, the scan direction, the output portal, the protocol
-   frame, the snapshot and the command ID. `qi_select_choose` asks each site to reserve capacity and each provider to
-   propose and prove a candidate, and votes on eligibility, safety and benefit. When a provider commits,
+   reuses the portal's snapshot. It also carries this run's fetch count, scan direction, output portal and formats,
+   protocol frame, command ID and effective role and transaction context. `qi_select_choose` asks each site to
+   reserve capacity and each provider to propose and prove a candidate, and votes on eligibility, safety and
+   benefit. When a provider commits,
    `qi_select_install_state` installs a custom scan state as the root. That root returns the provider's rows, and keeps
    the native `PlanState` as its only child for `ExecutorEnd` and rewind. `standard_ExecutorRun` then runs that root.
    Otherwise the native `PlanState` runs.
@@ -32,8 +36,9 @@ one branch produces rows; the native branch is initialised before the selection 
 ## Why the condition, as worded, conflicts with the other requirements
 
 - **The decision uses facts that exist only at the first run.** For an extended-protocol portal, PostgreSQL runs
-  `ExecutorStart` in `PortalStart` while it processes Bind. The Execute message, with its row limit, comes later. For
-  a cursor, `ExecutorStart` runs at `DECLARE`, and the row count of the first `FETCH` comes later. The benefit
+  `ExecutorStart` in `PortalStart` while it processes Bind, then applies the requested result formats. The Execute
+  message carries the row limit. For a cursor, `ExecutorStart` runs at `DECLARE`, and the row count of the first
+  `FETCH` comes later. The benefit
   windows include this fetch demand (`QI_BENEFIT_FETCH_ROWS`) and have separate partial-read intervals. The gate
   checks show partial reads staying native with `site_scope`: a cursor read, which is also outside the calibrated
   invocation (`gates-report.json`, `partial_cursor`), and the calibrated Bind with a row limit on Execute, whose
@@ -66,6 +71,11 @@ one branch produces rows; the native branch is initialised before the selection 
   - `EXPLAIN` without `ANALYZE` kept out of proposals;
   - resumable portals, holdable cursors and nested invocations reworked;
   - the benefit windows refitted with the fetch value known at start.
+- **B, first-run variant.** Decide at the first `ExecutorRun` and initialise both branches on demand.
+  This keeps the fetch-demand input to the benefit model and acquires capacity at decision time.
+  It still needs an independent permission check before asking a provider and native initialisation
+  after a refusal. Errors from native `InitPlan` would move from Bind or DECLARE to the first Execute
+  or FETCH. The executor and portal changes are comparable in scope to option B.
 - **C. Keep the current interface and record the reinterpretation explicitly.** The selection is final before the
   first row, and exactly one branch produces rows. The native branch is initialised beforehand but not run, and that
   initialisation is also where permissions are checked.
