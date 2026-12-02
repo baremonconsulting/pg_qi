@@ -9,10 +9,11 @@ pg_duckdb 1.2.2.
   from pg_duckdb v1.2.2 (`4e921ffbe4a16b3caec6cf24ca0151fa9d88032d`) to `b4df1b0c42776dafd8093f5c7a9aee46043af242`.
   The beta was qualified at `a8a82bd` (patch 0041); patch 0042 changes only comments in the interface header.
   Patch 0043 declines a candidate when its storage proof would wait for a relation lock.
+  Patch 0044 checks the TOAST reference against the bound heap before taking read locks.
   The DuckDB submodule is unchanged: DuckDB v2.0.1, `8d78114e90a53823803660bf821f6073ac87da8c`.
 - Applied to v1.2.2, the series gives the tree pinned by `PG_DUCKDB_QUALIFIED_TREE` in
   [deps/pg_duckdb.env](../../deps/pg_duckdb.env).
-- The provider attests `pg_duckdb.local_select.33`. Its copy of the interface,
+- The provider attests `pg_duckdb.local_select.34`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's; the qualified suite checks this.
 
 ## Building it
