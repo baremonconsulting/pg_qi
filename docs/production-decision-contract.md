@@ -310,6 +310,13 @@ process exits inside a DuckDB call without unwinding, as a wait does when
 the postmaster dies, the read's DuckDB objects are left alone so that the
 exit does not wait on the lock that call still holds.
 
+The private shutdown suite observes a scan from the active SELECT in the
+target backend before ending the test postmaster. With PostgreSQL worker
+I/O it also requires the backend to be in an `AioIoCompletion` wait.
+Servers without worker I/O use the active scan as the precondition.
+A missing observation produces `NOT_RUN` and fails the gate. The suite
+then restarts the cluster and checks a new query.
+
 A materialising read that cannot read or convert a stored value, such as
 text that is not valid UTF-8, compressed data that cannot be decompressed or
 a value stored out of line whose TOAST data cannot be read, returns to
