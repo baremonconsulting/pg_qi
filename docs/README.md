@@ -41,6 +41,14 @@
   including the [differential oracle](phase7/PQ7-4-differential-oracle.md)
   and [prepared-plan lifecycle](phase7/PQ7-12-plan-lifecycle.md).
 
+The historical qualified-routing lab at pg_qi `444292b` ran on
+30 November 2026. Its evidence index has a dated errata section for
+replaced attempts, installed provider provenance, the host's available
+space and the number of point-read method revisions. The original index
+and test outcomes remain in the archive. For new measured evidence, keep
+each attempt in its own directory with the source and build identities.
+[Measured site evidence](../tools/phase7/select_site/README.md)
+
 ## Pilot administration
 
 [Phase 5](phase5/README.md) records Baremon's internal process for
