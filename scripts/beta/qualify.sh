@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+build=$(realpath "${1:?completed beta build directory is required}")
+output=${2:?path to a new qualification directory is required}
+revision=${3:?expected pg_qi source commit is required}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+
+mkdir -- "$output"
+output=$(realpath "$output")
+trap 'printf "%s\n" "$?" >"$output/qualification.exit"' EXIT
+
+export PG_CONFIG="$build/prefix/bin/pg_config"
+export PG_DUCKDB_SOURCE="$build/upstream/pg_duckdb-18"
+export PG_QI_BUILD_ID=$revision
+source "$root/deps/pg_duckdb.env"
+unset PG18_SHA
+source "$root/.github/scripts/ci-postgresql-pin.sh" 18
+
+{
+    test "$(cat "$build/build.exit")" = 0
+    grep -Fx "pg_qi_revision=$revision" "$build/manifest.txt"
+    grep -Fx "postgres_source=$source_sha" "$build/manifest.txt"
+    grep -Fx "pg_duckdb_patch_tree=$PG_DUCKDB_QUALIFIED_TREE" "$build/manifest.txt"
+    test "$("$PG_CONFIG" --version)" = "$expected_version"
+    test "$(git -C "$PG_DUCKDB_SOURCE" rev-parse 'HEAD^{tree}')" = "$PG_DUCKDB_QUALIFIED_TREE"
+    test "$(git -C "$PG_DUCKDB_SOURCE/third_party/duckdb" rev-parse HEAD)" = "$DUCKDB_SHA"
+    (cd "$build" && sha256sum -c install.sha256)
+    (cd "$root" && sha256sum -c "$build/sources.sha256")
+} >"$output/inputs.log" 2>&1
+cp "$build/manifest.txt" "$output/manifest.txt"
+
+pgbin=$("$PG_CONFIG" --bindir)
+(
+    "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$output/install-data"
+    mkdir -m 700 "$output/install-socket"
+    "$pgbin/pg_ctl" -D "$output/install-data" -l "$output/install-postmaster.log" -w start \
+        -o "-k $output/install-socket -c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi -c duckdb.enable_external_access=off"
+    trap '"$pgbin/pg_ctl" -D "$output/install-data" -m fast -w stop' EXIT
+    result=$("$pgbin/psql" -XAtq -v ON_ERROR_STOP=1 -h "$output/install-socket" postgres <<'SQL'
+CREATE EXTENSION pg_duckdb;
+CREATE EXTENSION pg_qi;
+SHOW pg_qi.routing_mode;
+SELECT extversion FROM pg_extension WHERE extname = 'pg_qi';
+SQL
+    )
+    expected_version=$(awk -F= '$1 == "sql_extension_version" { print $2 }' "$build/manifest.txt")
+    printf '%s\n' "$result"
+    test "$result" = "$(printf 'off\n%s' "$expected_version")"
+) >"$output/install.log" 2>&1
+
+suite="$root/tests/phase7/select_carrier"
+bash "$suite/check.sh" "$output/carrier" >"$output/carrier.log" 2>&1
+bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
+bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
+
+if [ "${BETA_MEASURE:-0}" = 1 ]; then
+    measured=$(bash "$root/tools/phase7/select_site/prepare.sh" \
+        "$build/prefix" "$PG_DUCKDB_SOURCE" "$output/measure" 2>"$output/prepare-measurement.log")
+    printf '%s\n' "$measured" >"$output/measurement-directory.txt"
+    bash "$measured/run-all.sh" >"$output/measurement.log" 2>&1
+fi
+
+printf 'Qualified beta PASS %s\n' "$revision" | tee "$output/result.txt"

@@ -1,0 +1,80 @@
+name: Qualified beta
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualified:
+    name: Qualified beta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/beta-cache/ccache
+      DUCKDB_QUALIFIED_DOWNLOADS: ${{ runner.temp }}/beta-cache/downloads
+      BETA_MEASURE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            bison flex ccache libicu-dev liblz4-dev libreadline-dev libssl-dev libzstd-dev pkg-config zlib1g-dev
+          printf '%s\n' /usr/lib/ccache >>"$GITHUB_PATH"
+      - name: Identify runner and compiler
+        id: toolchain
+        run: |
+          fingerprint=$(printf '%s\n' "$ImageOS" "$ImageVersion" "$(gcc -dumpfullversion)" "$(g++ -dumpfullversion)" |
+            sha256sum | cut -d ' ' -f1)
+          printf 'key=%s\n' "$fingerprint" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/beta-cache
+          key: qualified-beta-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('deps/pg_duckdb.env', 'providers/pg_duckdb/patches/*.patch', '.github/scripts/ci-build-*.sh', '.github/scripts/ci-postgresql-pin.sh', 'scripts/beta/build.sh') }}
+      - name: Export candidate source
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/beta-source"
+          git archive "$GITHUB_SHA" | gzip -n >"$RUNNER_TEMP/beta-source.tar.gz"
+          sha256sum "$RUNNER_TEMP/beta-source.tar.gz" >"$RUNNER_TEMP/beta-source.tar.gz.sha256"
+          tar -xzf "$RUNNER_TEMP/beta-source.tar.gz" -C "$RUNNER_TEMP/beta-source"
+          test ! -e "$RUNNER_TEMP/beta-source/.git"
+      - name: Build patched provider and pg_qi
+        run: |
+          "$RUNNER_TEMP/beta-source/scripts/beta/build.sh" "$RUNNER_TEMP/beta-build" "$GITHUB_SHA" \
+            >"$RUNNER_TEMP/beta-build.log" 2>&1
+      - name: Qualify exact installed stack
+        run: |
+          "$RUNNER_TEMP/beta-source/scripts/beta/qualify.sh" \
+            "$RUNNER_TEMP/beta-build" "$RUNNER_TEMP/beta-results" "$GITHUB_SHA"
+      - name: Retain gate evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: qualified-beta-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/beta-source.tar.gz.sha256
+            ${{ runner.temp }}/beta-build.log
+            ${{ runner.temp }}/beta-build/*.sha256
+            ${{ runner.temp }}/beta-build/*.exit
+            ${{ runner.temp }}/beta-build/manifest.txt
+            ${{ runner.temp }}/beta-build/logs/
+            ${{ runner.temp }}/beta-results/*.log
+            ${{ runner.temp }}/beta-results/*.txt
+            ${{ runner.temp }}/beta-results/*.exit
+            ${{ runner.temp }}/beta-results/*/suite.status
+            ${{ runner.temp }}/beta-results/*/*.sha256
+            ${{ runner.temp }}/beta-results/*/exit.txt
+            ${{ runner.temp }}/beta-results/measure/perf/*/*.json
+            ${{ runner.temp }}/beta-results/measure/perf/*/*.jsonl
+            ${{ runner.temp }}/beta-results/measure/perf/*/*.txt
+            ${{ runner.temp }}/beta-results/measure/perf/*/*.log
+            ${{ runner.temp }}/beta-results/measure/perf/*/*.sha256
+            ${{ runner.temp }}/beta-results/measure/perf/*/point-read-samples.csv.gz
