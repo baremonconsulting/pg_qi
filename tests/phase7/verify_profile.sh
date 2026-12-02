@@ -74,7 +74,7 @@ ANALYZE profile_fixture;
 GRANT SELECT ON profile_fixture TO profile_plain;
 GRANT SELECT ON profile_fixture TO profile_diagnostic;
 SET max_parallel_workers_per_gather = 0;
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 
 \o /dev/null
 SELECT count(*) FROM profile_fixture;
@@ -92,7 +92,7 @@ SHOW pg_qi.profile_evidence;
 \o :work/a_benefit.out
 SHOW pg_qi.benefit_evidence;
 \o :work/a_decision.out
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 \o /dev/null
 
 ALTER SYSTEM SET pg_qi.model_profile TO :'b';

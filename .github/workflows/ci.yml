@@ -269,10 +269,13 @@ jobs:
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_stats_confidence.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_lifecycle.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_select_shadow.sh "$major"
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_routing_modes.sh
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_unified_shadow.sh
           PGHOST="$pghost" PGUSER="$USER" PG_QI_BUILD_ID="$PG_QI_BUILD_ID" PG_QI_POSTGRES_BUILD_ID="$PG_QI_POSTGRES_BUILD_ID" PG_QI_SITE_BUILD_ID="$PG_QI_SITE_BUILD_ID" bash tests/phase7/verify_profile.sh "$major"
           bash tests/phase7/verify_profile_parser.sh
           bash tests/phase7/verify_benefit_model.sh
           python3 -m unittest tests/phase7/test_decision_snapshot.py
+          python3 -m unittest tests/phase7/test_composite_snapshot.py
           python3 -m unittest tests/phase7/test_pq42_ci.py
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_noninterference.sh "$major" \
             "ci-artifacts/production-shadow-pg$major/pq42-noninterference"
@@ -280,6 +283,8 @@ jobs:
           PGHOST="$pghost" PGUSER="$USER" bash tests/shadow_evidence/verify.sh "$major"
           "$pgbin/pg_ctl" -D "$pgdata" -m fast -w stop
           trap - EXIT
+          PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_routing_mode_upgrade.sh \
+            "$RUNNER_TEMP/routing-upgrade-pg$major"
       - name: Run PQ-31 differential oracle integration
         shell: bash
         run: |

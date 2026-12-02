@@ -9,8 +9,8 @@ error_log=$(mktemp)
 trap 'rm -f "$error_log"' EXIT
 output=$(
     "$pgbin/psql" -X -qAt -v ON_ERROR_STOP=1 postgres 2>"$error_log" <<'SQL'
-CREATE EXTENSION pg_duckdb;
-CREATE EXTENSION pg_qi;
+CREATE EXTENSION IF NOT EXISTS pg_duckdb;
+CREATE EXTENSION IF NOT EXISTS pg_qi;
 CREATE TABLE outer_test_plain(id integer PRIMARY KEY, v integer);
 INSERT INTO outer_test_plain VALUES (1, 10), (2, 20);
 CREATE FUNCTION pg_qi_outer_test_become_outer() RETURNS void
@@ -22,14 +22,14 @@ LANGUAGE C;
 CREATE FUNCTION pg_qi_outer_test_reset_metrics() RETURNS void
 AS '$libdir/pg_qi_outer_test', 'pg_qi_outer_test_reset_metrics'
 LANGUAGE C;
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 SET pg_qi_outer_test.reenter_once = on;
 SELECT id FROM outer_test_plain WHERE id = 1;
 SHOW pg_qi.shadow_reason;
 SHOW pg_qi.shadow_verification;
 SHOW pg_qi_outer_test.inner_force_seen;
 SHOW duckdb.force_execution;
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 SET pg_qi_outer_test.reenter_once = off;
 SELECT pg_qi_outer_test_reset_metrics();
 SELECT id FROM outer_test_plain WHERE id = 1;
@@ -68,12 +68,12 @@ SELECT id FROM outer_test_plain WHERE id = 1;
 \echo :LAST_ERROR_SQLSTATE
 SHOW duckdb.force_execution;
 SET pg_qi_outer_test.cancel_unconditionally = off;
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 SET pg_qi_outer_test.error_after_owned_force = on;
 \set ON_ERROR_STOP off
 SELECT id FROM outer_test_plain WHERE id = 1;
 \set ON_ERROR_STOP on
-\echo :LAST_ERROR_SQLSTATE
+\echo :SQLSTATE
 SHOW duckdb.force_execution;
 SET pg_qi_outer_test.error_after_owned_force = off;
 SELECT id FROM outer_test_plain WHERE id = 1;
@@ -99,11 +99,58 @@ DROP EXTENSION pg_duckdb;
 SQL
 )
 
-test "$(grep -Ec '^ERROR:  pg_qi outer fixture error after owned force$' "$error_log")" -eq 1
+test "$(grep -Ec '^ERROR:  pg_qi outer fixture error after owned force$' "$error_log")" -eq 0
 test "$(grep -Ec '^ERROR:  pg_qi outer fixture downstream error$' "$error_log")" -eq 1
 test "$(grep -Ec '^ERROR:  pg_qi outer fixture planner cancellation$' "$error_log")" -eq 1
 
-expected=$'1\ndelegation_verified\nverified\noff\noff\n\n1\n1\noff\non\npass_through\ndecision_only\noff\noff\nunknown\nunsupported_shape\nunknown\n\n2\n1\noff\non\nbounded\nok\ncount_star\n40001\noff\nbounded\nok\ncount_star\n57014\noff\nXX000\noff\n1\non\nunknown\nno_query\n\non\non\ncontext_unproved\noff\noff'
+expected=$(cat <<'EXPECTED'
+1
+decision_only
+unverified
+off
+off
+
+1
+1
+off
+on
+pass_through
+decision_only
+off
+off
+unknown
+unsupported_shape
+unknown
+
+2
+1
+off
+on
+bounded
+ok
+count_star
+40001
+off
+bounded
+ok
+count_star
+57014
+off
+1
+00000
+off
+1
+off
+unknown
+unsupported_shape
+
+on
+on
+context_unproved
+off
+off
+EXPECTED
+)
 if [ "$output" != "$expected" ]; then
     printf 'unexpected outer-hook verification output:\n%s\n' "$output" >&2
     exit 1

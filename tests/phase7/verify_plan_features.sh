@@ -35,7 +35,7 @@ SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
 SET enable_indexonlyscan = off;
 SET enable_bitmapscan = off;
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 
 \o /dev/null
 SELECT count(*) FROM plan_features_unanalyzed;
@@ -56,7 +56,7 @@ SELECT count(*) FROM plan_features_fixture;
 \o :work/count_star.features
 SHOW pg_qi.plan_features;
 \o :work/count_star.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 
 \o /dev/null
 SELECT 1;

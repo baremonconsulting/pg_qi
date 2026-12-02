@@ -77,7 +77,7 @@ SQL
 summary=$artefacts/results.tsv
 printf 'mode\tseed\tkind\tqueries\ttimeouts\tconnection_failures\tsqlsmith_exit\tserver_healthy\n' >"$summary"
 
-for mode in shadow_p0 allowlist; do
+for mode in off shadow qualified; do
     "${psql[@]}" -d postgres -c "ALTER DATABASE qi_fuzz SET pg_qi.routing_mode = '$mode'"
     test "$("${psql[@]}" -qAt -d qi_fuzz -c 'SHOW pg_qi.routing_mode')" = "$mode"
 

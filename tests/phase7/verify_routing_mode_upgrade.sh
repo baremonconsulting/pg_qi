@@ -46,6 +46,7 @@ test "$actual" = shadow
 PG_CONFIG="$pg_config" bash "$repo/scripts/beta/check-routing-config.sh" \
     -h "$socket" -p 55481 -U "$(id -un)" -d postgres >"$output/preflight.log" 2>&1
 
+: >"$output/old-session.log"
 "$pgbin/psql" -XqAtw -h "$socket" -p 55481 -U "$(id -un)" -d postgres \
     -v ON_ERROR_STOP=1 >"$output/old-session.log" 2>&1 <<'SQL' &
 PREPARE previous_connection AS SELECT 1;

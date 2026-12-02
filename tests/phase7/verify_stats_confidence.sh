@@ -36,14 +36,14 @@ SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
 SET enable_indexonlyscan = off;
 SET enable_bitmapscan = off;
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 
 \o /dev/null
 SELECT count(*) FROM stats_confidence_fixture;
 \o :work/before_analyze.stats
 SHOW pg_qi.stats_confidence;
 \o :work/before_analyze.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 \o :work/before_analyze.capability
 SHOW pg_qi.shadow_p0_capability;
 
@@ -56,7 +56,7 @@ SHOW pg_qi.stats_confidence;
 \o :work/after_analyze.features
 SHOW pg_qi.plan_features;
 \o :work/after_analyze.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 \o :work/after_analyze.capability
 SHOW pg_qi.shadow_p0_capability;
 
@@ -94,7 +94,7 @@ SELECT count(*) FROM stats_confidence_fixture;
 \o :work/after_drift.stats
 SHOW pg_qi.stats_confidence;
 \o :work/after_drift.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 \o :work/after_drift.capability
 SHOW pg_qi.shadow_p0_capability;
 
@@ -111,7 +111,7 @@ SELECT count(*) FROM stats_confidence_fixture;
 \o :work/after_reanalyze.stats
 SHOW pg_qi.stats_confidence;
 \o :work/after_reanalyze.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 \o :work/after_reanalyze.capability
 SHOW pg_qi.shadow_p0_capability;
 
@@ -304,9 +304,9 @@ assert analyzed["scan_width"] == features["scan_width"]
 def decision_contract(name):
     value = record(name)
     return (
-        value["eligible"], value["safe"], value["beneficial"],
-        value["barrier"], value["recommendation"], value["reason"],
-        value["rule"],
+        value["legacy_p0.eligible"], value["legacy_p0.safe"], value["legacy_p0.beneficial"],
+        value["barrier"], value["legacy_p0.recommendation"], value["legacy_p0.decision_reason"],
+        value["legacy_p0.rule"],
     )
 
 baseline = decision_contract("before_analyze.decision")
@@ -323,8 +323,8 @@ for name in (
     "after_drift.decision", "after_reanalyze.decision",
 ):
     value = record(name)
-    assert value["p0"] == "bounded" and value["p0_reason"] == "ok"
-    assert value["safe"] == "unknown"
+    assert value["legacy_p0.facts"] == "bounded" and value["legacy_p0.reason"] == "ok"
+    assert value["legacy_p0.safe"] == "unknown"
 
 closer(plan_rows("ndistinct_after.json"),
        plan_rows("ndistinct_before.json"), 100.0)

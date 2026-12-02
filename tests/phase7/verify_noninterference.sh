@@ -35,76 +35,76 @@ SET pg_qi.routing_mode = :'mode';
 \echo ACTUAL_MODE
 SHOW pg_qi.routing_mode;
 SELECT id,grp,value,note FROM pq42_parity ORDER BY id \gdesc
-\echo V2_BEFORE_CASE_ORDERED
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_ORDERED
+SHOW pg_qi.decision_snapshot;
 \echo CASE_ORDERED
 SELECT id,grp,value,note FROM pq42_parity ORDER BY id;
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_ORDERED
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_ORDERED
+SHOW pg_qi.decision_snapshot;
 SELECT grp,value,note FROM pq42_parity \gdesc
-\echo V2_BEFORE_CASE_MULTISET
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_MULTISET
+SHOW pg_qi.decision_snapshot;
 \echo MULTISET_BEGIN
 SELECT grp,value,note FROM pq42_parity;
 \echo MULTISET_END
-\echo V2_AFTER_CASE_MULTISET
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_MULTISET
+SHOW pg_qi.decision_snapshot;
 SELECT grp,count(*),count(value),sum(value) FROM pq42_parity GROUP BY grp ORDER BY grp \gdesc
-\echo V2_BEFORE_CASE_AGGREGATE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_AGGREGATE
+SHOW pg_qi.decision_snapshot;
 \echo CASE_AGGREGATE
 SELECT grp,count(*),count(value),sum(value) FROM pq42_parity GROUP BY grp ORDER BY grp;
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_AGGREGATE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_AGGREGATE
+SHOW pg_qi.decision_snapshot;
 SELECT value,count(*) FROM pq42_parity GROUP BY value ORDER BY value NULLS FIRST \gdesc
-\echo V2_BEFORE_CASE_DUPLICATES_NULLS
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_DUPLICATES_NULLS
+SHOW pg_qi.decision_snapshot;
 \echo CASE_DUPLICATES_NULLS
 SELECT value,count(*) FROM pq42_parity GROUP BY value ORDER BY value NULLS FIRST;
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_DUPLICATES_NULLS
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_DUPLICATES_NULLS
+SHOW pg_qi.decision_snapshot;
 SELECT count(*) FROM pq42_parity \gdesc
-\echo V2_BEFORE_CASE_COUNT
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_COUNT
+SHOW pg_qi.decision_snapshot;
 \echo CASE_COUNT
 SELECT count(*) FROM pq42_parity;
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_COUNT
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_COUNT
+SHOW pg_qi.decision_snapshot;
 SET plan_cache_mode = force_custom_plan;
 PREPARE pq42_custom(integer) AS SELECT id,note FROM pq42_parity WHERE grp=$1 ORDER BY id;
 \echo CASE_PREPARED_CUSTOM
 EXECUTE pq42_custom(2) \gdesc
-\echo V2_BEFORE_CASE_PREPARED_CUSTOM
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_PREPARED_CUSTOM
+SHOW pg_qi.decision_snapshot;
 EXECUTE pq42_custom(2);
-\echo V2_AFTER_CASE_PREPARED_CUSTOM
-SHOW pg_qi.decision_v2;
-\echo V2_BEFORE_CASE_PREPARED_CUSTOM_REUSE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_PREPARED_CUSTOM
+SHOW pg_qi.decision_snapshot;
+\echo SNAPSHOT_BEFORE_CASE_PREPARED_CUSTOM_REUSE
+SHOW pg_qi.decision_snapshot;
 EXECUTE pq42_custom(2);
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_PREPARED_CUSTOM_REUSE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_PREPARED_CUSTOM_REUSE
+SHOW pg_qi.decision_snapshot;
 DEALLOCATE pq42_custom;
 SET plan_cache_mode = force_generic_plan;
 PREPARE pq42_generic(integer) AS SELECT id,note FROM pq42_parity WHERE grp=$1 ORDER BY id;
 \echo CASE_PREPARED_GENERIC
 EXECUTE pq42_generic(1) \gdesc
-\echo V2_BEFORE_CASE_PREPARED_GENERIC
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE_CASE_PREPARED_GENERIC
+SHOW pg_qi.decision_snapshot;
 EXECUTE pq42_generic(1);
-\echo V2_AFTER_CASE_PREPARED_GENERIC
-SHOW pg_qi.decision_v2;
-\echo V2_BEFORE_CASE_PREPARED_GENERIC_REUSE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_PREPARED_GENERIC
+SHOW pg_qi.decision_snapshot;
+\echo SNAPSHOT_BEFORE_CASE_PREPARED_GENERIC_REUSE
+SHOW pg_qi.decision_snapshot;
 EXECUTE pq42_generic(1);
 \echo ROW_COUNT :ROW_COUNT SQLSTATE :SQLSTATE
-\echo V2_AFTER_CASE_PREPARED_GENERIC_REUSE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER_CASE_PREPARED_GENERIC_REUSE
+SHOW pg_qi.decision_snapshot;
 DEALLOCATE pq42_generic;
 \echo CASE_PLAN
 EXPLAIN (COSTS OFF, SETTINGS OFF) SELECT id,value FROM pq42_parity WHERE grp=2 ORDER BY id;
@@ -114,11 +114,11 @@ INSERT INTO pq42_command_status VALUES (1),(2);
 UPDATE pq42_command_status SET v=v+1;
 DELETE FROM pq42_command_status WHERE v=2;
 DROP TABLE pq42_command_status;
-\echo V2_BEFORE
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_BEFORE
+SHOW pg_qi.decision_snapshot;
 SELECT id,grp,value,note FROM pq42_parity WHERE false;
-\echo V2_AFTER
-SHOW pg_qi.decision_v2;
+\echo SNAPSHOT_AFTER
+SHOW pg_qi.decision_snapshot;
 SQL
 }
 
@@ -168,17 +168,17 @@ SQL
 }
 
 run_results off "$artifact_dir/off-results.txt"
-run_results shadow_p0 "$artifact_dir/shadow-results.txt"
+run_results shadow "$artifact_dir/shadow-results.txt"
 for marker in CASE_ORDERED CASE_AGGREGATE CASE_DUPLICATES_NULLS CASE_COUNT \
               CASE_PREPARED_CUSTOM CASE_PREPARED_GENERIC CASE_PLAN \
-              MULTISET_BEGIN MULTISET_END V2_BEFORE V2_AFTER; do
+              MULTISET_BEGIN MULTISET_END SNAPSHOT_BEFORE SNAPSHOT_AFTER; do
     test "$(grep -cx "$marker" "$artifact_dir/off-results.txt")" -eq 1
     test "$(grep -cx "$marker" "$artifact_dir/shadow-results.txt")" -eq 1
 done
 grep -A3 -x 'ACTUAL_MODE' "$artifact_dir/off-results.txt" | grep -qx 'off'
-grep -A3 -x 'ACTUAL_MODE' "$artifact_dir/shadow-results.txt" | grep -qx 'shadow_p0'
+grep -A3 -x 'ACTUAL_MODE' "$artifact_dir/shadow-results.txt" | grep -qx 'shadow'
 normalize() {
-    sed '/^ACTUAL_MODE$/,+3d; /^V2_BEFORE$/,+3d; /^V2_AFTER$/,+3d; /^V2_\(BEFORE\|AFTER\)_CASE_/,+3d' "$1" |
+    sed '/^ACTUAL_MODE$/,+3d; /^SNAPSHOT_BEFORE$/,+3d; /^SNAPSHOT_AFTER$/,+3d; /^SNAPSHOT_\(BEFORE\|AFTER\)_CASE_/,+3d' "$1" |
         sed '/^MULTISET_BEGIN$/,/^MULTISET_END$/d'
 }
 normalize "$artifact_dir/off-results.txt" >"$artifact_dir/off-results-normalized.txt"
@@ -199,30 +199,30 @@ python3 - "$repo" "$artifact_dir/shadow-results.txt" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "tools/phase7"))
-from decision_snapshot import parse_v2
+from decision_snapshot import parse_v3
 sys.path.insert(0, str(Path(sys.argv[1]) / "tests/phase7"))
 from verify_parity import verify_case_snapshots
 lines = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
 def value_after(marker):
     start = lines.index(marker)
     for value in lines[start + 1:start + 6]:
-        if value.startswith("v=2;") or value == "none":
+        if value.startswith("v=3;") or value == "none":
             return value
     raise AssertionError(marker)
-before_raw, after = value_after("V2_BEFORE"), parse_v2(value_after("V2_AFTER"))
-before_event = 0 if before_raw == "none" else int(parse_v2(before_raw).get("e", 0))
-before_snapshot = None if before_raw == "none" else parse_v2(before_raw)
-assert after["mode"] == "shadow_p0" and after["s"] == "complete"
+before_raw, after = value_after("SNAPSHOT_BEFORE"), parse_v3(value_after("SNAPSHOT_AFTER"))
+before_event = 0 if before_raw == "none" else int(parse_v3(before_raw).get("e", 0))
+before_snapshot = None if before_raw == "none" else parse_v3(before_raw)
+assert after["mode"] == "shadow" and after["s"] == "complete"
 assert int(after["e"]) == before_event + 1
 if before_snapshot is not None:
     assert (after["cid"], after["g"]) == (before_snapshot["cid"], before_snapshot["g"])
-assert after["p0"] == "unknown" and after["p0_reason"] == "unsupported_shape"
+assert after["legacy_p0.facts"] == "unknown" and after["legacy_p0.reason"] == "unsupported_shape"
 verify_case_snapshots(lines)
 PY
 run_errors off "$artifact_dir/off-errors.txt"
-run_errors shadow_p0 "$artifact_dir/shadow-errors.txt"
+run_errors shadow "$artifact_dir/shadow-errors.txt"
 grep -A1 -x 'ACTUAL_MODE' "$artifact_dir/off-errors.txt" | grep -qx 'off'
-grep -A1 -x 'ACTUAL_MODE' "$artifact_dir/shadow-errors.txt" | grep -qx 'shadow_p0'
+grep -A1 -x 'ACTUAL_MODE' "$artifact_dir/shadow-errors.txt" | grep -qx 'shadow'
 sed '/^ACTUAL_MODE$/,+1d' "$artifact_dir/off-errors.txt" >"$artifact_dir/off-errors-normalized.txt"
 sed '/^ACTUAL_MODE$/,+1d' "$artifact_dir/shadow-errors.txt" >"$artifact_dir/shadow-errors-normalized.txt"
 cmp "$artifact_dir/off-errors-normalized.txt" "$artifact_dir/shadow-errors-normalized.txt"
@@ -238,29 +238,29 @@ grep -qx 'COMMIT' "$artifact_dir/off-errors.txt"
 
 snapshot=$(
     "$pgbin/psql" -X -qAt -v ON_ERROR_STOP=1 postgres \
-        -c 'SET pg_qi.routing_mode=shadow_p0' \
+        -c 'SET pg_qi.routing_mode=shadow' \
         -c 'SHOW pg_qi.shadow_decision_id' \
         -c 'SELECT count(*) FROM pq42_parity' \
         -c 'SHOW pg_qi.shadow_decision_id' \
-        -c 'SHOW pg_qi.decision_v2'
+        -c 'SHOW pg_qi.decision_snapshot'
 )
 python3 - "$repo" "$snapshot" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "tools/phase7"))
-from decision_snapshot import parse_v2
+from decision_snapshot import parse_v3
 lines = sys.argv[2].splitlines()
 assert len(lines) == 4, lines
 before, result, after, encoded = lines
 assert int(after) == int(before) + 1, lines
 assert result == "5", lines
-value = parse_v2(encoded)
+value = parse_v3(encoded)
 assert value["s"] == "complete", value
-assert value["mode"] == "shadow_p0", value
+assert value["mode"] == "shadow", value
 assert int(value["e"]) > 0, value
-assert value["p0"] == "bounded" and value["p0_reason"] == "ok", value
+assert value["legacy_p0.facts"] == "bounded" and value["legacy_p0.reason"] == "ok", value
 PY
-printf '%s\n' "$snapshot" >"$artifact_dir/shadow-v2.txt"
+printf '%s\n' "$snapshot" >"$artifact_dir/shadow-snapshot.txt"
 printf 'PASS\n' >"$artifact_dir/STATUS"
 "$pgbin/psql" -X -qAt -v ON_ERROR_STOP=1 postgres \
     -c 'DROP TABLE pq42_parity' -c 'DROP EXTENSION pg_qi' \
