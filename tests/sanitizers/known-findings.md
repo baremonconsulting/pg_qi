@@ -100,6 +100,9 @@ checksums and sanitiser imports and finished without a sanitiser report.
 | ASan | PostgreSQL, pg_qi, pg_duckdb, `auto_explain` and DuckDB built from source | The recipe defaults disable leak and stack use-after-return checks |
 | UBSan | PostgreSQL, pg_qi, pg_duckdb and `auto_explain` | DuckDB uses the pinned prebuilt library. PostgreSQL and the extensions disable the function and vptr checks |
 
+The qualifier applies the recorded sanitiser options before running
+`pg_config` during preflight.
+
 With `auto_explain` preloaded before pg_duckdb and pg_qi, both modes logged
 the provider scan for a materialised read with `engine=duckdb` and
 `provider_scans=1`. The row-locking control ran on PostgreSQL with

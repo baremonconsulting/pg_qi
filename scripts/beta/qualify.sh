@@ -25,13 +25,11 @@ source "$root/.github/scripts/ci-postgresql-pin.sh" 18
     grep -Fx "pg_qi_revision=$revision" "$build/manifest.txt"
     grep -Fx "postgres_source=$source_sha" "$build/manifest.txt"
     grep -Fx "pg_duckdb_patch_tree=$PG_DUCKDB_QUALIFIED_TREE" "$build/manifest.txt"
-    test "$("$PG_CONFIG" --version)" = "$expected_version"
     test "$(git -C "$PG_DUCKDB_SOURCE" rev-parse 'HEAD^{tree}')" = "$PG_DUCKDB_QUALIFIED_TREE"
     test "$(git -C "$PG_DUCKDB_SOURCE/third_party/duckdb" rev-parse HEAD)" = "$DUCKDB_SHA"
     (cd "$build" && sha256sum -c install.sha256)
     (cd "$root" && sha256sum -c "$build/sources.sha256")
 } >"$output/inputs.log" 2>&1
-cp "$build/manifest.txt" "$output/manifest.txt"
 
 sanitizer=$(sed -n 's/^sanitizer=//p' "$build/manifest.txt")
 case "$sanitizer" in
@@ -49,6 +47,12 @@ if [ "$sanitizer" != none ]; then
     mkdir "$output/sanitizer-logs"
     cp "$build/sanitizer-coverage.txt" "$output/sanitizer-coverage.txt"
 fi
+
+# Check the version after applying options for the instrumented pg_config.
+{
+    test "$("$PG_CONFIG" --version)" = "$expected_version"
+} >>"$output/inputs.log" 2>&1
+cp "$build/manifest.txt" "$output/manifest.txt"
 
 pgbin=$("$PG_CONFIG" --bindir)
 (
