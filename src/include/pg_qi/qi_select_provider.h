@@ -248,10 +248,12 @@ typedef struct QiSelectProvider QiSelectProvider;
 
 typedef struct QiSelectCandidate
 {
+    /* Pass the same request pointer supplied to adopt. */
     const QiSelectRequest *request;
     const QiSelectProvider *provider;
-    /* Opaque identity of the exact plan. Only equality is defined. */
+    /* Non-NULL opaque identity of the exact plan. Only equality is defined. */
     const void *plan_token;
+    /* The fingerprint must be nonzero. */
     uint64 plan_fingerprint;
     uint32 proofs;
     uint32 contexts;

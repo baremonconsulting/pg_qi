@@ -493,8 +493,12 @@ The `reason` of a decision record is one of:
   bounds of the provider attempt and a native retry.
 - `resource_completion` and `source_data`: an approved materialisation was
   discarded before it exposed any row, and the native plan ran.
-- `provider_contract`: the provider voted twice or reported a refusal code
-  that pg_qi does not know. A provider that breaks the interface in another
+- `provider_contract`: a provider voted twice, supplied an unknown refusal
+  code or passed a malformed candidate to the vote. The vote requires a
+  candidate with the expected provider and exact request pointer, a plan
+  token, a nonzero fingerprint and a supported delivery mode. A provider
+  that declines after this refusal leaves PostgreSQL's plan available.
+  A provider that breaks the interface in another
   way, such as committing without an approved vote, changing the snapshot or
   initialising scans that it then declines, raises an internal error (XX000,
   "did not honor the decision"), and the receipt records

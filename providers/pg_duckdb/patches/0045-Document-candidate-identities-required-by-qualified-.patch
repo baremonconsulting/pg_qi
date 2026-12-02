@@ -1,0 +1,30 @@
+From f9ce53bd467bc9df78c6bdc1d51057bda3c31f17 Mon Sep 17 00:00:00 2001
+From: Codex <codex@local.invalid>
+Date: Wed, 2 Dec 2026 10:28:06 +0000
+Subject: [PATCH] Document candidate identities required by qualified routing
+
+---
+ include/pgduckdb/qi_select_provider.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 5a1812d..a68bea1 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -248,10 +248,12 @@ typedef struct QiSelectProvider QiSelectProvider;
+ 
+ typedef struct QiSelectCandidate
+ {
++    /* Pass the same request pointer supplied to adopt. */
+     const QiSelectRequest *request;
+     const QiSelectProvider *provider;
+-    /* Opaque identity of the exact plan. Only equality is defined. */
++    /* Non-NULL opaque identity of the exact plan. Only equality is defined. */
+     const void *plan_token;
++    /* The fingerprint must be nonzero. */
+     uint64 plan_fingerprint;
+     uint32 proofs;
+     uint32 contexts;
+-- 
+2.34.1
+
