@@ -1017,7 +1017,7 @@ qi_test_v2_snapshot_contract(PG_FUNCTION_ARGS)
     MemSet(&qi_snapshot_store, 0, sizeof(qi_snapshot_store));
     token = qi_snapshot_begin();
     original_generation = token.generation;
-    first_commit = qi_snapshot_prepare(
+    if (!qi_snapshot_prepare(
         &candidate, token, QI_ROUTING_SHADOW, true,
         QI_SHADOW_CONTEXT_PROVEN_CLIENT,
         QI_FORCE_OFF, QI_SHADOW_ENGINE_UNKNOWN,
@@ -1037,10 +1037,14 @@ qi_test_v2_snapshot_contract(PG_FUNCTION_ARGS)
         &(QiShadowP0Facts) {.state = QI_SHADOW_P0_FACTS_BOUNDED,
                            .reason = QI_SHADOW_P0_FACTS_OK,
                            .capability = QI_SHADOW_P0_CAPABILITY_COUNT_STAR},
-        NULL);
+        NULL))
+    {
+        qi_snapshot_store = saved;
+        PG_RETURN_BOOL(false);
+    }
     unproved_rejected = !qi_snapshot_commit(&candidate);
     candidate.lifecycle = QI_PLAN_LIFECYCLE_FRESH_EXECUTION;
-    first_commit = first_commit && qi_snapshot_commit(&candidate);
+    first_commit = qi_snapshot_commit(&candidate);
     sequence_one = qi_snapshot_store.has_event &&
         qi_snapshot_store.event_sequence == 1;
     qi_snapshot_store.event_sequence = PG_UINT64_MAX;
