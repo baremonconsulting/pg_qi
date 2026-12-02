@@ -6,7 +6,9 @@ set -euo pipefail
 dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 source "$dir/env.sh"
-pgbin="$PREFIX/bin"
+pg_config="$PREFIX/bin/pg_config"
+pgbin="$("$pg_config" --bindir)"
+pglib="$("$pg_config" --pkglibdir)"
 points_root="$(dirname "$(dirname "$DATA")")/points"
 options="-c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off"
 if [ ! -d "$points_root/data" ]; then
@@ -41,7 +43,7 @@ atype 1..4, frozen and analysed. setup.log holds the row counts and sizes.
 TXT
 fi
 if "$pgbin/pg_ctl" -D "$points_root/data" status >/dev/null 2>&1; then exit 1; fi
-sha256sum "$pgbin/postgres" "$PREFIX/lib/postgresql/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/qi_measured_site.so" \
+sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/qi_measured_site.so" \
     >"$dir/points-binaries.sha256"
 # The measured site's scope, as run.sh starts the benchmark server.
 (ulimit -v 3145728 && "$pgbin/pg_ctl" -D "$points_root/data" -l "$dir/points-postmaster.log" -w start -o "-k $points_root/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0")

@@ -10,8 +10,9 @@ provider=$(realpath "${2:?pg_duckdb source tree}")
 work_root=${3:?work root}
 template=$(cd "$(dirname "$0")" && pwd)
 qi=$(cd "$template/../../.." && pwd)
-pgbin="$prefix/bin"
-pglib="$("$pgbin/pg_config" --pkglibdir)"
+pg_config="$prefix/bin/pg_config"
+pgbin="$("$pg_config" --bindir)"
+pglib="$("$pg_config" --pkglibdir)"
 mkdir -p -m 700 "$work_root" "$work_root/perf"
 work_root=$(realpath "$work_root")
 data_root="$work_root/bench"
@@ -39,7 +40,7 @@ if [ ! -f "$variant/pg_duckdb.so" ]; then
     next="pg_duckdb.local_select.$(( ${current##*.} + 1 ))"
     sed -i "s/\"$current\"/\"$next\"/" "$variant/src/pgduckdb_local_read.cpp"
     diff -u "$provider/src/pgduckdb_local_read.cpp" "$variant/src/pgduckdb_local_read.cpp" >"$variant/attestation-change.diff" || true
-    make -C "$variant" PG_CONFIG="$pgbin/pg_config" PG_DUCKDB_VERSION="$version" -j4 pg_duckdb.so >"$variant/build.log" 2>&1
+    make -C "$variant" PG_CONFIG="$pg_config" PG_DUCKDB_VERSION="$version" -j4 pg_duckdb.so >"$variant/build.log" 2>&1
     test "$(stat -c '%Y %s' "$provider/third_party/duckdb/build/release/src/libduckdb.so")" = "$duckdb_before"
     sha256sum "$variant/pg_duckdb.so" >"$variant/binaries.sha256"
 fi
