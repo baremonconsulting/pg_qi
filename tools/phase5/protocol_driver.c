@@ -476,12 +476,12 @@ static int configure_session(PGconn *c, const char *mode, int64_t deadline) {
                 "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'", deadline);
             int ok = count && !strcmp(count, "0"); free(count); return ok;
         }
-    } else if (!strcmp(mode, "lab_allowlist"))
-        sql = "SET pg_qi.enabled=on; SET pg_qi.routing_mode=allowlist; SET duckdb.force_execution=off";
+    } else if (!strcmp(mode, "shadow"))
+        sql = "SET pg_qi.enabled=on; SET pg_qi.routing_mode=shadow; SET duckdb.force_execution=off";
+    else if (!strcmp(mode, "qualified"))
+        sql = "SET pg_qi.enabled=on; SET pg_qi.routing_mode=qualified; SET duckdb.force_execution=off";
     else if (!strcmp(mode, "off"))
         sql = "SET pg_qi.enabled=on; SET pg_qi.routing_mode=off; SET duckdb.force_execution=off";
-    else if (!strcmp(mode, "disabled"))
-        sql = "SET pg_qi.enabled=off; SET pg_qi.routing_mode=off; SET duckdb.force_execution=off";
     else return 0;
     return commands_bounded(c, sql, deadline);
 }
@@ -500,34 +500,47 @@ static int write_native_baseline_snapshot(const char *path) {
     return ok;
 }
 
-static int write_snapshot(PGconn *c, const char *path, const char *before,
-                          int64_t deadline) {
+static const char *planning_id_setting(const char *mode) {
+    return !strcmp(mode, "qualified") ? "pg_qi.qualified_plan_id" : "pg_qi.shadow_decision_id";
+}
+
+static int write_snapshot_setting(PGconn *c, FILE *out, const char *name,
+                                  const char *expected, int64_t deadline) {
+    char *value = show_scalar(c, name, deadline);
+    int ok = value && (!expected || !strcmp(value, expected)) &&
+        !strpbrk(value, "\t\r\n") && fprintf(out, "%s\t%s\n", name, value) >= 0;
+    free(value);
+    return ok;
+}
+
+static int write_snapshot(PGconn *c, const char *path, const char *mode,
+                          const char *before, int64_t deadline) {
     static const char *names[] = {
         "pg_qi.shadow_contract_version", "pg_qi.shadow_decision_id",
         "pg_qi.shadow_context", "pg_qi.shadow_policy_intent",
         "pg_qi.shadow_reason", "pg_qi.shadow_force_origin",
         "pg_qi.shadow_classifier_status", "pg_qi.shadow_classifier_reason",
         "pg_qi.shadow_observed_engine", "pg_qi.shadow_verification",
-        "pg_qi.shadow_observation", "pg_qi.shadow_request_applied",
-        "duckdb.force_execution"
+        "pg_qi.shadow_observation", "pg_qi.shadow_request_applied"
     };
-    FILE *out = open_exclusive(path); size_t i;
+    const char *plan_id = planning_id_setting(mode);
+    FILE *out = open_exclusive(path);
+    size_t i;
+    int ok;
     if (!out) return 0;
-    if (fputs("name\tvalue\n", out) == EOF ||
-        fprintf(out, "pg_qi.shadow_decision_id_before\t%s\n", before) < 0) {
-        fclose(out); return 0;
+    ok = fputs("name\tvalue\n", out) != EOF &&
+        fprintf(out, "%s_before\t%s\n", plan_id, before) >= 0 &&
+        write_snapshot_setting(c, out, "pg_qi.routing_mode", mode, deadline) &&
+        write_snapshot_setting(c, out, "duckdb.force_execution", "off", deadline);
+    if (!strcmp(mode, "qualified")) {
+        ok = ok && write_snapshot_setting(c, out, plan_id, NULL, deadline) &&
+            write_snapshot_setting(c, out, "pg_qi.qualified_evidence", NULL, deadline);
+    } else {
+        for (i = 0; ok && i < sizeof(names) / sizeof(names[0]); i++)
+            ok = write_snapshot_setting(c, out, names[i], NULL, deadline);
     }
-    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        char *value = show_scalar(c, names[i], deadline);
-        if (!value) { fclose(out); return 0; }
-        if (strchr(value, '\t') || strchr(value, '\r') || strchr(value, '\n') ||
-            fprintf(out, "%s\t%s\n", names[i], value) < 0) {
-            free(value); fclose(out); return 0;
-        }
-        free(value);
-    }
-    if (fflush(out) || fsync(fileno(out)) || fclose(out)) return 0;
-    return 1;
+    ok = ok && !fflush(out) && !fsync(fileno(out));
+    return !fclose(out) && ok;
 }
 
 static void cancel_owned_query(PGconn *c, Limits *l, uint64_t deadline_ms) {
@@ -582,7 +595,7 @@ static void usage(const char *p) {
             "--protocol extended|simple --deadline-ms N --cancel-deadline-ms N --max-rows N "
             "--max-bytes N --max-columns N --max-field-bytes N "
             "--max-spool-bytes N --max-messages N --snapshot PATH "
-            "--session-mode disabled|off|lab_allowlist|native_baseline "
+            "--session-mode off|shadow|qualified|native_baseline "
             "[--prepared NAME] [--spool-version 1|2]\n", p);
 }
 
@@ -643,7 +656,7 @@ int main(int argc, char **argv) {
     if (!c) { terminal("FAILED", "connect_deadline_or_error", &l, NULL); goto done; }
     if (!configure_session(c, session_mode, now_ms() + (int64_t)deadline_ms) ||
         (!(before = !strcmp(session_mode, "native_baseline") ? strdup("0") :
-          show_scalar(c, "pg_qi.shadow_decision_id",
+          show_scalar(c, planning_id_setting(session_mode),
                       now_ms() + (int64_t)deadline_ms)))) {
         terminal("FAILED", "session_setup", &l, NULL); goto done;
     }
@@ -665,7 +678,7 @@ int main(int argc, char **argv) {
     }
     interval_finish(&l, 1);
     if (!(strcmp(session_mode, "native_baseline") ?
-          write_snapshot(c, snapshot, before, now_ms() + (int64_t)deadline_ms) :
+          write_snapshot(c, snapshot, session_mode, before, now_ms() + (int64_t)deadline_ms) :
           write_native_baseline_snapshot(snapshot))) {
         terminal("FAILED", "snapshot_write", &l, NULL); goto done;
     }

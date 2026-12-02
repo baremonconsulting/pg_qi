@@ -11,6 +11,7 @@ pg_bindir=$($pg_config --bindir)
 out=${1:?pass a new result directory}
 mkdir -p "$(dirname "$out")"
 mkdir -m 700 "$out"
+printf '2\n' >"$out/protocol-evidence-version"
 
 lab=$(mktemp -d "${TMPDIR:-/tmp}/pgqi-p5-XXXXXX")
 socket="$lab/socket"
@@ -110,7 +111,7 @@ resource_policy = ResourcePolicy.parse({"schema_version": 1,
               "evidence_bytes": "bytes", "inflight_requests": "count"}})
 control = PilotControlRuntime(journal, resource_policy, output); control.start()
 args = ["--conninfo", conninfo, "--case-root", str(cases), "--output-root", str(output),
-        "--session-mode", "lab_allowlist", "--deadline-ms", "8000",
+        "--session-mode", "shadow", "--deadline-ms", "8000",
         "--cancel-deadline-ms", "1000", "--max-requests", "24",
         "--max-rows", "2000", "--max-bytes", "1048576", "--max-columns", "4",
         "--max-field-bytes", "1024", "--max-spool-bytes", "2097152", "--max-messages", "2010"]
@@ -197,6 +198,48 @@ if (cached_intent is None or
 nested_intent = next(row for row in rows if row["sequence"] == nested_cached_outer["sequence"])
 if nested_intent["payload"].get("planning_sequence") != first_nested["sequence"]:
     raise SystemExit("Cached execution after nested SQL lost its planning sequence")
+
+for mode in ("off", "qualified"):
+    target = output / mode
+    target.mkdir(mode=0o700)
+    mode_journal = SequenceJournal(target)
+    mode_control = PilotControlRuntime(mode_journal, resource_policy, target)
+    mode_control.start()
+    mode_args = list(args)
+    mode_args[mode_args.index(str(output))] = str(target)
+    mode_args[mode_args.index("--session-mode") + 1] = mode
+    measured = AuditedSession(repo / "tools/phase5/audited-session-driver",
+        mode_journal, mode_args, digests,
+        hashlib.sha256((repo / "tools/phase5/audited-session-driver").read_bytes()).hexdigest(),
+        admission_controller=mode_control.controller)
+    try:
+        if measured.prepare("warm", "case_a")["state"] != "COMPLETE":
+            raise SystemExit(f"{mode}: named prepare failed")
+        for expected in ("planned", "cached"):
+            result = measured.execute_prepared("warm")
+            if (result["state"], result["planning_state"], result["reason"]) != (
+                    "COMPLETE", "COMPLETE", expected):
+                raise SystemExit(f"{mode}: expected {expected}, got {result}")
+            if mode == "qualified":
+                record, = target.glob(f"{result['sequence']:020d}-*.snapshot.tsv")
+                fields = dict(line.split("\t", 1) for line in record.read_text().splitlines()[1:])
+                delta = int(fields["pg_qi.qualified_plan_id"]) - int(fields["pg_qi.qualified_plan_id_before"])
+                receipt = dict(item.split("=", 1) for item in fields["pg_qi.qualified_evidence"].split(";")
+                               if "=" in item)
+                if delta != (expected == "planned") or receipt.get("engine") != "postgresql":
+                    raise SystemExit(f"{mode}: inaccurate planner or engine receipt: {fields}")
+        if mode == "qualified":
+            subprocess.run([psql, fixture_conninfo, "-X", "-v", "ON_ERROR_STOP=1", "-c",
+                            "ALTER TABLE p5_literal ADD COLUMN qualified_invalidation_probe integer"],
+                           check=True, stdout=subprocess.DEVNULL)
+            replanned = measured.execute_prepared("warm")
+            if (replanned["reason"], replanned["planning_state"]) != (
+                    "prepared_plan_activity_unattributed", "UNAVAILABLE"):
+                raise SystemExit(f"{mode}: invalidated plan reported as reusable: {replanned}")
+    finally:
+        measured.close()
+        mode_control.close()
+        mode_journal.close()
 
 def set_error_value(value):
     subprocess.run([psql, fixture_conninfo, "-X", "-v", "ON_ERROR_STOP=1", "-c",
@@ -406,10 +449,10 @@ if (expected == "COMPLETE") != (rc == 0):
 PY
 }
 
-run_case extended_literal extended literal.sql COMPLETE lab_allowlist
-run_case prepared_literal extended literal.sql COMPLETE lab_allowlist \
+run_case extended_literal extended literal.sql COMPLETE shadow
+run_case prepared_literal extended literal.sql COMPLETE qualified \
   --prepared pgqi_p5_literal
-run_case simple_literal simple literal.sql COMPLETE lab_allowlist
+run_case simple_literal simple literal.sql COMPLETE shadow
 run_case bounded_large extended large.sql COMPLETE off
 run_case partial_error extended runtime-error.sql FAILED off
 run_case row_limit extended literal.sql LIMIT_EXCEEDED off --max-rows 10
@@ -551,7 +594,7 @@ mkdir -m 700 "$mutation"
 find "$out" -maxdepth 1 -type f ! -name 'summary.json' ! -name 'SHA256SUMS' \
   -exec cp -l {} "$mutation/" \;
 cp "$out/extended_literal.snapshot.tsv" "$mutation/extended_literal.snapshot.tsv.replacement"
-sed -i 's/pg_qi.shadow_request_applied\ton/pg_qi.shadow_request_applied\toff/' \
+sed -i 's/pg_qi.shadow_request_applied\toff/pg_qi.shadow_request_applied\ton/' \
   "$mutation/extended_literal.snapshot.tsv.replacement"
 mv -f "$mutation/extended_literal.snapshot.tsv.replacement" \
   "$mutation/extended_literal.snapshot.tsv"

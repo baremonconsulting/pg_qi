@@ -183,6 +183,7 @@ int main(int argc, char **argv) {
     const char *conninfo = NULL, *case_root = NULL, *output_root = NULL;
     char conninfo_buffer[8193]; int conninfo_fd = -1;
     const char *mode = NULL; PGconn *conn = NULL; int i, case_fd = -1, output_fd = -1;
+    const char *plan_id;
     uint64_t deadline_ms = 0, cancel_deadline_ms = 0, max_requests = 0, request_count = 0, value;
     Limits base = {0};
     PlanSlot plans[MAX_PREPARED];
@@ -213,6 +214,7 @@ int main(int argc, char **argv) {
     if (i != argc || !conninfo || !case_root || !output_root || !mode || !deadline_ms || !cancel_deadline_ms || !max_requests ||
         !base.max_rows || !base.max_bytes || !base.max_columns || !base.max_field ||
         !base.max_spool || !base.max_messages) return 64;
+    plan_id = planning_id_setting(mode);
     case_fd = open_private_directory(case_root);
     output_fd = open_private_directory(output_root);
     if (case_fd < 0 || output_fd < 0) {
@@ -283,11 +285,11 @@ int main(int argc, char **argv) {
             if (strcmp(reason, "invalid_frame")) { }
             else if (!(sql = read_case_at(case_fd, sql_path)) ||
                      !digest_matches((unsigned char *)sql, strlen(sql), digest)) reason = "case_digest";
-            else if (!(before = show_scalar(conn, "pg_qi.shadow_decision_id",
+            else if (!(before = show_scalar(conn, plan_id,
                                              now_ms()+(int64_t)deadline_ms))) reason = "snapshot_before";
             else if (!PQsendPrepare(conn, prepared, sql, 0, NULL) ||
                      !command_result(conn, now_ms()+(int64_t)deadline_ms, &reason)) { }
-            else if (!write_snapshot(conn, snapshot_path, before,
+            else if (!write_snapshot(conn, snapshot_path, mode, before,
                                      now_ms()+(int64_t)deadline_ms)) reason = "snapshot_write";
             else if (fsync(output_fd)) reason = "snapshot_write";
             else {
@@ -344,7 +346,7 @@ int main(int argc, char **argv) {
         if (opcode == 1) sql = read_case_at(case_fd, sql_path);
         if (opcode == 1 && (!sql || !digest_matches((unsigned char *)sql, strlen(sql), digest))) reason = "case_digest";
         else if (!(spool = open_exclusive(spool_path))) reason = "spool_open";
-        else if (!(before = show_scalar(conn, "pg_qi.shadow_decision_id", now_ms()+(int64_t)deadline_ms))) reason = "snapshot_before";
+        else if (!(before = show_scalar(conn, plan_id, now_ms()+(int64_t)deadline_ms))) reason = "snapshot_before";
         else if ((request_deadline = now_ms() + (int64_t)deadline_ms,
                   interval_start(&limits),
                   !((opcode == 1 ? PQsendQueryParams(conn, sql, 0, NULL, NULL, NULL, NULL, 0) :
@@ -369,9 +371,9 @@ int main(int argc, char **argv) {
                     execution_state = "FAILED";
                     while ((tail = PQgetResult(conn)) != NULL) PQclear(tail);
                     transaction_aborted = PQtransactionStatus(conn) == PQTRANS_INERROR;
-                    after = show_scalar(conn, "pg_qi.shadow_decision_id",
+                    after = show_scalar(conn, plan_id,
                                         now_ms()+(int64_t)deadline_ms);
-                    if (after && write_snapshot(conn, snapshot_path, before,
+                    if (after && write_snapshot(conn, snapshot_path, mode, before,
                                                 now_ms()+(int64_t)deadline_ms)) {
                         int changed = strcmp(before, after) != 0;
                         int single_change = changed && decision_delta_is_one(before, after);
@@ -419,9 +421,9 @@ int main(int argc, char **argv) {
             } else {
                 interval_finish(&limits, 1);
                 execution_state = "COMPLETE";
-                after = show_scalar(conn, "pg_qi.shadow_decision_id",
+                after = show_scalar(conn, plan_id,
                                     now_ms()+(int64_t)deadline_ms);
-                if (!after || !write_snapshot(conn, snapshot_path, before, now_ms()+(int64_t)deadline_ms)) {
+                if (!after || !write_snapshot(conn, snapshot_path, mode, before, now_ms()+(int64_t)deadline_ms)) {
                     reason = "snapshot_write"; snapshot_state = "INCOMPLETE";
                 } else {
                     int changed = strcmp(before, after) != 0;

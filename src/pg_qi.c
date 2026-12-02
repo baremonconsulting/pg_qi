@@ -12,6 +12,8 @@
 
 #include "postgres.h"
 
+#include <limits.h>
+
 #include "executor/executor.h"
 #include "fmgr.h"
 #include "miscadmin.h"
@@ -60,6 +62,7 @@ static bool pg_qi_benchmark_collect = true;
 static qi_planner_fn_type previous_planner_hook = NULL;
 #if !PG_QI_TESTING
 static int pg_qi_shadow_planner_depth = 0;
+static int pg_qi_qualified_plan_id = 0;
 #endif
 
 static const struct config_enum_entry pg_qi_routing_mode_options[] = {
@@ -169,6 +172,12 @@ QI_PLANNER_PROTO(pg_qi_plan_qualified)
     /* A plan owned by another engine keeps no qualified carrier. */
     if (candidate != NIL && qi_select_route_planned_engine(plan) == NULL)
         qi_select_route_attach(candidate, plan);
+
+    /* A completed client plan is distinct from a portal execution receipt. */
+    if (pg_qi_qualified_plan_id < INT_MAX &&
+        qi_context_proven_for_routing(planner_hook == pg_qi_planner,
+                                      pg_qi_shadow_planner_depth, query_string))
+        pg_qi_qualified_plan_id++;
     return plan;
 }
 
@@ -518,7 +527,12 @@ _PG_init(void)
     qi_count_certificate_init();
     qi_snapshot_init_guc();
 
-#if PG_QI_TESTING
+#if !PG_QI_TESTING
+    DefineCustomIntVariable("pg_qi.qualified_plan_id",
+                            "Reports completed client plans in qualified mode for this backend.",
+                            NULL, &pg_qi_qualified_plan_id, 0, 0, INT_MAX, PGC_INTERNAL,
+                            GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, NULL);
+#else
     DefineCustomBoolVariable("pg_qi.spike_last_plan_has_duckdb_scan",
                              "Reports whether the last completed plan contained DuckDBScan.",
                              NULL,

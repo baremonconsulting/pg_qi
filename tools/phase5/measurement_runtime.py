@@ -18,15 +18,15 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 try:
-    from .contract_rules import (ContractError, MEASUREMENT_LIMITATIONS,
-        canonical_bytes, canonical_sha256, strict_load_bytes, validate_contract,
-        verify_artifact, verify_seal)
+    from .contract_rules import (ContractError, CURRENT_MEASUREMENT_VERSION,
+        MEASUREMENT_LIMITATIONS, MEASUREMENT_MODES, canonical_bytes, canonical_sha256,
+        measurement_contrasts, strict_load_bytes, validate_contract, verify_artifact, verify_seal)
     from .control_runtime import ResourcePolicy, StopController
     from .recovery_rehearsal import RehearsalError, validate_rehearsal_contracts
 except ImportError:  # direct script/tool execution
-    from contract_rules import (ContractError, MEASUREMENT_LIMITATIONS,
-        canonical_bytes, canonical_sha256, strict_load_bytes, validate_contract,
-        verify_artifact, verify_seal)
+    from contract_rules import (ContractError, CURRENT_MEASUREMENT_VERSION,
+        MEASUREMENT_LIMITATIONS, MEASUREMENT_MODES, canonical_bytes, canonical_sha256,
+        measurement_contrasts, strict_load_bytes, validate_contract, verify_artifact, verify_seal)
     from control_runtime import ResourcePolicy, StopController
     from recovery_rehearsal import RehearsalError, validate_rehearsal_contracts
 
@@ -545,6 +545,8 @@ class MeasurementRunner:
         if plan.get("contract_type") != "measurement_plan" or \
                 canonical_sha256(plan) != plan_sha256:
             raise MeasurementError("measurement_plan_digest_mismatch")
+        if plan["schema_version"] != CURRENT_MEASUREMENT_VERSION:
+            raise MeasurementError("historical_measurement_plan_is_read_only")
         try:
             validate_contract(scope)
         except ContractError as exc:
@@ -875,7 +877,8 @@ class MeasurementRunner:
     def _sample(self, ordinal: int, scenario: dict[str, Any], mode: str, phase: str,
                 block_index: int, order_index: int, slot: int,
                 receipt: dict[str, Any]) -> dict[str, Any]:
-        sample = {"schema_version": 1, "contract_type": "measurement_sample",
+        sample = {"schema_version": CURRENT_MEASUREMENT_VERSION,
+            "contract_type": "measurement_sample",
             "contract_id": f"{self.run_id}-sample-{ordinal:08d}",
             "scope_sha256": self.scope_sha256, "plan_sha256": self.plan_sha256,
             "run_id": self.run_id, "level": self._active_level,
@@ -950,8 +953,9 @@ class MeasurementRunner:
         measured = [item for item in samples if item["phase"] == "MEASURE"]
         groups: list[dict[str, Any]] = []
         minimum = self.plan["statistics"]["minimum_n"]
+        modes = MEASUREMENT_MODES[CURRENT_MEASUREMENT_VERSION]
         for scenario in self.plan["required_scenarios"]:
-            for mode in ("disabled", "off", "allowlist"):
+            for mode in modes:
                 subset = [item for item in measured if
                           item["scenario_id"] == scenario["scenario_id"] and item["mode"] == mode]
                 counts = {state.lower(): sum(item["terminal_state"] == state for item in subset)
@@ -979,17 +983,13 @@ class MeasurementRunner:
                     "p95_status": p95_status, "p99_status": p99_status,
                     "block_median_min_ns": min(block_medians) if block_medians else None,
                     "block_median_max_ns": max(block_medians) if block_medians else None})
-        by_group = {(item["scenario_id"], item["mode"]): item for item in groups}
+        medians = {(item["scenario_id"], item["mode"]): item["p50_ns"] for item in groups}
         contrasts = []
         for scenario in self.plan["required_scenarios"]:
-            disabled = by_group[(scenario["scenario_id"], "disabled")]["p50_ns"]
-            off = by_group[(scenario["scenario_id"], "off")]["p50_ns"]
-            allow = by_group[(scenario["scenario_id"], "allowlist")]["p50_ns"]
-            contrasts.append({"scenario_id": scenario["scenario_id"],
-                "extension_overhead_p50_ns": (off - disabled
-                    if off is not None and disabled is not None else None),
-                "routing_effect_p50_ns": (allow - off
-                    if allow is not None and off is not None else None)})
+            scenario_id = scenario["scenario_id"]
+            contrasts.append({"scenario_id": scenario_id,
+                **measurement_contrasts(CURRENT_MEASUREMENT_VERSION,
+                    {mode: medians[(scenario_id, mode)] for mode in modes})})
         failures = any(item["terminal_state"] != "PASS" or item["oracle_result"] != "PASS"
                        for item in samples)
         technical = "FAIL" if failures else "INCOMPLETE" if stopped or not retirement_ok else "PASS"
@@ -997,7 +997,8 @@ class MeasurementRunner:
                                          frequency_weights, baseline_weights)
         value = self._value_outcome(measured, coverage, technical,
                                     frequency_weights, baseline_weights)
-        report = {"schema_version": 1, "contract_type": "measurement_report",
+        report = {"schema_version": CURRENT_MEASUREMENT_VERSION,
+            "contract_type": "measurement_report",
             "contract_id": f"{self.run_id}-measurement-report",
             "scope_sha256": self.scope_sha256, "plan_sha256": self.plan_sha256,
             "run_id": self.run_id, "level": level,
@@ -1065,12 +1066,12 @@ class MeasurementRunner:
                         for item in measured if item["block_index"] == block and
                         item["scenario_id"] == scenario["scenario_id"] and
                         item["terminal_state"] == "PASS" and
-                        item["mode"] in {"off", "allowlist"}}
-                if set(pair) != {"off", "allowlist"} or pair["off"] <= 0:
+                        item["mode"] in {"off", "qualified"}}
+                if set(pair) != {"off", "qualified"} or pair["off"] <= 0:
                     return "INCONCLUSIVE"
                 weight = frequency[natural]
                 weighted_base += pair["off"] * weight
-                weighted_delta += (pair["off"] - pair["allowlist"]) * weight
+                weighted_delta += (pair["off"] - pair["qualified"]) * weight
             if weighted_base <= 0:
                 return "INCONCLUSIVE"
             block_improvements.append(weighted_delta * 10000 // weighted_base)

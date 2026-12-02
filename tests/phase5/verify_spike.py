@@ -133,6 +133,10 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def verify(root: Path) -> dict:
+    version_path = root / "protocol-evidence-version"
+    version = 2 if version_path.exists() else 1
+    if version == 2 and version_path.read_bytes() != b"2\n":
+        raise ValueError("unsupported protocol evidence version")
     cases = {p.stem: load_json(p) for p in root.glob("*.json")
              if p.name not in {"summary.json", "verification.json"}}
     cancel_blackhole = load_json(root / "cancel-blackhole.terminal")
@@ -192,7 +196,7 @@ def verify(root: Path) -> dict:
     if hang["elapsed_ms"] > 1000:
         raise ValueError("unresponsive child exceeded its supervisor envelope")
 
-    expected_snapshot = {
+    historical_snapshot = {
         "pg_qi.shadow_contract_version": "1",
         "pg_qi.shadow_context": "proven_client",
         "pg_qi.shadow_policy_intent": "request_delegation",
@@ -206,18 +210,45 @@ def verify(root: Path) -> dict:
         "pg_qi.shadow_request_applied": "on",
         "duckdb.force_execution": "off",
     }
+    shadow_snapshot = {
+        "pg_qi.routing_mode": "shadow",
+        "pg_qi.shadow_contract_version": "1",
+        "pg_qi.shadow_context": "proven_client",
+        "pg_qi.shadow_policy_intent": "pass_through",
+        "pg_qi.shadow_force_origin": "off",
+        "pg_qi.shadow_observed_engine": "unknown",
+        "pg_qi.shadow_request_applied": "off",
+        "duckdb.force_execution": "off",
+    }
     for name in ("extended_literal", "prepared_literal", "simple_literal"):
         observed = snapshot(root / f"{name}.snapshot.tsv")
-        if any(observed.get(key) != value for key, value in expected_snapshot.items()):
-            raise ValueError(f"{name}: verified snapshot mismatch")
-        if int(observed["pg_qi.shadow_decision_id"]) <= int(
-                observed["pg_qi.shadow_decision_id_before"]):
+        if version == 2 and name == "prepared_literal":
+            receipt = dict(item.split("=", 1) for item in
+                           observed["pg_qi.qualified_evidence"].split(";") if "=" in item)
+            if (observed["pg_qi.routing_mode"], observed["duckdb.force_execution"],
+                    receipt.get("engine")) != ("qualified", "off", "postgresql"):
+                raise ValueError(f"{name}: qualified native fallback snapshot mismatch")
+            plan_id = "pg_qi.qualified_plan_id"
+        else:
+            expected_snapshot = shadow_snapshot if version == 2 else historical_snapshot
+            if any(observed.get(key) != value for key, value in expected_snapshot.items()):
+                raise ValueError(f"{name}: verified snapshot mismatch")
+            plan_id = "pg_qi.shadow_decision_id"
+        delta = int(observed[plan_id]) - int(observed[f"{plan_id}_before"])
+        if delta < 1 or (version == 2 and delta != 1):
             raise ValueError(f"{name}: planning snapshot is not fresh")
 
     for mode in ("custom", "generic"):
         values = (root / f"parameter-{mode}.txt").read_text().splitlines()
-        if values[-3:] != ["rejected", "unsupported_parameter", "off"]:
-            raise ValueError(f"parameter-{mode}: conservative tuple mismatch")
+        if version == 1:
+            if values[-3:] != ["rejected", "unsupported_parameter", "off"]:
+                raise ValueError(f"parameter-{mode}: historical conservative tuple mismatch")
+        else:
+            fields = dict(item.split("=", 1) for item in values[-3].split(";"))
+            preflight = "preflight_passed" if mode == "custom" else "unbound_parameter"
+            if (values[-4] != "1" or values[-2:] != ["off", "off"] or
+                    fields.get("origin") != f"{mode}_bind" or fields.get("preflight") != preflight):
+                raise ValueError(f"parameter-{mode}: shadow observation mismatch")
 
     identity = (root / "lab-identity.tsv").read_text().splitlines()
     if not identity or not identity[0].startswith("16."):
@@ -233,7 +264,7 @@ def verify(root: Path) -> dict:
         raise ValueError("end-to-end false-PASS mutation proof is missing")
 
     summary = {
-        "schema_version": 1,
+        "schema_version": version,
         "result": "PASS",
         "postgresql_major": 16,
         "lab_profile": "disposable_synthetic",
