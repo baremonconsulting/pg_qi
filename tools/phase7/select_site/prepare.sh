@@ -41,7 +41,12 @@ mkdir -p "$variant/third_party"
     next="pg_duckdb.local_select.$(( ${current##*.} + 1 ))"
     sed -i "s/\"$current\"/\"$next\"/" "$variant/src/pgduckdb_local_read.cpp"
     diff -u "$provider/src/pgduckdb_local_read.cpp" "$variant/src/pgduckdb_local_read.cpp" >"$variant/attestation-change.diff" || true
-    make -C "$variant" PG_CONFIG="$pg_config" PG_DUCKDB_VERSION="$version" -j4 pg_duckdb.so >"$variant/build.log" 2>&1
+    build_options=("PG_CONFIG=$pg_config" "PG_DUCKDB_VERSION=$version")
+    if [ -n "${PG_DUCKDB_CC:-}" ] || [ -n "${PG_DUCKDB_CXX:-}" ]; then
+        build_options+=("CC=${PG_DUCKDB_CC:?Both provider compilers are required}"
+                       "CXX=${PG_DUCKDB_CXX:?Both provider compilers are required}")
+    fi
+    make -C "$variant" -j4 "${build_options[@]}" pg_duckdb.so >"$variant/build.log" 2>&1
     sha256sum -c "$variant/engine.sha256" >"$variant/engine-verified.txt"
     sha256sum "$variant/pg_duckdb.so" >"$variant/binaries.sha256"
 )

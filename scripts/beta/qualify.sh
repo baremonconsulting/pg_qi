@@ -57,8 +57,17 @@ bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
 bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
 
 if [ "${BETA_MEASURE:-0}" = 1 ]; then
-    measured=$(bash "$root/tools/phase7/select_site/prepare.sh" \
-        "$build/prefix" "$PG_DUCKDB_SOURCE" "$output/measure" 2>"$output/prepare-measurement.log")
+    provider_cc=$(sed -n 's/^pg_duckdb_cc=//p' "$build/manifest.txt")
+    provider_cxx=$(sed -n 's/^pg_duckdb_cxx=//p' "$build/manifest.txt")
+    {
+        test -n "$provider_cc"
+        test -n "$provider_cxx"
+        grep -Fx "pg_duckdb_cc_version=$("$provider_cc" --version | sed -n '1p')" "$build/manifest.txt"
+        grep -Fx "pg_duckdb_cxx_version=$("$provider_cxx" --version | sed -n '1p')" "$build/manifest.txt"
+    } >"$output/measurement-compilers.log" 2>&1
+    measured=$(PG_DUCKDB_CC="$provider_cc" PG_DUCKDB_CXX="$provider_cxx" \
+        bash "$root/tools/phase7/select_site/prepare.sh" "$build/prefix" "$PG_DUCKDB_SOURCE" \
+        "$output/measure" 2>"$output/prepare-measurement.log")
     printf '%s\n' "$measured" >"$output/measurement-directory.txt"
     bash "$measured/run-all.sh" >"$output/measurement.log" 2>&1
 fi
