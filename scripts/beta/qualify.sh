@@ -33,6 +33,23 @@ source "$root/.github/scripts/ci-postgresql-pin.sh" 18
 } >"$output/inputs.log" 2>&1
 cp "$build/manifest.txt" "$output/manifest.txt"
 
+sanitizer=$(sed -n 's/^sanitizer=//p' "$build/manifest.txt")
+case "$sanitizer" in
+    none) ;;
+    address)
+        export QI_SELECT_ADDRESS_BASELINE=postmaster
+        export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0:detect_stack_use_after_return=0}:abort_on_error=1:log_path=$output/sanitizer-logs/asan"
+        ;;
+    undefined)
+        export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1}:abort_on_error=1:halt_on_error=1:log_path=$output/sanitizer-logs/ubsan"
+        ;;
+    *) printf 'Unsupported sanitizer %s\n' "$sanitizer" >&2; exit 2 ;;
+esac
+if [ "$sanitizer" != none ]; then
+    mkdir "$output/sanitizer-logs"
+    cp "$build/sanitizer-coverage.txt" "$output/sanitizer-coverage.txt"
+fi
+
 pgbin=$("$PG_CONFIG" --bindir)
 (
     "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$output/install-data"
@@ -56,6 +73,14 @@ suite="$root/tests/phase7/select_carrier"
 bash "$suite/check.sh" "$output/carrier" >"$output/carrier.log" 2>&1
 bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
 bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
+
+if [ "$sanitizer" != none ]; then
+    report=$(find "$output/sanitizer-logs" -type f -size +0c -print -quit)
+    if [ -n "$report" ]; then
+        printf 'Sanitizer report %s\n' "$report" >&2
+        exit 1
+    fi
+fi
 
 if [ "${BETA_MEASURE:-0}" = 1 ]; then
     printf 'FAIL\n' >"$output/measurement.status"

@@ -34,17 +34,19 @@ command -v "$PG_DUCKDB_CC" >/dev/null
 command -v "$PG_DUCKDB_CXX" >/dev/null
 export PG_DUCKDB_VARIANT=qualified PG_DUCKDB_BUILD_MODE=prebuilt
 unset PG_DUCKDB_SANITIZER
+sanitizer_symbol=
 case "$sanitizer" in
     none) ;;
-    address|undefined)
+    address)
         export PG_DUCKDB_BUILD_MODE=source
         export DUCKDB_CC=$PG_DUCKDB_CC DUCKDB_CXX=$PG_DUCKDB_CXX
-        if [ "$sanitizer" = address ]; then
-            export PG_DUCKDB_SANITIZER=address
-            export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:detect_stack_use_after_return=0}
-        else
-            export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1:abort_on_error=1}
-        fi
+        export PG_DUCKDB_SANITIZER=address
+        export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:detect_stack_use_after_return=0}
+        sanitizer_symbol='__asan_report_(load|store)'
+        ;;
+    undefined)
+        export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1:abort_on_error=1}
+        sanitizer_symbol='__ubsan_handle_'
         ;;
     *) printf 'Unsupported sanitizer %s\n' "$sanitizer" >&2; exit 2 ;;
 esac
@@ -68,6 +70,25 @@ pgbin=$("$PG_CONFIG" --bindir)
 pglib=$("$PG_CONFIG" --pkglibdir)
 [[ $pgbin == "$PG_SOURCE_PREFIX/"* && $pglib == "$PG_SOURCE_PREFIX/"* ]]
 libraries=("$pglib/pg_qi.so" "$pglib/pg_duckdb.so" "$pglib/libduckdb.so")
+if [ -n "$sanitizer_symbol" ]; then
+    verify_instrumentation() {
+        local label=$1 path=$2 symbols="$output/logs/$1-sanitizer-imports.txt"
+        nm --undefined-only "$path" >"$symbols"
+        grep -Eq "$sanitizer_symbol" "$symbols"
+        printf '%s=%s\n' "$label" "$sanitizer"
+    }
+    {
+        verify_instrumentation postgres "$RUNNER_TEMP/postgresql-18-build/src/backend/executor/execMain.o"
+        verify_instrumentation pg_qi "$pglib/pg_qi.so"
+        verify_instrumentation pg_duckdb "$pglib/pg_duckdb.so"
+        verify_instrumentation auto_explain "$pglib/auto_explain.so"
+        if [ "$sanitizer" = address ]; then
+            verify_instrumentation duckdb "$pglib/libduckdb.so"
+        else
+            printf 'duckdb=prebuilt\n'
+        fi
+    } >"$output/sanitizer-coverage.txt"
+fi
 (
     cd "$output"
     sha256sum "${pgbin#"$output/"}/postgres" "${pglib#"$output/"}/"{pg_qi.so,pg_duckdb.so,libduckdb.so,auto_explain.so}

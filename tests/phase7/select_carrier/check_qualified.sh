@@ -366,7 +366,7 @@ print("Nested routing audit identifies each user statement and omits provider-in
 PY
 # auto_explain loaded before pg_qi and logging every statement. A delegated materialisation runs DuckDB's PostgreSQL
 # scan inside pg_qi's ExecutorRun hook, before auto_explain's, so auto_explain logs that scan as a top-level
-# statement, and its ExecutorEnd reads the scan's query text. ASan in the address job checks that the text is live.
+# statement, and its ExecutorEnd reads the scan's query text.
 "$pgbin/pg_ctl" -D "$output/data" -m fast -w stop >>"$output/cleanup.log"
 (ulimit -v "$address_limit_kb" && "$pgbin/pg_ctl" -D "$output/data" -l "$output/explained.log" -w start \
     -o "-k $output/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c shared_preload_libraries=auto_explain,pg_duckdb,$output/pg_qi_select_site_lab,pg_qi -c auto_explain.log_min_duration=0 -c qi_select_test.address_baseline_mb=$baseline_mb -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c duckdb.threads=1 -c duckdb.async_threads=0 -c duckdb.max_memory=768 -c duckdb.max_workers_per_postgres_scan=0 -c duckdb.max_temp_directory_size=512MB -c duckdb.postgres_role=qi_duckdb_users")
@@ -375,17 +375,23 @@ SET default_transaction_read_only = on;
 SET pg_qi.routing_mode = qualified;
 SELECT count(*) FROM cap_left WHERE k >= 2;
 SHOW pg_qi.qualified_evidence;
+SET default_transaction_read_only = off;
+SELECT k FROM cap_left WHERE k = 1 FOR SHARE;
+SHOW pg_qi.qualified_evidence;
 SQL
 python3 - "$output/explained.txt" "$output/explained.log" <<'PY'
 import sys
 from pathlib import Path
 
-count, audit = Path(sys.argv[1]).read_text().splitlines()
+count, audit, locked_key, native = Path(sys.argv[1]).read_text().splitlines()
 facts = dict(field.split("=", 1) for field in audit.split(";"))
-assert count == "4" and (facts["engine"], facts["delivery"]) == ("duckdb", "materialized"), (count, facts)
+assert count == "4" and (facts["engine"], facts["delivery"], facts["provider_scans"]) == (
+    "duckdb", "materialized", "1"), (count, facts)
+assert locked_key == "1" and native == "not_observed;reason=side_effects;engine=postgresql", (locked_key, native)
 texts = [line.split("Query Text: ", 1)[1] for line in Path(sys.argv[2]).read_text().splitlines()
          if "Query Text: " in line]
-scans = [text for text in texts if text != "SELECT count(*) FROM cap_left WHERE k >= 2;" and "cap_left" in text]
+client_queries = {"SELECT count(*) FROM cap_left WHERE k >= 2;", "SELECT k FROM cap_left WHERE k = 1 FOR SHARE;"}
+scans = [text for text in texts if text not in client_queries and "cap_left" in text]
 assert scans and all(text.isprintable() and text.startswith("SELECT ") for text in scans), texts
 print("auto_explain logs DuckDB's scan of a delegated read with its query text")
 PY
