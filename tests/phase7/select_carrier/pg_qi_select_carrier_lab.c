@@ -731,7 +731,7 @@ _PG_init(void)
                              NULL, NULL, NULL);
     DefineCustomStringVariable("pg_qi_carrier_lab.last_start", NULL, NULL,
                                &last_start_placeholder, "", PGC_INTERNAL,
-                               GUC_NO_SHOW_ALL, NULL, NULL, show_last_start);
+                               GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, show_last_start);
 #if PG_QI_LAB_PREVIEW
     DefineCustomBoolVariable("pg_qi_carrier_lab.preview", NULL, NULL,
                              &preview_enabled, false, PGC_SUSET, 0,
@@ -759,10 +759,10 @@ _PG_init(void)
                              NULL, NULL, NULL);
     DefineCustomStringVariable("pg_qi_carrier_lab.last_preview", NULL, NULL,
                                &preview_receipt_placeholder, "", PGC_INTERNAL,
-                               GUC_NO_SHOW_ALL, NULL, NULL, show_preview_receipt);
+                               GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, show_preview_receipt);
     DefineCustomStringVariable("pg_qi_carrier_lab.last_adoption", NULL, NULL,
                                &adoption_receipt_placeholder, "", PGC_INTERNAL,
-                               GUC_NO_SHOW_ALL, NULL, NULL, show_adoption_receipt);
+                               GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE, NULL, NULL, show_adoption_receipt);
     previous_utility = ProcessUtility_hook;
     ProcessUtility_hook = carrier_utility;
 #endif
