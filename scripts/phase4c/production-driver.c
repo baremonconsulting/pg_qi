@@ -86,7 +86,7 @@ static void snapshot(PGconn *c, FILE *out, const char *case_id)
         "pg_qi.shadow_classifier_reason", "pg_qi.shadow_observed_engine",
         "pg_qi.shadow_verification", "pg_qi.shadow_request_applied",
         "pg_qi.shadow_p0_facts_state", "pg_qi.shadow_p0_facts_reason",
-        "duckdb.force_execution"
+        "duckdb.force_execution", "pg_qi.routing_mode"
     };
     size_t i;
     for (i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
@@ -95,6 +95,21 @@ static void snapshot(PGconn *c, FILE *out, const char *case_id)
         fprintf(out, "snapshot\t%s\t%s\t%s\n", case_id, fields[i], value);
         free(value);
     }
+}
+
+static void qualified_native_snapshot(PGconn *c, FILE *out, const char *case_id)
+{
+    char *receipt = show_value(c, "pg_qi.qualified_evidence");
+    char *plan = show_value(c, "pg_qi.qualified_plan_id");
+    const char *engine_field = strstr(receipt, ";engine=postgresql");
+
+    if (!engine_field || strcspn(engine_field + 1, ";") != strlen("engine=postgresql"))
+        fail(c, NULL, "qualified stock engine is not verified PostgreSQL");
+    expect_show(c, "duckdb.force_execution", "off");
+    fprintf(out, "snapshot\t%s\tpg_qi.qualified_evidence\t%s\n", case_id, receipt);
+    fprintf(out, "snapshot\t%s\tpg_qi.qualified_plan_id\t%s\n", case_id, plan);
+    free(plan);
+    free(receipt);
 }
 
 static void case_pass(FILE *out, const char *case_id, const char *detail)
@@ -139,8 +154,7 @@ static void parameter_case(PGconn *c, FILE *out, const char *case_id,
     PQclear(r);
     expect_show(c, "pg_qi.shadow_request_applied", "off");
     snapshot(c, out, case_id);
-    case_pass(out, case_id,
-              "the extended-protocol query with parameters remained conservative");
+    case_pass(out, case_id, "the extended-protocol query returned its native result under shadow");
     { char deallocate[96]; snprintf(deallocate, sizeof(deallocate), "DEALLOCATE %s", case_id); command(c, deallocate); }
 }
 
@@ -152,7 +166,7 @@ static void negative_case(PGconn *c, FILE *out, const char *case_id,
     expect_show(c, "pg_qi.shadow_request_applied", "off");
     expect_show(c, "duckdb.force_execution", "off");
     snapshot(c, out, case_id);
-    case_pass(out, case_id, "production classifier/context rejected delegation");
+    case_pass(out, case_id, "shadow passed through without a request or force change");
 }
 
 static uint64_t elapsed_us(struct timespec a, struct timespec b)
@@ -163,8 +177,8 @@ static uint64_t elapsed_us(struct timespec a, struct timespec b)
 
 static void set_mode(PGconn *c, const char *mode)
 {
-    if (!strcmp(mode, "allowlist")) { command(c, "SET pg_qi.enabled=on"); command(c, "SET pg_qi.routing_mode=allowlist"); }
-    else if (!strcmp(mode, "shadow_p0")) { command(c, "SET pg_qi.enabled=on"); command(c, "SET pg_qi.routing_mode=shadow_p0"); }
+    if (!strcmp(mode, "qualified")) { command(c, "SET pg_qi.enabled=on"); command(c, "SET pg_qi.routing_mode=qualified"); }
+    else if (!strcmp(mode, "shadow")) { command(c, "SET pg_qi.enabled=on"); command(c, "SET pg_qi.routing_mode=shadow"); }
     else if (!strcmp(mode, "off")) { command(c, "SET pg_qi.enabled=on"); command(c, "SET pg_qi.routing_mode=off"); }
     else if (!strcmp(mode, "disabled")) { command(c, "SET pg_qi.routing_mode=off"); command(c, "SET pg_qi.enabled=off"); }
     else fail(c, NULL, "invalid mode");
@@ -176,21 +190,26 @@ static void smoke(PGconn *c, FILE *out)
     char *before, *after, *prepared_id, *reuse_id;
     command(c, "SET statement_timeout='30s'");
     fprintf(out, "record\tcase\tfield\tvalue\n");
-    set_mode(c, "allowlist");
+    fprintf(out, "info\tcontract\tversion\t2\n");
+    set_mode(c, "shadow");
     r = run(c, "SELECT id,v FROM qi_pilot_t WHERE v = 1", PGRES_TUPLES_OK);
     validate_rows(c, r); PQclear(r);
-    expect_show(c, "pg_qi.shadow_reason", "delegation_verified");
-    expect_show(c, "pg_qi.shadow_request_applied", "on");
-    expect_show(c, "pg_qi.shadow_observed_engine", "duckdb");
-    expect_show(c, "pg_qi.shadow_verification", "verified");
+    expect_show(c, "pg_qi.shadow_reason", "decision_only");
+    expect_show(c, "pg_qi.shadow_request_applied", "off");
+    expect_show(c, "pg_qi.shadow_observed_engine", "unknown");
     expect_show(c, "pg_qi.shadow_context", "proven_client");
-    expect_show(c, "pg_qi.shadow_policy_intent", "request_delegation");
-    expect_show(c, "pg_qi.shadow_force_origin", "qi_stack");
+    expect_show(c, "pg_qi.shadow_policy_intent", "pass_through");
+    expect_show(c, "pg_qi.shadow_force_origin", "off");
     expect_show(c, "pg_qi.shadow_classifier_status", "candidate");
     expect_show(c, "duckdb.force_execution", "off");
     before = show_value(c, "pg_qi.shadow_decision_id");
     snapshot(c, out, "eligible_literal");
-    case_pass(out, "eligible_literal", "verified DuckDB request and exact result multiset");
+    set_mode(c, "qualified");
+    r = run(c, "SELECT id,v FROM qi_pilot_t WHERE v = 1", PGRES_TUPLES_OK);
+    validate_rows(c, r); PQclear(r);
+    qualified_native_snapshot(c, out, "eligible_literal");
+    case_pass(out, "eligible_literal", "shadow observed the native result and qualified with stock provider stayed native");
+    set_mode(c, "shadow");
 
     parameter_case(c, out, "parameter_custom", "force_custom_plan");
     parameter_case(c, out, "parameter_generic", "force_generic_plan");
@@ -203,7 +222,7 @@ static void smoke(PGconn *c, FILE *out)
     if (PQresultStatus(r) != PGRES_TUPLES_OK) fail(c, r, "execute reuse");
     validate_rows(c, r);
     PQclear(r);
-    expect_show(c, "pg_qi.shadow_request_applied", "on");
+    expect_show(c, "pg_qi.shadow_request_applied", "off");
     prepared_id = show_value(c, "pg_qi.shadow_decision_id");
     r = PQexecPrepared(c, "pgqi4c_reuse", 0, NULL, NULL, NULL, 0);
     if (PQresultStatus(r) != PGRES_TUPLES_OK) fail(c, r, "execute cached reuse");
@@ -212,7 +231,7 @@ static void smoke(PGconn *c, FILE *out)
     reuse_id = show_value(c, "pg_qi.shadow_decision_id");
     if (strcmp(prepared_id, reuse_id)) fail(c, NULL, "cached execution changed decision id");
     snapshot(c, out, "prepared_reuse");
-    case_pass(out, "prepared_reuse", "delegated cached execution retained completed decision id");
+    case_pass(out, "prepared_reuse", "native cached execution retained the completed shadow decision id");
     free(prepared_id); free(reuse_id);
 
     command(c, "ALTER TABLE qi_pilot_t ALTER COLUMN nullable SET DEFAULT 0");
@@ -222,10 +241,9 @@ static void smoke(PGconn *c, FILE *out)
     validate_rows(c, r); PQclear(r);
     prepared_id = show_value(c, "pg_qi.shadow_decision_id");
     if (!strcmp(prepared_id, reuse_id)) fail(c, NULL, "invalidated plan did not publish a new decision");
-    expect_show(c, "pg_qi.shadow_request_applied", "on");
-    expect_show(c, "pg_qi.shadow_verification", "verified");
+    expect_show(c, "pg_qi.shadow_request_applied", "off");
     snapshot(c, out, "prepared_invalidation");
-    case_pass(out, "prepared_invalidation", "invalidated prepared statement replanned and delegated safely");
+    case_pass(out, "prepared_invalidation", "invalidated prepared statement produced a fresh shadow observation");
     command(c, "DEALLOCATE pgqi4c_reuse");
 
     free(prepared_id); free(reuse_id);
@@ -255,7 +273,7 @@ static void smoke(PGconn *c, FILE *out)
         case_not_run(out, "foreign_relation_rejected", "file_fdw is unavailable in this PostgreSQL installation");
     command(c, "SET ROLE qi_pilot_role");
     negative_case(c, out, "rls_ordinary_role_rejected", "SELECT id FROM qi_pilot_rls WHERE id=1");
-    r = PQexec(c, "SET pg_qi.routing_mode=allowlist");
+    r = PQexec(c, "SET pg_qi.routing_mode=qualified");
     if (PQresultStatus(r) != PGRES_FATAL_ERROR || !PQresultErrorField(r, PG_DIAG_SQLSTATE) ||
         strcmp(PQresultErrorField(r, PG_DIAG_SQLSTATE), "42501"))
         fail(c, r, "ordinary role routing control");
@@ -284,21 +302,25 @@ static void benchmark(PGconn *c, FILE *out, const char *mode, long warmup, long 
 {
     long i;
     PGresult *r;
-    char *shadow_before = NULL;
-    char *shadow_after = NULL;
-    long shadow_before_id = 0;
-    long shadow_after_id = 0;
-    char *end = NULL;
+    const char *counter = NULL;
+    const char *label = NULL;
+    char *before = NULL;
+
+    if (!strcmp(mode, "shadow"))
+    {
+        counter = "pg_qi.shadow_decision_id";
+        label = "shadow_decision";
+    }
+    else if (!strcmp(mode, "qualified"))
+    {
+        counter = "pg_qi.qualified_plan_id";
+        label = "qualified_plan";
+    }
     set_mode(c, mode);
     command(c, "SET statement_timeout='30s'");
     for (i=0; i<warmup; i++) { r=run(c,"SELECT id,v FROM qi_pilot_t WHERE v = 1",PGRES_TUPLES_OK); validate_rows(c,r); PQclear(r); }
-    if (!strcmp(mode, "shadow_p0"))
-    {
-        shadow_before = show_value(c, "pg_qi.shadow_decision_id");
-        errno = 0;
-        shadow_before_id = strtol(shadow_before, &end, 10);
-        if (errno || !end || *end) fail(c, NULL, "invalid pre-benchmark decision id");
-    }
+    if (counter)
+        before = show_value(c, counter);
     fprintf(out, "sample\tlatency_us\n");
     for (i=0; i<samples; i++) {
         struct timespec a,b;
@@ -308,28 +330,26 @@ static void benchmark(PGconn *c, FILE *out, const char *mode, long warmup, long 
         validate_rows(c,r); PQclear(r);
         fprintf(out, "%ld\t%llu\n", i+1, (unsigned long long)elapsed_us(a,b));
     }
-    if (!strcmp(mode,"allowlist")) { expect_show(c,"pg_qi.shadow_reason","delegation_verified"); expect_show(c,"pg_qi.shadow_request_applied","on"); }
-    else {
-        expect_show(c,"pg_qi.shadow_request_applied","off");
-        if (!strcmp(mode,"shadow_p0"))
-        {
-            shadow_after = show_value(c, "pg_qi.shadow_decision_id");
-            errno = 0;
-            shadow_after_id = strtol(shadow_after, &end, 10);
-            if (errno || !end || *end || shadow_after_id - shadow_before_id != samples)
-                fail(c, NULL, "timed shadow decisions did not match sample count");
-            expect_show(c,"pg_qi.routing_mode","shadow_p0");
-            expect_show(c,"pg_qi.shadow_reason","decision_only");
-            expect_show(c,"pg_qi.shadow_p0_facts_state","unknown");
-            expect_show(c,"pg_qi.shadow_p0_facts_reason","unsupported_shape");
-            fprintf(out, "info\tshadow_decision_before\t%s\ninfo\tshadow_decision_after\t%s\n",
-                    shadow_before, shadow_after);
-            free(shadow_before);
-            free(shadow_after);
-        }
+    expect_show(c, "pg_qi.routing_mode", mode);
+    expect_show(c, "pg_qi.shadow_request_applied", "off");
+    expect_show(c, "duckdb.force_execution", "off");
+    if (!strcmp(mode, "shadow"))
+    {
+        expect_show(c, "pg_qi.shadow_reason", "decision_only");
+        expect_show(c, "pg_qi.shadow_p0_facts_state", "unknown");
+        expect_show(c, "pg_qi.shadow_p0_facts_reason", "unsupported_shape");
+    }
+    if (counter)
+    {
+        char *after = show_value(c, counter);
+        fprintf(out, "info\t%s_before\t%s\ninfo\t%s_after\t%s\n", label, before, label, after);
+        free(before);
+        free(after);
     }
     fprintf(out, "info\tmode\t%s\ninfo\twarmup\t%ld\ninfo\tsamples\t%ld\n", mode, warmup, samples);
     snapshot(c, out, mode);
+    if (!strcmp(mode, "qualified"))
+        qualified_native_snapshot(c, out, mode);
 }
 
 static void rollback_probe(PGconn *c, FILE *out)
@@ -337,14 +357,15 @@ static void rollback_probe(PGconn *c, FILE *out)
     PGresult *r;
     char *planned_id, *cached_id;
     command(c, "SET statement_timeout='30s'");
-    set_mode(c, "allowlist");
+    set_mode(c, "qualified");
     r = PQprepare(c, "pgqi4c_cached", "SELECT id FROM qi_pilot_t WHERE id=1", 0, NULL);
     if (PQresultStatus(r) != PGRES_COMMAND_OK) fail(c, r, "rollback prepare");
     PQclear(r);
     r = PQexecPrepared(c, "pgqi4c_cached", 0, NULL, NULL, NULL, 0);
     if (PQresultStatus(r) != PGRES_TUPLES_OK || PQntuples(r) != 1 || strcmp(PQgetvalue(r, 0, 0), "1")) fail(c, r, "rollback initial execute");
     PQclear(r);
-    expect_show(c, "pg_qi.shadow_request_applied", "on");
+    snapshot(c, out, "cached_initial_qualified");
+    qualified_native_snapshot(c, out, "cached_initial_qualified");
     planned_id = show_value(c, "pg_qi.shadow_decision_id");
     set_mode(c, "off");
     r = PQexecPrepared(c, "pgqi4c_cached", 0, NULL, NULL, NULL, 0);
@@ -352,6 +373,8 @@ static void rollback_probe(PGconn *c, FILE *out)
     PQclear(r);
     cached_id = show_value(c, "pg_qi.shadow_decision_id");
     if (strcmp(planned_id, cached_id)) fail(c, NULL, "cached plan unexpectedly replanned");
+    expect_show(c, "pg_qi.routing_mode", "off");
+    expect_show(c, "pg_qi.shadow_request_applied", "off");
     snapshot(c, out, "cached_after_disable");
     command(c, "DEALLOCATE pgqi4c_cached");
     r = run(c, "SELECT id FROM qi_pilot_t WHERE id=2", PGRES_TUPLES_OK);
@@ -370,7 +393,7 @@ static void rollback_probe(PGconn *c, FILE *out)
     snapshot(c, out, "external_force");
     command(c, "SET duckdb.force_execution=off");
     expect_show(c, "duckdb.force_execution", "off");
-    case_pass(out, "rollback_reconnect", "cached-plan limit, fresh disable and external force separation verified");
+    case_pass(out, "rollback_reconnect", "qualified to off, cached and fresh native results, external force preserved");
     free(planned_id); free(cached_id);
 }
 

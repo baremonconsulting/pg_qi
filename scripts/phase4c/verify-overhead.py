@@ -18,7 +18,15 @@ expected = int(sys.argv[2])
 if expected < 1:
     fail("expected sample count must be positive")
 
-expected_modes = ("disabled", "off", "shadow_p0", "allowlist")
+version_path = root / "benchmark-schema-version"
+current = version_path.exists()
+if current and version_path.read_bytes() != b"2\n":
+    fail("unsupported benchmark evidence version")
+expected_modes = (("off", "shadow", "qualified") if current else
+                  ("disabled", "off", "shadow_p0", "allowlist"))
+shadow_mode = "shadow" if current else "shadow_p0"
+
+
 def physical_lines(path):
     payload = path.read_bytes()
     if not payload.endswith(b"\n") or payload.endswith(b"\n\n"):
@@ -82,18 +90,22 @@ for mode in expected_modes:
     if not re.fullmatch(r"0|[1-9][0-9]*", metadata.get("warmup", "")):
         fail(f"{mode} warmup metadata is invalid")
     expected_keys = {"mode", "warmup", "samples"}
-    if mode == "shadow_p0":
-        expected_keys |= {"shadow_decision_before", "shadow_decision_after"}
-        try:
-            before_text = metadata["shadow_decision_before"]
-            after_text = metadata["shadow_decision_after"]
-            if not re.fullmatch(r"0|[1-9][0-9]*", before_text) or not re.fullmatch(r"0|[1-9][0-9]*", after_text):
-                fail("shadow_p0 decision metadata is invalid")
-            decision_delta = int(after_text) - int(before_text)
-        except (KeyError, ValueError):
-            fail("shadow_p0 decision metadata is invalid")
-        if decision_delta != expected:
-            fail("shadow_p0 decision delta does not match sample count")
+    counter = None
+    if mode == shadow_mode:
+        counter = ("shadow_decision", "pg_qi.shadow_decision_id")
+    elif current and mode == "qualified":
+        counter = ("qualified_plan", "pg_qi.qualified_plan_id")
+    if counter:
+        label, setting = counter
+        expected_keys |= {f"{label}_before", f"{label}_after"}
+        before_text = metadata.get(f"{label}_before", "")
+        after_text = metadata.get(f"{label}_after", "")
+        if any(not re.fullmatch(r"0|[1-9][0-9]*", text) for text in (before_text, after_text)):
+            fail(f"{mode} decision metadata is invalid")
+        if int(after_text) - int(before_text) != expected:
+            fail(f"{mode} decision delta does not match sample count")
+        if current and snapshots.get(setting) != after_text:
+            fail(f"{mode} snapshot counter differs from the measured sample range")
     if set(metadata) != expected_keys:
         fail(f"{mode} metadata fields are not exact")
     expected_snapshot_keys = {
@@ -105,11 +117,22 @@ for mode in expected_modes:
         "pg_qi.shadow_p0_facts_state", "pg_qi.shadow_p0_facts_reason",
         "duckdb.force_execution",
     }
+    if current:
+        expected_snapshot_keys.add("pg_qi.routing_mode")
+        if (snapshots.get("pg_qi.routing_mode"), snapshots.get("duckdb.force_execution"),
+                snapshots.get("pg_qi.shadow_request_applied")) != (mode, "off", "off"):
+            fail(f"{mode} effective mode, force or shadow request is inconsistent")
+        if mode == "qualified":
+            expected_snapshot_keys |= {"pg_qi.qualified_plan_id", "pg_qi.qualified_evidence"}
+            receipt = snapshots.get("pg_qi.qualified_evidence", "").split(";")
+            engines = [field for field in receipt if field.startswith("engine=")]
+            if engines != ["engine=postgresql"] or "reason=selected" in receipt:
+                fail("qualified stock engine is not verified PostgreSQL")
     if set(snapshots) != expected_snapshot_keys:
         fail(f"{mode} snapshot fields are not exact")
-    if mode == "shadow_p0" and (snapshots["pg_qi.shadow_p0_facts_state"] != "unknown" or
+    if mode == shadow_mode and (snapshots["pg_qi.shadow_p0_facts_state"] != "unknown" or
                                 snapshots["pg_qi.shadow_p0_facts_reason"] != "unsupported_shape"):
-        fail("shadow_p0 observer facts do not match the measured query")
+        fail(f"{shadow_mode} observer facts do not match the measured query")
     ordered = sorted(timings)
     observed = {
         key: ordered[math.ceil(expected * percentile / 100) - 1]
@@ -124,9 +147,9 @@ if not math.isfinite(ratio) or ratio < 1 or slack < 0:
     fail("invalid bound configuration")
 for percentile in ("p50_us", "p95_us"):
     baseline = summary["off"][percentile]
-    observed = summary["shadow_p0"][percentile]
+    observed = summary[shadow_mode][percentile]
     limit = int(baseline * ratio + slack)
     if observed > limit:
-        fail(f"shadow_p0 {percentile} {observed} exceeds bound {limit} (off={baseline})")
-    print(f"PASS {percentile} off={baseline} shadow_p0={observed} limit={limit}")
+        fail(f"{shadow_mode} {percentile} {observed} exceeds bound {limit} (off={baseline})")
+    print(f"PASS {percentile} off={baseline} {shadow_mode}={observed} limit={limit}")
 print("p99 is evidence-only and is not a shared-runner acceptance threshold")
