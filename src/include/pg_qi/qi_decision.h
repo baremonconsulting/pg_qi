@@ -7,9 +7,7 @@
 #define PG_QI_QI_DECISION_H
 
 #include "postgres.h"
-#include "pg_qi/qi_classify.h"
 #include "pg_qi/qi_delegation.h"
-#include "pg_qi/qi_eligibility.h"
 
 typedef enum QiShadowContext
 {
@@ -38,13 +36,8 @@ typedef enum QiShadowReason
     QI_SHADOW_CONTEXT_NESTED_REASON,
     QI_SHADOW_FORCE_EXTERNAL,
     QI_SHADOW_CLASSIFIER_REJECTED_REASON,
-    QI_SHADOW_POLICY_MISSING,
     QI_SHADOW_CONTEXT_UNPROVED_REASON,
-    QI_SHADOW_STATE_POISONED,
-    QI_SHADOW_DECISION_ONLY,
-    QI_SHADOW_DELEGATION_REQUESTED,
-    QI_SHADOW_DELEGATION_DECLINED,
-    QI_SHADOW_DELEGATION_VERIFIED
+    QI_SHADOW_DECISION_ONLY
 } QiShadowReason;
 
 typedef enum QiShadowEngine
@@ -68,14 +61,11 @@ typedef enum QiShadowObservation
 
 extern void qi_shadow_init_gucs(void);
 extern void qi_shadow_publish(QiShadowContext context,
-                              QiPolicyIntent policy_intent,
                               QiForceOrigin force_origin,
                               QiShadowClassifierStatus classifier_status,
-                              QiEligibilityResult eligibility,
                               QiShadowReason reason,
                               QiShadowEngine observed_engine,
                               QiVerification verification,
-                              QiShadowObservation observation,
-                              bool request_applied);
+                              QiShadowObservation observation);
 
 #endif /* PG_QI_QI_DECISION_H */

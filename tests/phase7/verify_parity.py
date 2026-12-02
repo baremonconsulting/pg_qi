@@ -63,8 +63,10 @@ def verify_results(off_path: str | Path, shadow_path: str | Path) -> None:
 
     def normalized(lines: list[str]) -> list[str]:
         lines = _drop_blocks(lines, ("ACTUAL_MODE",), 3, exact=True)
-        lines = _drop_blocks(lines, ("V2_BEFORE", "V2_AFTER"), 3, exact=True)
-        lines = _drop_blocks(lines, ("V2_BEFORE_CASE_", "V2_AFTER_CASE_"), 3)
+        lines = _drop_blocks(lines, ("V2_BEFORE", "V2_AFTER",
+                                     "SNAPSHOT_BEFORE", "SNAPSHOT_AFTER"), 3, exact=True)
+        lines = _drop_blocks(lines, ("V2_BEFORE_CASE_", "V2_AFTER_CASE_",
+                                     "SNAPSHOT_BEFORE_CASE_", "SNAPSHOT_AFTER_CASE_"), 3)
         begin, end = lines.index("MULTISET_BEGIN"), lines.index("MULTISET_END")
         return lines[:begin] + lines[end + 1 :]
 
@@ -94,25 +96,35 @@ def verify_case_snapshots(lines: list[str]) -> None:
 
     tools = Path(__file__).resolve().parents[2] / "tools/phase7"
     sys.path.insert(0, str(tools))
-    from decision_snapshot import parse_v2
+    from decision_snapshot import parse_v2, parse_v3
+
+    current = any(line.startswith("SNAPSHOT_BEFORE_CASE_") for line in lines)
+    if current and any(line.startswith("V2_BEFORE_CASE_") for line in lines):
+        raise ValueError("mixed snapshot receipt versions")
+    marker_prefix = "SNAPSHOT" if current else "V2"
+    envelope_prefix = "v=3;" if current else "v=2;"
+    parse_decision = parse_v3 if current else parse_v2
+    mode = "shadow" if current else "shadow_p0"
+    p0_field = "legacy_p0.facts" if current else "p0"
+    reason_field = "legacy_p0.reason" if current else "p0_reason"
 
     def snapshot(marker: str) -> dict[str, str]:
         start = lines.index(marker)
         encoded = next(
-            line for line in lines[start + 1 : start + 5] if line.startswith("v=2;")
+            line for line in lines[start + 1 : start + 5] if line.startswith(envelope_prefix)
         )
-        return parse_v2(encoded)
+        return parse_decision(encoded)
 
     for case, (p0, reason, delta) in CASE_EXPECTED.items():
-        before = snapshot("V2_BEFORE_CASE_" + case)
-        after = snapshot("V2_AFTER_CASE_" + case)
-        if after["s"] != "complete" or after["mode"] != "shadow_p0":
+        before = snapshot(marker_prefix + "_BEFORE_CASE_" + case)
+        after = snapshot(marker_prefix + "_AFTER_CASE_" + case)
+        if after["s"] != "complete" or after["mode"] != mode:
             raise ValueError(f"{case}: incomplete or wrong-mode snapshot")
         if (after["cid"], after["g"]) != (before["cid"], before["g"]):
             raise ValueError(f"{case}: snapshot identity changed")
         if int(after["e"]) != int(before["e"]) + delta:
             raise ValueError(f"{case}: unexpected decision-event transition")
-        if (after["p0"], after["p0_reason"]) != (p0, reason):
+        if (after[p0_field], after[reason_field]) != (p0, reason):
             raise ValueError(f"{case}: unexpected observer facts")
         if delta == 0 and after != before:
             raise ValueError(f"{case}: retained snapshot changed")

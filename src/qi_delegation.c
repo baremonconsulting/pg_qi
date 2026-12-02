@@ -23,6 +23,7 @@
 
 #define QI_FORCE_GUC "duckdb.force_execution"
 
+#if PG_QI_TESTING
 typedef struct QiBackendState
 {
     QiDelegationFrame   frames[QI_MAX_DELEGATION_FRAMES];
@@ -311,12 +312,6 @@ qi_current_force_origin(void)
     return enabled ? QI_FORCE_EXTERNAL : QI_FORCE_OFF;
 }
 
-int
-qi_delegation_depth(void)
-{
-    return qi_backend_state.depth;
-}
-
 bool
 qi_delegation_state_poisoned(void)
 {
@@ -392,13 +387,6 @@ qi_record_planner_timing(uint64 elapsed_us)
 void
 qi_preflight_force_execution(void)
 {
-#if !PG_QI_TESTING
-    /* The legacy force modes need this provider. Qualified SELECT does not. */
-    if (GetConfigOption(QI_FORCE_GUC, true, false) == NULL ||
-        (GetConfigOptionFlags(QI_FORCE_GUC, true) &
-         (GUC_CUSTOM_PLACEHOLDER | GUC_NO_RESET)) != 0)
-        return;
-#endif
 #if PG_VERSION_NUM >= 170000
     qi_force_handle = get_config_handle(QI_FORCE_GUC);
     if (qi_force_handle == NULL)
@@ -424,12 +412,6 @@ qi_preflight_force_execution(void)
                         QI_FORCE_GUC)));
 
     qi_force_preflight_passed = true;
-}
-
-bool
-qi_force_execution_available(void)
-{
-    return qi_force_preflight_passed;
 }
 
 void
@@ -748,5 +730,19 @@ qi_test_active_control_guard(PG_FUNCTION_ARGS)
     (void) qi_frame_pop(frame->frame_id);
     PG_RETURN_BOOL(rejected && qi_backend_state.depth == 0 &&
                    !qi_backend_state.cleanup_broken);
+}
+#endif
+#else
+QiForceOrigin
+qi_current_force_origin(void)
+{
+    const char *value = GetConfigOption(QI_FORCE_GUC, true, false);
+    bool enabled;
+
+    if (value == NULL)
+        return QI_FORCE_OFF;
+    if (!parse_bool(value, &enabled))
+        return QI_FORCE_EXTERNAL;
+    return enabled ? QI_FORCE_EXTERNAL : QI_FORCE_OFF;
 }
 #endif

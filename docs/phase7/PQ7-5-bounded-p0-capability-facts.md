@@ -1,5 +1,7 @@
 # PQ7-5 — bounded P0 capability facts
 
+> Historical design for bounded P0 evidence. [Current contract](../configuration.md#shadow-snapshots)
+
 `shadow_p0` contains an observation-only capability recognizer. It does not
 request delegation and does not open the V2 activation barrier.
 

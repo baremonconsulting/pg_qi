@@ -26,7 +26,7 @@ SHOW pg_qi.spill_sort_threshold;
 \o
 BEGIN;
 SET LOCAL statement_timeout = '10s';
-SET LOCAL pg_qi.routing_mode = shadow_p0;
+SET LOCAL pg_qi.routing_mode = shadow;
 SET LOCAL duckdb.force_execution = off;
 SET LOCAL duckdb.threads = 1;
 SET LOCAL max_parallel_workers_per_gather = 0;
@@ -125,7 +125,7 @@ SHOW pg_qi.spill_evidence;
 \o :work/sort_large.benefit
 SHOW pg_qi.benefit_evidence;
 \o :work/sort_large.decision
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 
 SET LOCAL duckdb.memory_limit = 8;
 CREATE TABLE wide_sort_fixture AS
@@ -243,8 +243,9 @@ for case in ("distinct", "sort"):
 assert read("sort_saved.spill") == read("sort_override.spill")
 require(read("sort_saturated.spill"), state="likely_spill", estimated_bytes=str(2**64 - 1))
 require(benefit, s="complete", state="unknown", reason="spill_resources_unverified")
-require(decision, s="complete", beneficial="unknown", barrier="closed",
-        recommendation="insufficient_evidence", policy="pass_through", force="off")
+require(decision, s="complete", barrier="closed", policy="pass_through", force="off")
+assert decision["legacy_p0.beneficial"] == "unknown"
+assert decision["legacy_p0.recommendation"] == "insufficient_evidence"
 assert all(pressure[key] == benefit[key] == decision[key] for key in ("cid", "g", "e"))
 require(read("wide_sort.spill"), s="complete", state="likely_spill", shape="sort",
         budget_bytes="8388608")

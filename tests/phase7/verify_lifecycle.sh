@@ -24,31 +24,31 @@ DROP TABLE IF EXISTS lifecycle_skew CASCADE;
 DROP FUNCTION IF EXISTS lifecycle_parameter();
 CREATE TABLE lifecycle_probe(id integer PRIMARY KEY);
 INSERT INTO lifecycle_probe VALUES (1), (2);
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 SELECT id FROM lifecycle_probe WHERE id = 1;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SET plan_cache_mode = force_generic_plan;
 PREPARE lifecycle_generic(integer) AS
     SELECT id FROM lifecycle_probe WHERE id = $1;
 EXECUTE lifecycle_generic(1);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 EXECUTE lifecycle_generic(2);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SET pg_qi.routing_mode = off;
 EXECUTE lifecycle_generic(1);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 ALTER TABLE lifecycle_probe ADD COLUMN sql_marker integer;
 EXECUTE lifecycle_generic(1);
-SHOW pg_qi.decision_v2;
-SET pg_qi.routing_mode = shadow_p0;
+SHOW pg_qi.decision_snapshot;
+SET pg_qi.routing_mode = shadow;
 SET plan_cache_mode = force_custom_plan;
 PREPARE lifecycle_custom(integer) AS
     SELECT id FROM lifecycle_probe WHERE id = $1;
 EXECUTE lifecycle_custom(1);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 EXECUTE lifecycle_custom(2);
-SHOW pg_qi.decision_v2;
-SET pg_qi.routing_mode = allowlist;
+SHOW pg_qi.decision_snapshot;
+SET pg_qi.routing_mode = shadow;
 CREATE FUNCTION lifecycle_parameter() RETURNS integer LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM 42;
@@ -57,14 +57,14 @@ END
 $$;
 PREPARE lifecycle_nested(integer) AS
     SELECT id FROM lifecycle_probe WHERE id = $1;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 EXECUTE lifecycle_nested(lifecycle_parameter());
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 BEGIN;
 DECLARE lifecycle_cursor CURSOR FOR SELECT id FROM lifecycle_probe ORDER BY id;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 FETCH 1 FROM lifecycle_cursor;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 CLOSE lifecycle_cursor;
 COMMIT;
 CREATE TABLE lifecycle_skew(v integer);
@@ -82,10 +82,10 @@ EXECUTE lifecycle_auto(1);
 EXECUTE lifecycle_auto(1);
 EXECUTE lifecycle_auto(1);
 EXECUTE lifecycle_auto(1);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SET plan_cache_mode = force_generic_plan;
 EXECUTE lifecycle_auto(1);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 COMMIT;
 SELECT 'CACHE_COUNTS', generic_plans, custom_plans
 FROM pg_prepared_statements WHERE name = 'lifecycle_auto';
@@ -97,10 +97,10 @@ from pathlib import Path
 
 repo, output = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(repo / "tools/phase7"))
-from decision_snapshot import parse_v2
+from decision_snapshot import parse_v3
 
 lines = output.read_text().splitlines()
-snapshots = [parse_v2(line) for line in lines if line.startswith("v=2;")]
+snapshots = [parse_v3(line) for line in lines if line.startswith("v=3;")]
 assert len(snapshots) == 13, (len(snapshots), lines)
 assert all(value["s"] == "complete" for value in snapshots)
 assert all(value["lifecycle"] == "fresh_execution" for value in snapshots)
@@ -113,7 +113,7 @@ assert events[5] > events[4]                 # first custom plan
 assert events[6] > events[5]                 # second custom plan
 assert events[7] == events[6]                # pre-execution control read
 assert events[8] == events[7] + 1            # nested SPI is not published
-assert snapshots[8]["mode"] == "allowlist"
+assert snapshots[8]["mode"] == "shadow"
 assert snapshots[8]["policy"] == "pass_through"
 assert snapshots[8]["force"] == "off"
 assert events[9] == events[8]                # DECLARE remains unproved
@@ -134,19 +134,19 @@ cc -std=c99 -Wall -Wextra -Werror \
     -lpq -o "$driver"
 "$driver"
 session_a=$("$pgbin/psql" -X -qAt postgres \
-    -c 'SET pg_qi.routing_mode=shadow_p0' \
+    -c 'SET pg_qi.routing_mode=shadow' \
     -c 'SELECT id FROM lifecycle_probe WHERE id=1' \
-    -c 'SHOW pg_qi.decision_v2' | tail -n 1)
+    -c 'SHOW pg_qi.decision_snapshot' | tail -n 1)
 session_b=$("$pgbin/psql" -X -qAt postgres \
-    -c 'SET pg_qi.routing_mode=shadow_p0' \
+    -c 'SET pg_qi.routing_mode=shadow' \
     -c 'SELECT id FROM lifecycle_probe WHERE id=2' \
-    -c 'SHOW pg_qi.decision_v2' | tail -n 1)
+    -c 'SHOW pg_qi.decision_snapshot' | tail -n 1)
 python3 - "$repo" "$session_a" "$session_b" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "tools/phase7"))
-from decision_snapshot import parse_v2
-a, b = parse_v2(sys.argv[2]), parse_v2(sys.argv[3])
+from decision_snapshot import parse_v3
+a, b = parse_v3(sys.argv[2]), parse_v3(sys.argv[3])
 assert a["s"] == b["s"] == "complete"
 assert int(a["e"]) > 0 and int(b["e"]) > 0
 assert a["cid"] != b["cid"]

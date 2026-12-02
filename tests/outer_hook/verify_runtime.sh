@@ -20,7 +20,7 @@ DROP TABLE IF EXISTS pq42_runtime;
 CREATE TABLE pq42_runtime(id integer PRIMARY KEY, divisor integer);
 INSERT INTO pq42_runtime VALUES (1, 1), (2, 0);
 SET pg_qi.enabled = on;
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 \echo BASELINE_CONTROL
 SELECT id FROM pq42_runtime WHERE id=1;
 CREATE FUNCTION pg_qi_outer_test_reset_metrics() RETURNS void
@@ -30,8 +30,8 @@ CREATE FUNCTION pg_qi_outer_test_restore_all_hooks() RETURNS void
 AS '$libdir/pg_qi_outer_test', 'pg_qi_outer_test_restore_all_hooks'
 LANGUAGE C;
 SELECT pg_qi_outer_test_reset_metrics();
-\echo BASELINE_V2
-SHOW pg_qi.decision_v2;
+\echo BASELINE_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 \echo BASELINE_METRICS
 SHOW pg_qi_outer_test.executor_start_calls;
 SHOW pg_qi_outer_test.executor_run_calls;
@@ -43,8 +43,8 @@ SHOW pg_qi_outer_test.executor_run_active;
 SET pg_qi_outer_test.spi_during_executor_run = on;
 SELECT id FROM pq42_runtime WHERE id=1;
 \echo PROBE_RESULT :ROW_COUNT :SQLSTATE
-\echo PROBE_V2
-SHOW pg_qi.decision_v2;
+\echo PROBE_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 \echo PROBE_METRICS
 SHOW pg_qi_outer_test.executor_start_calls;
 SHOW pg_qi_outer_test.executor_run_calls;
@@ -67,8 +67,8 @@ SELECT id FROM pq42_runtime WHERE id=1;
 SET pg_qi_outer_test.spi_error = off;
 SELECT id FROM pq42_runtime WHERE id=1;
 \echo SPI_DIVISION_RECOVERY :SQLSTATE
-\echo SPI_DIVISION_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo SPI_DIVISION_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi_outer_test.executor_spi_calls;
 SHOW pg_qi_outer_test.executor_spi_finish_calls;
 SHOW pg_qi_outer_test.executor_run_active;
@@ -82,8 +82,8 @@ RESET statement_timeout;
 SET pg_qi_outer_test.spi_cancel = off;
 SELECT id FROM pq42_runtime WHERE id=1;
 \echo SPI_TIMEOUT_RECOVERY :SQLSTATE
-\echo SPI_TIMEOUT_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo SPI_TIMEOUT_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi_outer_test.executor_spi_calls;
 SHOW pg_qi_outer_test.executor_spi_finish_calls;
 SHOW pg_qi_outer_test.executor_run_active;
@@ -107,14 +107,14 @@ SELECT id FROM pq42_runtime WHERE id=1;
 ROLLBACK TO pq42_save;
 SET LOCAL pg_qi_outer_test.spi_during_executor_run = on;
 SET LOCAL pg_qi_outer_test.spi_error = off;
-\echo SAVEPOINT_BEFORE_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo SAVEPOINT_BEFORE_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 SELECT 42;
 \echo SAVEPOINT_RECOVERY_RESULT :ROW_COUNT :SQLSTATE
 COMMIT;
 \echo SAVEPOINT_RECOVERY :SQLSTATE
-\echo SAVEPOINT_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo SAVEPOINT_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi_outer_test.executor_spi_calls;
 SHOW pg_qi_outer_test.executor_spi_finish_calls;
 SHOW pg_qi_outer_test.executor_run_active;
@@ -134,8 +134,8 @@ END$$;
 SET pg_qi_outer_test.spi_error = off;
 SELECT 43;
 \echo PLPGSQL_RECOVERY :SQLSTATE
-\echo PLPGSQL_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo PLPGSQL_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi_outer_test.executor_spi_calls;
 SHOW pg_qi_outer_test.executor_spi_finish_calls;
 SHOW pg_qi_outer_test.executor_run_active;
@@ -145,8 +145,8 @@ SHOW duckdb.force_execution;
 SELECT pg_qi_outer_test_restore_all_hooks();
 SELECT id FROM pq42_runtime WHERE id=1;
 \echo FINAL_RECOVERY :SQLSTATE
-\echo FINAL_RECOVERY_V2
-SHOW pg_qi.decision_v2;
+\echo FINAL_RECOVERY_SNAPSHOT
+SHOW pg_qi.decision_snapshot;
 DROP TABLE pq42_runtime;
 DROP FUNCTION pg_qi_outer_test_reset_metrics();
 DROP FUNCTION pg_qi_outer_test_restore_all_hooks();
@@ -170,15 +170,15 @@ python3 - "$repo" "$output" "$topology" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "tools/phase7"))
-from decision_snapshot import parse_v2
+from decision_snapshot import parse_v3
 lines = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
 topology = sys.argv[3]
-baseline_pos = lines.index("BASELINE_V2")
-probe_pos = lines.index("PROBE_V2")
-baseline = parse_v2(lines[baseline_pos + 1])
-snapshot = parse_v2(lines[probe_pos + 1])
+baseline_pos = lines.index("BASELINE_SNAPSHOT")
+probe_pos = lines.index("PROBE_SNAPSHOT")
+baseline = parse_v3(lines[baseline_pos + 1])
+snapshot = parse_v3(lines[probe_pos + 1])
 assert baseline["s"] == "complete" and snapshot["s"] == "complete"
-assert baseline["mode"] == snapshot["mode"] == "shadow_p0"
+assert baseline["mode"] == snapshot["mode"] == "shadow"
 assert (snapshot["cid"], snapshot["g"]) == (baseline["cid"], baseline["g"])
 if topology == "dynamic":
     # The dynamically loaded outer fixture makes the hook chain unproved.
@@ -207,14 +207,14 @@ timeout_recovery = lines.index("SPI_TIMEOUT_RECOVERY 00000")
 assert lines[division_recovery + 3:division_recovery + 6] == ["2", "3", "off"], lines[division_recovery:division_recovery+6]
 assert lines[timeout_recovery + 3:timeout_recovery + 6] == ["3", "5", "off"], lines[timeout_recovery:timeout_recovery+6]
 recovery_markers = [
-    "SPI_DIVISION_RECOVERY_V2", "SPI_TIMEOUT_RECOVERY_V2",
-    "SAVEPOINT_BEFORE_RECOVERY_V2", "SAVEPOINT_RECOVERY_V2",
-    "PLPGSQL_RECOVERY_V2",
+    "SPI_DIVISION_RECOVERY_SNAPSHOT", "SPI_TIMEOUT_RECOVERY_SNAPSHOT",
+    "SAVEPOINT_BEFORE_RECOVERY_SNAPSHOT", "SAVEPOINT_RECOVERY_SNAPSHOT",
+    "PLPGSQL_RECOVERY_SNAPSHOT",
 ]
 recovered_snapshots = [snapshot]
 for marker in recovery_markers:
-    recovered = parse_v2(lines[lines.index(marker) + 1])
-    assert recovered["s"] == "complete" and recovered["mode"] == "shadow_p0", recovered
+    recovered = parse_v3(lines[lines.index(marker) + 1])
+    assert recovered["s"] == "complete" and recovered["mode"] == "shadow", recovered
     assert (recovered["cid"], recovered["g"]) == (baseline["cid"], baseline["g"])
     recovered_snapshots.append(recovered)
 events = [int(value["e"]) for value in recovered_snapshots]
@@ -223,18 +223,18 @@ if topology == "dynamic":
 else:
     expected_deltas = [2, 2, 3, 1, 1]
     assert [right - left for left, right in zip(events, events[1:])] == expected_deltas, events
-final_recovery = parse_v2(lines[lines.index("FINAL_RECOVERY_V2") + 1])
-assert final_recovery["s"] == "complete" and final_recovery["mode"] == "shadow_p0"
+final_recovery = parse_v3(lines[lines.index("FINAL_RECOVERY_SNAPSHOT") + 1])
+assert final_recovery["s"] == "complete" and final_recovery["mode"] == "shadow"
 assert (final_recovery["cid"], final_recovery["g"]) == (baseline["cid"], baseline["g"])
 if topology == "dynamic":
     assert int(final_recovery["e"]) == int(baseline["e"]) + 1, (
         baseline, final_recovery)
 else:
     assert int(final_recovery["e"]) == events[-1] + 2, (events, final_recovery)
-savepoint_before = parse_v2(lines[lines.index("SAVEPOINT_BEFORE_RECOVERY_V2") + 1])
-savepoint_after = parse_v2(lines[lines.index("SAVEPOINT_RECOVERY_V2") + 1])
+savepoint_before = parse_v3(lines[lines.index("SAVEPOINT_BEFORE_RECOVERY_SNAPSHOT") + 1])
+savepoint_after = parse_v3(lines[lines.index("SAVEPOINT_RECOVERY_SNAPSHOT") + 1])
 assert savepoint_before["s"] == savepoint_after["s"] == "complete"
-assert savepoint_before["mode"] == savepoint_after["mode"] == "shadow_p0"
+assert savepoint_before["mode"] == savepoint_after["mode"] == "shadow"
 if topology == "dynamic":
     assert savepoint_before == savepoint_after == baseline, (
         baseline, savepoint_before, savepoint_after)
@@ -243,9 +243,9 @@ else:
     assert (savepoint_after["cid"], savepoint_after["g"]) == (baseline["cid"], baseline["g"])
     assert int(savepoint_after["e"]) == int(savepoint_before["e"]) + 1, (
         savepoint_before, savepoint_after)
-savepoint_pos = lines.index("SAVEPOINT_RECOVERY_V2")
+savepoint_pos = lines.index("SAVEPOINT_RECOVERY_SNAPSHOT")
 assert lines[savepoint_pos + 2:savepoint_pos + 5] == ["4", "7", "off"], lines[savepoint_pos:savepoint_pos+5]
-plpgsql_pos = lines.index("PLPGSQL_RECOVERY_V2")
+plpgsql_pos = lines.index("PLPGSQL_RECOVERY_SNAPSHOT")
 assert lines[plpgsql_pos + 2:plpgsql_pos + 5] == ["6", "10", "off"], lines[plpgsql_pos:plpgsql_pos+5]
 assert lines[lines.index("FORCE_AFTER_RECOVERY") + 1] == "off", lines
 PY

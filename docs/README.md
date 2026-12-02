@@ -2,12 +2,18 @@
 
 ## Install and operate
 
-- [Installation](../README.md#installation) covers preload order, extension
-  setup and routing controls.
+- [Public beta quickstart](public-beta.md) covers the pinned source build,
+  installation, preflight, actual delegation and a native refusal.
+- [Configuration](configuration.md) lists the routing modes, production
+  settings and versioned diagnostics.
+- [Upgrade, STOP and restore](public-beta-rollback.md) covers configuration
+  preflight, prepared plans, open portals and full-stack recovery.
+- [Source distribution](public-beta-distribution.md), [release notes](public-beta-release-notes.md)
+  and [support](public-beta-support.md) cover the proposed beta and reporting.
 - [Known issues](../README.md#known-issues) describes current provider
   limitations, including disk spill.
-- [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) explains how to run
-  a controlled pilot, read diagnostics and rehearse rollback.
+- [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) records the
+  historical Phase 4 pilot for the planner-time modes.
 - [Production compatibility CI](production-compatibility-ci.md) describes
   the tested build matrix and the checks for each supported version.
 - [Security policy](../SECURITY.md) explains the current safety boundary and
@@ -22,8 +28,9 @@
 - [Plan selection interface](plan-selection-interface.md) records when
   qualified routing selects the engine, how that compares with the original
   goal's exit condition, and the options for the owner's decision.
-- [V2 decision contract](phase7/PQ7-1-v2-decision-contract.md) describes the
-  decision record and its reason codes.
+- [V3 shadow snapshot](configuration.md#shadow-snapshots) describes the two
+  evidence records and their shared identity. The [historical V2 contract](phase7/PQ7-1-v2-decision-contract.md)
+  describes earlier evidence and reason codes.
 - [Editions](editions.md) explains the scope of the extension and the planned
   Baremon platform.
 
@@ -37,9 +44,17 @@
   [controlled routing](phase4/PGQI-4B-controlled-routing.md) and
   [pilot closeout](phase4/PGQI-4C-closeout.md) trace the evidence for each stage
   of the production build.
-- [Phase 7 records](phase7/) cover recent decisions and qualification,
-  including the [differential oracle](phase7/PQ7-4-differential-oracle.md)
+- [Phase 7 records](phase7/) cover decisions and qualification, including
+  historical designs for the [differential oracle](phase7/PQ7-4-differential-oracle.md)
   and [prepared-plan lifecycle](phase7/PQ7-12-plan-lifecycle.md).
+
+The historical qualified-routing lab at pg_qi `444292b` ran on
+30 November 2026. Its evidence index has a dated errata section for
+replaced attempts, installed provider provenance, the host's available
+space and the number of point-read method revisions. The original index
+and test outcomes remain in the archive. For new measured evidence, keep
+each attempt in its own directory with the source and build identities.
+[Measured site evidence](../tools/phase7/select_site/README.md)
 
 ## Pilot administration
 

@@ -72,7 +72,7 @@ def weights_digest(value: dict[str, int]) -> str:
 
 
 def plan(value_mode: str = "descriptive", levels: int = 2,
-         repetitions: int | None = None) -> dict:
+         repetitions: int | None = None, *, schema_version: int = 2) -> dict:
     scenarios = [{"scenario_id": "scenario-a", "query_id": "query-a", "case_id": "query_a",
         "protocol": "extended", "cache_state": "warm_cached",
         "oracle_case_id": "oracle-a", "natural_query_id": "natural-a",
@@ -103,7 +103,7 @@ def plan(value_mode: str = "descriptive", levels: int = 2,
             "approval_reference": "level-two-approval",
             "server_resource_feed_sha256": resource_feed_sha256(resource_policy("0" * 64))})
     repetitions = repetitions or (4 if value_mode == "approved" else 1)
-    return {"schema_version": 1, "contract_type": "measurement_plan",
+    return {"schema_version": schema_version, "contract_type": "measurement_plan",
         "contract_id": "measurement-plan-1",
         "closure_inputs": {name: character * 64 for name, character in (
             ("workload_definition_sha256", "1"), ("qualification_sha256", "1"),
@@ -117,9 +117,10 @@ def plan(value_mode: str = "descriptive", levels: int = 2,
                 "release_artifact_sha256": RELEASE_STACK,
                 "baseline_artifact_sha256": BASELINE_STACK},
         "required_scenarios": scenarios, "seed": 8241,
-        "order_algorithm": "seeded_balanced_williams_v1",
+        "order_algorithm": f"seeded_balanced_williams_v{schema_version}",
         "measurement_blocks": [{"block_id": f"block-{index:04d}", "order": order}
-            for index, order in enumerate(measurement_block_orders(8241, repetitions * 6), 1)],
+            for index, order in enumerate(measurement_block_orders(
+                8241, repetitions * 6, schema_version=schema_version), 1)],
         "measurement_repetitions": repetitions,
         "warmup_repetitions": 1, "protocols": ["extended"],
         "cache_states": ["first_use", "warm_cached"],
@@ -313,13 +314,13 @@ class FakeSession:
             type(self).active += 1
             type(self).maximum_active = max(type(self).maximum_active, type(self).active)
         time.sleep(0.005)
-        duration = {"disabled": 300_000, "off": 200_000,
-                    "allowlist": 100_000}[self.mode]
+        duration = {"shadow": 300_000, "off": 200_000,
+                    "qualified": 100_000}[self.mode]
         finished = started + duration
         with self.lock:
             type(self).active -= 1
         self.control.intent_finished(intent)
-        if self.fail_measurement and self.calls > 1 and self.mode == "allowlist":
+        if self.fail_measurement and self.calls > 1 and self.mode == "qualified":
             return {"terminal_state": "TIMEOUT", "reason_family": "query_deadline",
                 "result_bytes": 0, "oracle_result": "NOT_RUN",
                 "postprocess_duration_ns": 10,
@@ -390,11 +391,35 @@ class PlanTests(unittest.TestCase):
     def test_plan_is_balanced_reproducible_and_has_no_scope_cycle(self) -> None:
         value = plan(); validate_contract(value)
         self.assertNotIn("scope_sha256", value)
-        positions = [{mode: 0 for mode in ("disabled", "off", "allowlist")}
+        positions = [{mode: 0 for mode in ("off", "shadow", "qualified")}
                      for _ in range(3)]
         for block in value["measurement_blocks"]:
             for index, mode in enumerate(block["order"]): positions[index][mode] += 1
         self.assertTrue(all(set(item.values()) == {2} for item in positions))
+
+    def test_historical_plan_stays_readable_and_cannot_drive_live_measurement(self) -> None:
+        historical = plan(levels=1, schema_version=1)
+        validate_contract(historical)
+        self.assertIn("allowlist", historical["measurement_blocks"][0]["order"])
+        relabelled = {**historical, "schema_version": 2,
+                      "order_algorithm": "seeded_balanced_williams_v2"}
+        with self.assertRaisesRegex(ContractError, "order is not reproducible"):
+            validate_contract(relabelled)
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            path = root / "plan.json"
+            write_document(path, historical)
+            value, digest = load_measurement_plan(path)
+            self.assertEqual(value, historical)
+            scope, scope_digest = measurement_scope(historical)
+            policy = resource_policy(scope_digest)
+            journal, stop = controller(root, policy)
+            try:
+                with self.assertRaisesRegex(MeasurementError, "historical_measurement_plan"):
+                    MeasurementRunner(value, digest, scope, scope_digest, policy,
+                        RESOURCE_POLICY_DIGEST, stop, root, "historical-plan")
+            finally:
+                journal.close()
 
     def test_warm_cached_plan_requires_at_least_one_warmup(self) -> None:
         value = plan(); value["warmup_repetitions"] = 0
@@ -500,7 +525,8 @@ class PlanTests(unittest.TestCase):
             changed["measurement_blocks"] = [
                 {"block_id": f"block-{index:04d}", "order": order}
                 for index, order in enumerate(measurement_block_orders(
-                    changed["seed"], changed["measurement_repetitions"] * 6), 1)]
+                    changed["seed"], changed["measurement_repetitions"] * 6,
+                    schema_version=changed["schema_version"]), 1)]
             validate_contract(changed)
             policy = resource_policy(scope_digest); journal, stop = controller(root, policy)
             output = root / "output"; output.mkdir(mode=0o700)
@@ -597,6 +623,11 @@ class RunnerTests(unittest.TestCase):
             journal.close()
             self.assertEqual(report["technical_result"], "PASS")
             self.assertEqual(report["value_outcome"], "INCONCLUSIVE")
+            self.assertEqual(report["schema_version"], 2)
+            self.assertEqual({group["mode"] for group in report["groups"]},
+                             {"off", "shadow", "qualified"})
+            self.assertEqual(report["contrasts"][0], {"scenario_id": "scenario-a",
+                "shadow_overhead_p50_ns": 100_000, "qualified_mode_effect_p50_ns": -100_000})
             self.assertEqual(report["sample_count"], 36)
             self.assertEqual(report["warmup_sample_count"], 18)
             self.assertEqual(report["raw_sample_count"], 54)
@@ -604,6 +635,10 @@ class RunnerTests(unittest.TestCase):
                                 group["p99_status"] == "SUPPRESSED(N=6,MIN=100)"
                                 for group in report["groups"]))
             raw = (base / "output/measurement-samples.jsonl").read_text()
+            samples = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual({sample["schema_version"] for sample in samples}, {2})
+            self.assertEqual({sample["mode"] for sample in samples},
+                             {"off", "shadow", "qualified"})
             self.assertIn('"phase":"WARMUP"', raw)
             self.assertIn('"phase":"MEASURE"', raw)
             self.assertNotIn("password", raw)

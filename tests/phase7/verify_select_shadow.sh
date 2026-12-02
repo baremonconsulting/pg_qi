@@ -21,7 +21,7 @@ SET plan_cache_mode = force_custom_plan;
 SELECT g.label, count(DISTINCT f.id)
 FROM select_shadow_fact f LEFT JOIN select_shadow_group g ON g.id = f.gid
 WHERE f.score >= 2 GROUP BY g.label;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT g.label, count(DISTINCT f.id)
@@ -29,55 +29,55 @@ FROM select_shadow_fact f LEFT JOIN select_shadow_group g ON g.id = f.gid
 WHERE f.score >= $1 AND g.label = $2 GROUP BY g.label
 \bind 2 alpha
 \g
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SET plan_cache_mode = force_generic_plan;
 PREPARE select_shadow_generic(bigint) AS SELECT gid FROM select_shadow_fact WHERE id = $1;
 EXECUTE select_shadow_generic(11);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 EXECUTE select_shadow_generic(12);
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT gid FROM select_shadow_fact WHERE id = $1
 \bind 11
 \g
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT gid FROM select_shadow_fact WHERE id = 11
 \bind
 \g
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT id FROM select_shadow_fact WHERE id = 11 FOR UPDATE;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT id, random() IS NOT NULL FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 ALTER TABLE select_shadow_fact ENABLE ROW LEVEL SECURITY;
 SELECT id FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 ALTER TABLE select_shadow_fact DISABLE ROW LEVEL SECURITY;
 
 SELECT id::numeric FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 SELECT guid, message, amount, instant FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 
 BEGIN;
 SELECT id FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 COMMIT;
 
@@ -96,7 +96,7 @@ SHOW pg_qi.qualified_evidence;
 
 SET pg_qi.routing_mode = off;
 SELECT id FROM select_shadow_fact WHERE id = 11;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 DROP TABLE select_shadow_fact, select_shadow_group;
 SQL
@@ -108,10 +108,10 @@ from pathlib import Path
 
 repo, output = map(Path, sys.argv[1:])
 sys.path.insert(0, str(repo / "tools/phase7"))
-from decision_snapshot import parse_v2
+from decision_snapshot import parse_v3
 
 lines = output.read_text().splitlines()
-decisions = [parse_v2(line) for line in lines if line.startswith("v=2;")]
+decisions = [parse_v3(line) for line in lines if line.startswith("v=3;")]
 facts = [dict(field.split("=", 1) for field in line.split(";"))
          for line in lines if line.startswith("v=1;s=complete;")]
 expected = [
@@ -134,7 +134,7 @@ for fact, decision, (reason, origin, eligible, safe, beneficial) in zip(facts, d
     assert (fact["preflight"], fact["origin"], fact["exec_snapshot"]) == (reason, origin, "on"), fact
     for key in ("cid", "g", "e"):
         assert fact[key] == decision[key], (fact, decision)
-    assert (decision["eligible"], decision["safe"], decision["beneficial"]) == (
+    assert (decision["select.eligible"], decision["select.safe"], decision["select.beneficial"]) == (
         eligible, safe, beneficial), decision
     assert decision["mode"] == "shadow" and decision["barrier"] == "closed", decision
     assert decision["policy"] == "pass_through" and decision["force"] == "off", decision
@@ -172,5 +172,5 @@ else:
     receipt = dict(field.split("=", 1) for field in qualified[0].split(";"))
     assert (receipt["engine"], receipt["reason"], receipt["provider_scans"],
             receipt["proposals"]) == ("postgresql", "calibration", "0", "0"), receipt
-assert decisions[-1]["mode"] == "off" and decisions[-1]["eligible"] == "not_evaluated", decisions
+assert decisions[-1]["mode"] == "off" and decisions[-1]["select.eligible"] == "not_evaluated", decisions
 PY

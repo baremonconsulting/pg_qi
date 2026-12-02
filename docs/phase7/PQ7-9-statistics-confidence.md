@@ -1,5 +1,7 @@
 # PQ7-9 statistics confidence
 
+> Historical design for the P0 confidence record. [Current contract](../configuration.md#shadow-snapshots)
+
 PQ7-9 records a bounded set of statistics confidence fields alongside the
 native PostgreSQL plan. It uses relation statistics that PostgreSQL already
 maintains and leaves selectivity estimation to the native planner.

@@ -159,13 +159,13 @@ def contract(kind: str, identity: str, **fields: object) -> dict[str, object]:
     return {"schema_version": 1, "contract_type": kind, "contract_id": identity, **fields}
 
 
-def measurement_plan(root: Path, query_id: str) -> dict[str, object]:
+def measurement_plan(root: Path, query_id: str, schema_version: int) -> dict[str, object]:
     input_digest = lambda name: artifact(root, f"inputs/{name}.json")["sha256"]
     release_identity = rules.canonical_sha256({"server_build_sha256": "3" * 64,
         "pg_qi_sha256": "4" * 64, "pg_duckdb_sha256": "5" * 64})
     baseline_identity = rules.canonical_sha256({"server_build_sha256": "8" * 64,
         "pg_qi_sha256": "9" * 64, "pg_duckdb_sha256": "a" * 64})
-    return contract("measurement_plan", "measurement-plan-1",
+    return contract("measurement_plan", "measurement-plan-1", schema_version=schema_version,
         closure_inputs={
             "workload_definition_sha256": input_digest("workload_definition"),
             "qualification_sha256": input_digest("workload_definition"),
@@ -185,9 +185,10 @@ def measurement_plan(root: Path, query_id: str) -> dict[str, object]:
             "protocol": "extended", "cache_state": "warm_cached",
             "oracle_case_id": query_id, "natural_query_id": query_id,
             "expected_result_bytes_max": 1048576}],
-        seed=101, order_algorithm="seeded_balanced_williams_v1",
+        seed=101, order_algorithm=f"seeded_balanced_williams_v{schema_version}",
         measurement_blocks=[{"block_id": f"block-{index:04d}", "order": order}
-            for index, order in enumerate(rules.measurement_block_orders(101, 6), 1)],
+            for index, order in enumerate(rules.measurement_block_orders(
+                101, 6, schema_version=schema_version), 1)],
         measurement_repetitions=1,
         warmup_repetitions=1, protocols=["extended"], cache_states=["warm_cached"],
         concurrency_levels=[{"level": 1, "sessions": 1,
@@ -207,7 +208,7 @@ def measurement_plan(root: Path, query_id: str) -> dict[str, object]:
 
 def build_private(root: Path, outcome: str = "PASS", missing_cell: bool = False,
                   raw_retained: bool = True, query_id: str = "q-1",
-                  malformed_spools: bool = False) -> None:
+                  malformed_spools: bool = False, *, measurement_version: int = 1) -> None:
     root.chmod(0o700)
     input_names = ("workload_definition", "measurement_plan", "baseline_manifest", "dataset",
                    "release_definition", "target", "limits",
@@ -276,7 +277,8 @@ def build_private(root: Path, outcome: str = "PASS", missing_cell: bool = False,
         "server_build_sha256": "8" * 64, "pg_qi_sha256": "9" * 64,
         "pg_duckdb_sha256": "a" * 64,
         "approved_configuration_sha256": "b" * 64})
-    write_json(root / "inputs/measurement_plan.json", measurement_plan(root, query_id))
+    write_json(root / "inputs/measurement_plan.json",
+               measurement_plan(root, query_id, measurement_version))
 
     scope = contract("scope", "scope-1",
         scope_inputs={name: artifact(root, f"inputs/{name}.json") for name in input_names},
@@ -371,6 +373,12 @@ def add_measurement_evidence(root: Path) -> None:
     scope_digest = scope_hash(root)
     plan = json.loads((root / "inputs/measurement_plan.json").read_text())
     plan_digest = rules.canonical_sha256(plan)
+    version = plan["schema_version"]
+    durations = ({"disabled": 300, "off": 200, "allowlist": 100} if version == 1
+                 else {"off": 200, "shadow": 300, "qualified": 100})
+    contrasts = ({"extension_overhead_p50_ns": -100, "routing_effect_p50_ns": -100}
+                 if version == 1 else {"shadow_overhead_p50_ns": 100,
+                                       "qualified_mode_effect_p50_ns": -100})
     samples = []
     ordinal = 0
     def add(scenario: str, mode: str, phase: str, block: int, order: int,
@@ -378,6 +386,7 @@ def add_measurement_evidence(root: Path) -> None:
         nonlocal ordinal
         ordinal += 1
         samples.append(contract("measurement_sample", f"measurement-sample-{ordinal}",
+            schema_version=version,
             scope_sha256=scope_digest, plan_sha256=plan_digest,
             run_id="measurement-run-1", level=1, sample_id=f"sample-{ordinal}",
             scenario_id=scenario, mode=mode, phase=phase,
@@ -390,7 +399,7 @@ def add_measurement_evidence(root: Path) -> None:
             result_bytes=8, oracle_result="PASS"))
     for block_index, block in enumerate(plan["measurement_blocks"], 1):
         for order_index, mode in enumerate(block["order"], 1):
-            duration = {"disabled": 300, "off": 200, "allowlist": 100}[mode]
+            duration = durations[mode]
             add("scenario-1", mode, "WARMUP", block_index, order_index, duration)
             add("scenario-1", mode, "MEASURE", block_index, order_index,
                 duration)
@@ -398,7 +407,7 @@ def add_measurement_evidence(root: Path) -> None:
     (root / "measurement-samples.jsonl").write_bytes(payload)
     groups = []
     measured_n = len(plan["measurement_blocks"])
-    for mode, duration in (("disabled", 300), ("off", 200), ("allowlist", 100)):
+    for mode, duration in durations.items():
         groups.append({"scenario_id": "scenario-1", "mode": mode, "n": measured_n,
             "pass": measured_n, "fail": 0, "timeout": 0, "incomplete": 0,
             "p50_ns": duration,
@@ -413,14 +422,13 @@ def add_measurement_evidence(root: Path) -> None:
     approved_value = plan["value_rules"]["threshold_kind"] == \
         "approved_relative_improvement"
     report = contract("measurement_report", "measurement-report-1",
+        schema_version=version,
         scope_sha256=scope_digest, plan_sha256=plan_digest,
         run_id="measurement-run-1", level=1,
         sample_file=artifact(root, "measurement-samples.jsonl"),
         sample_count=measured_n * 3, raw_sample_count=measured_n * 6,
         warmup_sample_count=measured_n * 3,
-        groups=groups, contrasts=[{"scenario_id": "scenario-1",
-            "extension_overhead_p50_ns": -100,
-            "routing_effect_p50_ns": -100}],
+        groups=groups, contrasts=[{"scenario_id": "scenario-1", **contrasts}],
         coverage={"structural_eligibility": 1.0,
             "frequency_coverage": 1.0, "baseline_measured_share": 1.0,
             "measured_natural_share": 1.0, "missing_natural_items": 0},
@@ -552,6 +560,30 @@ class PrivateValidationTests(unittest.TestCase):
             write_json(root / "payload/measurement-report.json", report); reseal(root)
             with self.assertRaisesRegex(rules.ContractError, "statistics differ"):
                 tool.validate_private(root, scope_hash(root))
+
+    def test_current_measurement_recomputes_mode_contrasts_and_binds_sample_version(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            build_private(root, measurement_version=2)
+            add_measurement_evidence(root)
+            digest = scope_hash(root)
+            self.assertEqual(tool.validate_private(root, digest)["result"], "PASS")
+            report_path = root / "payload/measurement-report.json"
+            report = json.loads(report_path.read_text())
+            contrast = report["contrasts"][0]
+            contrast["qualified_mode_effect_p50_ns"] += 1
+            write_json(report_path, report); reseal(root)
+            with self.assertRaisesRegex(rules.ContractError, "contrasts differ"):
+                tool.validate_private(root, digest)
+            contrast["qualified_mode_effect_p50_ns"] -= 1
+            sample_path = root / "measurement-samples.jsonl"
+            samples = [json.loads(line) for line in sample_path.read_bytes().splitlines()]
+            next(sample for sample in samples if sample["mode"] == "off")["schema_version"] = 1
+            sample_path.write_bytes(b"".join(rules.canonical_bytes(sample) for sample in samples))
+            report["sample_file"] = artifact(root, "measurement-samples.jsonl")
+            write_json(report_path, report); reseal(root)
+            with self.assertRaisesRegex(rules.ContractError, "sample version differs"):
+                tool.validate_private(root, digest)
 
     def test_measurement_pass_refuses_unproven_warm_cache_label(self) -> None:
         with tempfile.TemporaryDirectory() as name:

@@ -56,6 +56,7 @@ typedef struct QiShadowP0Facts
 } QiShadowP0Facts;
 
 extern QiShadowP0Facts qi_shadow_p0_observe_query(const Query *query);
+extern const char *qi_shadow_p0_capability_name(QiShadowP0Capability capability);
 extern void qi_shadow_p0_publish_facts(QiShadowP0Facts facts);
 extern void qi_shadow_p0_reset_facts(void);
 extern void qi_shadow_p0_init_gucs(void);

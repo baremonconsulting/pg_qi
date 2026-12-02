@@ -6,13 +6,11 @@
 `pg_qi` is a PostgreSQL execution-policy extension for safe and explainable query-engine selection, initially targeting [`pg_duckdb`](https://github.com/duckdb/pg_duckdb).
 
 > [!IMPORTANT]
-> The project is in **pre-alpha development** and must not be used for
-> production routing. The superuser-controlled `allowlist`, `bound` and
-> `qualified` modes are for controlled validation. Routing defaults to `off`.
-> `qualified` is the capability-based route for general SELECTs. The
-> planner-time `allowlist`, `bound`, `shadow_p0` and `shadow` modes are
-> earlier lab modes. Their fixed type list, keyed rules and pinned provider
-> revisions apply only to them and do not limit `qualified`.
+> The **public technical beta candidate** targets isolated evaluation on
+> Linux x86_64 with PostgreSQL 18.7 and the pinned patched pg_duckdb provider.
+> Routing defaults to `off`. The beta uses `qualified` routing, which checks
+> provider capabilities, correctness and measured benefit for each execution.
+> [Build, qualify and operate the beta](docs/public-beta.md)
 
 Find installation, operations, design and evidence in the
 [documentation index](docs/README.md).
@@ -40,23 +38,16 @@ The repository currently contains:
 
 - a PGXS buildable PostgreSQL extension;
 - planner-hook chaining compatible with PostgreSQL 16, 17, 18 and 19;
-- backend-local delegation frames with error-safe GUC restoration;
-- a validated temporary adapter for requesting `pg_duckdb` planning through
-  `duckdb.force_execution`;
-- plan-tree detection for `DuckDBScan`;
-- a production-built, backend-local shadow decision record;
+- plan-tree observation for externally selected `DuckDBScan` plans;
+- one backend-local shadow snapshot with bounded P0 and SELECT observations;
 - a test-only three-arm differential oracle that proves PostgreSQL versus
   pg_duckdb execution, MVCC snapshot parity, typed result equivalence and
   metadata equivalence without activating production routing;
-- a conservative shadow candidate classifier separate from the WP14
-  prototype;
 - conservative client-context proof and final planner-boundary verification;
 - execution-time `qualified` routing, disabled by default, that delegates a
   SELECT only when a registered provider's versioned evidence passes the
   eligibility, safety and benefit gates for that execution, and otherwise
   keeps the PostgreSQL plan;
-- the earlier planner-time routing for a narrow allow-list, also disabled by
-  default, kept as a lab mode;
 - `pg_qi.enabled` and `pg_qi.routing_mode` operator controls;
 - SQL functions for version and preload diagnostics;
 - an explicit test-only build containing Spike 1 controls, diagnostics,
@@ -64,40 +55,32 @@ The repository currently contains:
 - regression and S0–S11 integration tests;
 - CI builds and tests for PostgreSQL 16, 17, 18 and 19.
 
-Spike 1 demonstrated deterministic one-shot delegation in its test harness,
-including nested planning, errors, cached plans, concurrency and parallel
-workers. The default production build deliberately exposes none of those test
-controls. The production hook evaluates candidacy and observes the plan
-returned by its downstream planner. When a superuser explicitly selects
-`allowlist`, it may request delegation only after context, provenance, state
-and classifier gates pass. Telemetry export and external policy management are
-not implemented.
-The broader WP14.2 classifier remains a test-gate prototype. See the
-[Spike 1 report](docs/spike1/spike-1-report.md) and
-[WP14 production/test boundary](docs/phase2/WP14-production-test-boundary.md).
+The Spike 1 build contains the earlier one-shot force controls,
+classifier, nested planning tests and benchmarks. The production build
+selects a provider only at qualified execution time. Its planner calls the
+saved downstream hook once for each planning invocation and preserves
+externally owned force settings.
+[Spike 1 report](docs/spike1/spike-1-report.md) · [Production/test boundary](docs/phase2/WP14-production-test-boundary.md)
 
 ## Requirements
 
 - PostgreSQL 16, 17, 18 or 19 with server development headers;
 - a C compiler and GNU Make;
 - PGXS, normally installed with the PostgreSQL server development package;
-- `pg_duckdb` for preload and runtime operation of the planner integration.
+- a compatible provider and calibrated site for qualified execution.
 
-`pg_duckdb` is not a compile-time dependency. The planner-time modes' runtime
-adapter needs a real, resettable `duckdb.force_execution` GUC, so those modes
-need `pg_duckdb` loaded before `pg_qi`. Without it the production build still
-loads, and those modes cannot request DuckDB. The target CI matrix uses
-[pg_duckdb 1.2.2](https://github.com/duckdb/pg_duckdb/releases/tag/v1.2.2)
-and its embedded DuckDB 2.0.1. The exact source pins are in
-[`deps/pg_duckdb.env`](deps/pg_duckdb.env). CI shares one cached DuckDB
-library across the PostgreSQL jobs that use it. Those jobs build
-`pg_duckdb` for their PostgreSQL version. Dependency changes require the
-integration matrix to be replayed.
+The extension compiles against PostgreSQL headers. The stock-provider CI
+matrix uses pg_duckdb 1.2.2 and DuckDB 2.0.1. Each PostgreSQL version has
+its own provider build and can share the pinned DuckDB library. Replay the
+integration matrix after changing the dependencies.
+[pg_duckdb 1.2.2](https://github.com/duckdb/pg_duckdb/releases/tag/v1.2.2) · [Source pins](deps/pg_duckdb.env)
 
 PostgreSQL 19 support is pinned to the final 19.0 commit
 `5c839a2a08b9b87a349be97371fac6c5a2873b10` (`REL_19_0`).
 
 ## Build
+
+These commands build the extension for development.
 
 ```bash
 make
@@ -113,6 +96,9 @@ sudo make PG_CONFIG=/path/to/pg_config install
 
 ## Installation
 
+Use the [beta quickstart](docs/public-beta.md) to build the complete
+qualified stack and run it in isolated test clusters.
+
 Add `pg_duckdb` and `pg_qi`, in that order, to
 `shared_preload_libraries`:
 
@@ -120,9 +106,11 @@ Add `pg_duckdb` and `pg_qi`, in that order, to
 shared_preload_libraries = 'pg_duckdb,pg_qi'
 ```
 
-Restart PostgreSQL, then install the extension in each database where it is required:
+Restart PostgreSQL, then install the extensions in each database where
+they are required.
 
 ```sql
+CREATE EXTENSION pg_duckdb;
 CREATE EXTENSION pg_qi;
 ```
 
@@ -135,45 +123,26 @@ SHOW pg_qi.enabled;
 SHOW pg_qi.routing_mode;
 ```
 
-The current production hook preserves the downstream planner-hook chain and
-calls the next planner hook (or PostgreSQL's standard planner) exactly once.
-Routing is disabled by default. A superuser may enable the experimental narrow
-allow-list for the current configuration scope:
-
-```sql
-SET pg_qi.routing_mode = 'allowlist';
-```
-
-The internal `shadow_p0` mode observes bounded decision facts but remains
-strictly non-intervening: it neither creates a delegation request nor changes
-`duckdb.force_execution`.
-
-```sql
-SET pg_qi.routing_mode = 'shadow_p0';
-```
-
-The `shadow` mode evaluates SELECT preflight independently of the legacy
-allow-list. Its rules compose across expressions and relational operations
-and accept supported literal and typed Bind inputs. Read the bounded facts
-from the same completed event as the three V2 gates:
+The public modes are `off`, `shadow` and `qualified`. `off` is the default
+and keeps routing disabled. `shadow` observes the same downstream plan in
+two ways. Its bounded P0 evidence covers plan features and certificates.
+Its SELECT evidence describes preflight, typed Bind inputs and execution
+provenance. Both observations are passive. Read them together after the
+statement on the same connection.
 
 ```sql
 SET pg_qi.routing_mode = 'shadow';
 SELECT account_id, count(DISTINCT item_id) FROM activity GROUP BY account_id;
-SHOW pg_qi.decision_v2;
+SHOW pg_qi.decision_snapshot;
 SHOW pg_qi.select_evidence;
 ```
 
-Match the incarnation, generation and event sequence before attributing
-either record to a statement. Preflight success leaves provider eligibility,
-semantics and benefit undecided until those proofs are available. The
-`origin` field distinguishes simple, custom Bind, generic Bind,
-parameterless extended-protocol and SQL EXECUTE at outer executor start.
-`exact_plan` distinguishes the planner's original object from a structural
-match, including PostgreSQL's copy into the plan cache. Generic reuse can
-leave the sequence unchanged. Shadow uses the normal planning chain. Its
-diagnostic records contain counts and reason codes with the same access
-controls as V2.
+Match the backend incarnation, generation and event sequence before
+joining the records. SELECT preflight success scopes further evaluation.
+`origin` distinguishes the protocol path. `exact_plan` distinguishes the
+original plan from a structural match after a plan-cache copy. Generic
+reuse can retain the prior event sequence.
+[Shadow snapshot and access controls](docs/configuration.md#shadow-snapshots) · [Upgrade preflight](docs/public-beta-rollback.md#upgrade-routing-configuration)
 
 The `qualified` mode retains the native plan and makes the engine decision
 when a portal first executes. The provider reports directional type evidence
@@ -194,9 +163,11 @@ exact PostgreSQL, pg_qi, provider and engine binaries, such as the reference
 [measured site](tools/phase7/select_site/README.md). Without a current
 provider every SELECT reports `reason=provider`, a plan whose native cost and
 rows are outside every calibrated window reports `reason=uncalibrated`, and
-without a matching calibration the reason is `calibration`. The functional suites for this mode
-([`tests/phase7/select_carrier`](tests/phase7/select_carrier/README.md)) need
-that provider, so they run in the lab matrix, not in repository CI.
+without a matching calibration the reason is `calibration`. The
+Qualified beta workflow builds the patched provider and runs the functional
+suites from the workflow revision's archive.
+[Local-read tests](tests/phase7/select_carrier/README.md) ·
+[Qualified beta workflow](.github/workflows/qualified-beta.yml)
 
 `SHOW pg_qi.qualified_evidence` reports the latest execution-time decision
 for the superuser session. Nested decisions appear only in DEBUG1 traces,
@@ -221,47 +192,14 @@ explain each decision.
 [Decision contract](docs/production-decision-contract.md#qualification-of-general-select-routing) ·
 [Local-read tests](tests/phase7/select_carrier/README.md)
 
-The private atomic V2 decision envelope is read with `SHOW
-pg_qi.decision_v2`. It is available only to superusers or members of an
-administrator-created `NOLOGIN` role named `pgqi_diagnostic`; ordinary roles
-receive no diagnostic payload. See
-[`docs/phase7/PQ7-3-private-atomic-snapshot.md`](docs/phase7/PQ7-3-private-atomic-snapshot.md)
-for lifecycle, pooling, privacy, and correlation rules.
-Prepared-plan and cache semantics are specified in
-[`docs/phase7/PQ7-12-plan-lifecycle.md`](docs/phase7/PQ7-12-plan-lifecycle.md).
-An approved, exact-build/site [`COUNT(*)` certificate](docs/phase7/PQ7-7-count-semantic-certificate.md)
-can qualify the semantic gate in shadow mode. It does not enable routing or
-open the recommendation barrier.
-The experimental `bound` mode routes qualified analytical statements during
-extended-protocol Bind. It uses the current parameter types and values and
-requires reviewed equivalence and measured end-to-end savings. See
-[prepared statements and bound routing](docs/phase7/PQ7-12-plan-lifecycle.md#delegation-with-bound-values).
-The pinned PG16–19 production matrix, non-interference oracle, checks on what
-the production build installs and engineering overhead gate are documented in
-[`docs/production-compatibility-ci.md`](docs/production-compatibility-ci.md).
+An approved exact-build and site `COUNT(*)` certificate can pass the P0
+semantic gate while the shadow activation barrier stays closed.
+[COUNT certificate scope](docs/phase7/PQ7-7-count-semantic-certificate.md)
 
-The PQ-31 differential oracle is a CI and controlled-lab qualification tool,
-not a production router or telemetry interface. Its witness library is built
-only from `tests/phase7/witness` and is checked absent from `pg_qi.so`. See
-[`docs/phase7/PQ7-4-differential-oracle.md`](docs/phase7/PQ7-4-differential-oracle.md).
-
-Do not enable this mode for production workloads in the pre-alpha release.
-
-The completed backend-local snapshot is available through read-only
-`pg_qi.shadow_*` settings. Use `SHOW`, which does not itself create a plan:
-
-```sql
-SHOW pg_qi.shadow_reason;
-SHOW pg_qi.shadow_classifier_status;
-SHOW pg_qi.shadow_classifier_reason;
-SHOW pg_qi.shadow_observed_engine;
-SHOW pg_qi.shadow_verification;
-```
-
-`proven_client` requires a regular client backend outside executor and utility
-processing, an outermost pg_qi invocation and pg_qi ownership of the final
-planner-hook boundary. Other contexts do not originate requests. A negative
-plan-tree match remains `unknown/unverified`, never verified PostgreSQL.
+CI checks the production package, stock-provider fallbacks, non-interference
+and shadow overhead on PostgreSQL 16–19. The controlled differential oracle
+uses a separate test-only execution witness.
+[Production compatibility CI](docs/production-compatibility-ci.md)
 
 ## Development
 
@@ -289,7 +227,10 @@ The bounded pilot gate and operator procedure are documented in
 
 ## Editions
 
-There is a single production PostgreSQL extension, `pg_qi`, and it is fully open source under Apache License 2.0. When the complete single-instance router is implemented, it will be open source in this repository, including every safety mechanism; safety features will never be paywalled. Most of the router is still planned.
+There is a single production PostgreSQL extension, `pg_qi`. Its source and
+safety mechanisms are open source under Apache License 2.0. The provider
+patch series and upstream build inputs carry their respective licences.
+[Public beta distribution and notices](docs/public-beta-distribution.md)
 
 The planned Baremon Query Intelligence Platform will run outside the database and consume `pg_qi` telemetry through a public, versioned contract that is not yet defined. Baremon may also provide certified builds, assessments, support and professional services. Certified builds use the same extension name and provide identical functionality. See [docs/editions.md](docs/editions.md) for the status of each component.
 

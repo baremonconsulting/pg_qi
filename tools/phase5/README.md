@@ -117,7 +117,7 @@ workload interface. See `docs/phase5/PGQI-5-release-site-preflight.md`.
 
 `measurement_runtime.py` executes one explicitly authorised concurrency level
 from a measurement plan that is already part of the approved scope hash. It
-uses three fixed session modes (`disabled`, `off`, and `allowlist`), verifies
+uses three fixed session modes (`off`, `shadow` and `qualified`), verifies
 all scenario correctness results before opening a measurement session, writes
 every warm-up, failure, timeout and measured request to an exclusive bounded
 JSONL stream, and retires every owned session. It never escalates concurrency
@@ -132,8 +132,13 @@ The offline evidence validator recomputes counts, percentiles, suppression
 status, variability and completeness from the indexed raw stream; a report is
 not accepted as proof by assertion.
 
-See `docs/phase5/PGQI-5-measurement-concurrency.md` and the frozen-plan example
-in `docs/phase5/templates/measurement-plan.example.json`.
+New plans, samples and reports carry schema version 2. Schema 1 readers
+retain the historical `disabled`, `off` and `allowlist` meanings. The
+qualified-mode contrast covers the measured policy, including native
+fallbacks. The audited driver's separate execution receipt reports the
+engine. A completed plan counter distinguishes fresh planning from prepared
+reuse outside the timed interval.
+[Measurement contract](../../docs/phase5/PGQI-5-measurement-concurrency.md) · [V2 plan example](../../docs/phase5/templates/measurement-plan-v2.example.json)
 
 ## Bounded internal pilot closeout
 

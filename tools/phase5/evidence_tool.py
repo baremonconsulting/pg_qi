@@ -383,6 +383,9 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
     if report["scope_sha256"] != scope_digest or \
             report["plan_sha256"] != canonical_sha256(plan):
         raise EvidenceError("measurement report identity differs from frozen scope")
+    version = plan["schema_version"]
+    if report["schema_version"] != version:
+        raise EvidenceError("measurement report version differs from frozen plan")
     sample_artifact = report["sample_file"]
     if sample_artifact["path"] not in indexed:
         raise EvidenceError("measurement sample stream is not indexed")
@@ -398,6 +401,8 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
             raise EvidenceError(f"invalid measurement sample: {exc}") from exc
         if sample.get("contract_type") != "measurement_sample":
             raise EvidenceError("measurement sample stream contains another contract type")
+        if sample["schema_version"] != version:
+            raise EvidenceError("measurement sample version differs from frozen plan")
         samples.append(sample)
     if not samples or len(samples) != report["raw_sample_count"]:
         raise EvidenceError("measurement raw sample count mismatch")
@@ -485,8 +490,9 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
     if len(measured) != report["sample_count"] or len(warmups) != report["warmup_sample_count"]:
         raise EvidenceError("measurement phase counts mismatch")
     group_map = {(item["scenario_id"], item["mode"]): item for item in report["groups"]}
+    modes = _contract_rules.MEASUREMENT_MODES[version]
     expected_groups = {(scenario, mode) for scenario in scenarios
-                       for mode in ("disabled", "off", "allowlist")}
+                       for mode in modes}
     if set(group_map) != expected_groups or len(group_map) != len(report["groups"]):
         raise EvidenceError("measurement report group closure mismatch")
     minimum = plan["statistics"]["minimum_n"]
@@ -518,17 +524,12 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
             "block_median_max_ns": max(block_medians) if block_medians else None}
         if any(group[name] != value for name, value in expected.items()):
             raise EvidenceError("measurement report statistics differ from raw samples")
-    by_group = {(item["scenario_id"], item["mode"]): item for item in report["groups"]}
     expected_contrasts = []
     for scenario in plan["required_scenarios"]:
-        disabled = by_group[(scenario["scenario_id"], "disabled")]["p50_ns"]
-        off = by_group[(scenario["scenario_id"], "off")]["p50_ns"]
-        allow = by_group[(scenario["scenario_id"], "allowlist")]["p50_ns"]
-        expected_contrasts.append({"scenario_id": scenario["scenario_id"],
-            "extension_overhead_p50_ns": (off - disabled
-                if off is not None and disabled is not None else None),
-            "routing_effect_p50_ns": (allow - off
-                if allow is not None and off is not None else None)})
+        scenario_id = scenario["scenario_id"]
+        expected_contrasts.append({"scenario_id": scenario_id,
+            **_contract_rules.measurement_contrasts(version,
+                {mode: group_map[(scenario_id, mode)]["p50_ns"] for mode in modes})})
     if report["contrasts"] != expected_contrasts:
         raise EvidenceError("measurement report contrasts differ from raw samples")
     failures = any(item["terminal_state"] != "PASS" or item["oracle_result"] != "PASS"
@@ -595,6 +596,7 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
     if (rules["threshold_kind"] == "approved_relative_improvement" and
             report["technical_result"] == "PASS" and complete_coverage and
             set(weights) == {"frequency", "baseline"}):
+        treatment = "allowlist" if version == 1 else "qualified"
         block_improvements: list[int] = []
         for block in range(1, len(plan["measurement_blocks"]) + 1):
             weighted_base = weighted_delta = 0
@@ -607,12 +609,12 @@ def _validate_measurement_evidence(report: dict[str, Any], plan: dict[str, Any],
                         for item in measured if item["block_index"] == block and
                         item["scenario_id"] == scenario["scenario_id"] and
                         item["terminal_state"] == "PASS" and
-                        item["mode"] in {"off", "allowlist"}}
-                if set(pair) != {"off", "allowlist"} or pair["off"] <= 0:
+                        item["mode"] in {"off", treatment}}
+                if set(pair) != {"off", treatment} or pair["off"] <= 0:
                     break
                 weight = weights["frequency"][natural]
                 weighted_base += pair["off"] * weight
-                weighted_delta += (pair["off"] - pair["allowlist"]) * weight
+                weighted_delta += (pair["off"] - pair[treatment]) * weight
             else:
                 if weighted_base > 0:
                     block_improvements.append(weighted_delta * 10000 // weighted_base)

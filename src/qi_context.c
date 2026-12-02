@@ -528,12 +528,6 @@ qi_context_proven_for_routing(bool planner_hook_outermost, int planner_depth,
 }
 
 bool
-qi_context_policy_request_allowed(void)
-{
-    return qi_utility_call_depth == 0;
-}
-
-bool
 qi_context_carrier_allowed(const char *query_string)
 {
 #if !PG_QI_TESTING

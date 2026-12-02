@@ -1,0 +1,100 @@
+From c5535fb1851c6f0843d4c5ee36e65531273719e8 Mon Sep 17 00:00:00 2001
+From: Codex <codex@local.invalid>
+Date: Wed, 2 Dec 2026 08:41:30 +0000
+Subject: [PATCH] Validate a bound TOAST source before taking locks
+
+---
+ src/pgduckdb_local_read.cpp |  2 +-
+ src/pgduckdb_types.cpp      | 27 +++++++++++++++++----------
+ 2 files changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index cfbc48e..1377b59 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -2650,7 +2650,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.33", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.34", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 6e91bf8..4984726 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb.hpp"
++#include "duckdb/common/exception/conversion_exception.hpp"
+ #include "duckdb/common/shared_ptr.hpp"
+ #include "duckdb/common/extension_type_info.hpp"
+ #include "duckdb/common/types/bit.hpp"
+@@ -2373,13 +2374,11 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
+ // waiting. The read runs inside DuckDB with interrupts held, where a lock wait could be neither cancelled nor timed
+ // out, as when the table's owner reindexes the TOAST index.
+ static bool
+-LockToastWithoutWaiting(varlena *value) {
+-	varatt_external pointer;
+-	VARATT_EXTERNAL_GET_POINTER(pointer, value);
+-	if (!ConditionalLockRelationOid(pointer.va_toastrelid, AccessShareLock)) {
++LockToastWithoutWaiting(Oid toast_oid) {
++	if (!ConditionalLockRelationOid(toast_oid, AccessShareLock)) {
+ 		return false;
+ 	}
+-	Relation toast = table_open(pointer.va_toastrelid, NoLock);
++	Relation toast = table_open(toast_oid, NoLock);
+ 	List *indexes = RelationGetIndexList(toast);
+ 	table_close(toast, NoLock);
+ 	bool locked = true;
+@@ -2403,7 +2402,15 @@ LockToastWithoutWaiting(varlena *value) {
+ // not available, the read returns to PostgreSQL, whose plan waits for it interruptibly. A failure to start or end the
+ // subtransaction, or to take the locks, is not a source-value failure and aborts the statement.
+ static varlena *
+-DetoastOutOfLineValue(varlena *value) {
++DetoastOutOfLineValue(varlena *value, Oid toast_oid) {
++	varatt_external pointer;
++	VARATT_EXTERNAL_GET_POINTER(pointer, value);
++	// Identify the source before locking anything or opening a subtransaction.
++	// A mismatched stored reference can therefore use the existing safe fallback.
++	if (!OidIsValid(toast_oid) || pointer.va_toastrelid != toast_oid) {
++		NoteLocalReadSourceValueError();
++		throw duckdb::ConversionException("TOAST reference does not match the bound heap");
++	}
+ 	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
+ 	MemoryContext caller_context = CurrentMemoryContext;
+ 	ResourceOwner caller_owner = CurrentResourceOwner;
+@@ -2420,7 +2427,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			BeginInternalSubTransaction(nullptr);
+ 			MemoryContextSwitchTo(caller_context);
+ 			locking = true;
+-			const bool locked = LockToastWithoutWaiting(value);
++			const bool locked = LockToastWithoutWaiting(toast_oid);
+ 			locking = false;
+ 			varlena *result = nullptr;
+ 			if (locked) {
+@@ -2472,9 +2479,9 @@ DetoastOutOfLineValue(varlena *value) {
+ }
+ 
+ static varlena *
+-ReadBoundValue(varlena *original) {
++ReadBoundValue(varlena *original, Oid toast_oid) {
+ 	if (VARATT_IS_EXTERNAL_ONDISK(original)) {
+-		return DetoastOutOfLineValue(original);
++		return DetoastOutOfLineValue(original, toast_oid);
+ 	}
+ 	// Inline values are at most decompressed, which holds no PostgreSQL resources.
+ 	return AsSourceValueFailure([original] { return PostgresFunctionGuard(pg_detoast_datum, original); });
+@@ -2493,7 +2500,7 @@ InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local
+ 			if (attr->attlen == -1) {
+ 				if (scan_global_state->bound_scan) {
+ 					auto *original = reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]);
+-					auto *detoasted = ReadBoundValue(original);
++				auto *detoasted = ReadBoundValue(original, scan_global_state->rel->rd_rel->reltoastrelid);
+ 					std::unique_ptr<varlena, decltype(&pfree)> copy(detoasted == original ? nullptr : detoasted, pfree);
+ 					AsSourceValueFailure([&] {
+ 						ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
+-- 
+2.34.1
+

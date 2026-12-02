@@ -110,6 +110,31 @@ static bool alternate_missing_source_value;
 static bool alternate_positioned;
 static bool alternate_subtransaction;
 static bool alternate_role_changed;
+typedef enum AlternateVoteFault
+{
+    ALTERNATE_VOTE_VALID,
+    ALTERNATE_VOTE_MISSING,
+    ALTERNATE_VOTE_WRONG_PROVIDER,
+    ALTERNATE_VOTE_COPIED_REQUEST,
+    ALTERNATE_VOTE_NO_TOKEN,
+    ALTERNATE_VOTE_ZERO_FINGERPRINT,
+    ALTERNATE_VOTE_BAD_DELIVERY,
+    ALTERNATE_VOTE_UNAPPROVED
+} AlternateVoteFault;
+
+static int alternate_vote_fault;
+static const struct config_enum_entry alternate_vote_fault_options[] = {
+    {"none", ALTERNATE_VOTE_VALID, false},
+    {"missing", ALTERNATE_VOTE_MISSING, false},
+    {"wrong_provider", ALTERNATE_VOTE_WRONG_PROVIDER, false},
+    {"copied_request", ALTERNATE_VOTE_COPIED_REQUEST, false},
+    {"no_token", ALTERNATE_VOTE_NO_TOKEN, false},
+    {"zero_fingerprint", ALTERNATE_VOTE_ZERO_FINGERPRINT, false},
+    {"bad_delivery", ALTERNATE_VOTE_BAD_DELIVERY, false},
+    {"unapproved", ALTERNATE_VOTE_UNAPPROVED, false},
+    {NULL, 0, false},
+};
+
 static int address_baseline_mb;
 /* Another library's upper-path hook, which makes pg_duckdb's registration not current. */
 static bool upper_paths_hook_setting;
@@ -544,6 +569,8 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     QiSelectSourceEvidence source;
     QiSelectPlanEvidence plan_evidence;
     QiSelectCandidate candidate;
+    const QiSelectCandidate *offered = &candidate;
+    QiSelectRequest copied_request;
     unsigned int node_count;
 
     if (request->query == NULL && (request->context & QI_SELECT_NESTED))
@@ -611,7 +638,29 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
         candidate.contexts |= QI_SELECT_SUBTRANSACTION;
     if (alternate_role_changed)
         candidate.contexts |= QI_SELECT_ROLE_CHANGED;
-    if (!vote(&candidate, argument))
+    switch (alternate_vote_fault)
+    {
+        case ALTERNATE_VOTE_MISSING:
+            offered = NULL;
+            break;
+        case ALTERNATE_VOTE_WRONG_PROVIDER:
+            candidate.provider = NULL;
+            break;
+        case ALTERNATE_VOTE_COPIED_REQUEST:
+            copied_request = *request;
+            candidate.request = &copied_request;
+            break;
+        case ALTERNATE_VOTE_NO_TOKEN:
+            candidate.plan_token = NULL;
+            break;
+        case ALTERNATE_VOTE_ZERO_FINGERPRINT:
+            candidate.plan_fingerprint = 0;
+            break;
+        case ALTERNATE_VOTE_BAD_DELIVERY:
+            candidate.delivery = (QiSelectDelivery) 0;
+            break;
+    }
+    if (alternate_vote_fault != ALTERNATE_VOTE_UNAPPROVED && !vote(offered, argument))
         return NULL;
     cursor = palloc(sizeof(*cursor));
     *cursor = data;
@@ -1003,6 +1052,8 @@ _PG_init(void)
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.alternate_missing_source_value", NULL, NULL,
                              &alternate_missing_source_value, false, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomEnumVariable("qi_select_test.alternate_vote_fault", NULL, NULL, &alternate_vote_fault,
+                             ALTERNATE_VOTE_VALID, alternate_vote_fault_options, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.allow_read_write", NULL, NULL, &allow_read_write,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomStringVariable("qi_select_test.nested_native_plan", NULL, NULL, &nested_native_plan_guc,

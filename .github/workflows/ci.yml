@@ -33,14 +33,16 @@ jobs:
         run: |
           set -euo pipefail
           source deps/pg_duckdb.env
-          build_script_sha=$(bash .github/scripts/ci-sha256.sh .github/scripts/ci-build-pg-duckdb.sh)
+          build_script_sha=$(sha256sum .github/scripts/ci-build-pg-duckdb.sh \
+            .github/scripts/ci-copy-duckdb-notices.sh providers/pg_duckdb/notices/duckdb-data/* \
+            | sha256sum | cut -d ' ' -f1)
           printf 'key=duckdb-%s-%s-%s-%s-%s-%s\n' \
             "$RUNNER_ARCH" "$ImageOS" "$ImageVersion" "$DUCKDB_SHA" "$PG_DUCKDB_SHA" "$build_script_sha" >>"$GITHUB_OUTPUT"
       - name: Cache the DuckDB library
         id: cache
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/duckdb-cache/libduckdb.so
+          path: ${{ runner.temp }}/duckdb-cache/
           key: ${{ steps.key.outputs.key }}
       - name: Install build dependencies
         if: steps.cache.outputs.cache-hit != 'true'
@@ -49,12 +51,17 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           PG_DUCKDB_BUILD_MODE: duckdb-only
-        run: bash .github/scripts/ci-build-pg-duckdb.sh 17
+        run: |
+          bash .github/scripts/ci-build-pg-duckdb.sh 17
+          bash .github/scripts/ci-copy-duckdb-notices.sh "$RUNNER_TEMP/pg_duckdb-17/third_party/duckdb" \
+            "$RUNNER_TEMP/duckdb-cache/licences/duckdb"
       - name: Record the DuckDB library identity
         id: library
         shell: bash
         run: |
           set -euo pipefail
+          test -s "$RUNNER_TEMP/duckdb-cache/licences/duckdb/LICENSE"
+          diff -qr providers/pg_duckdb/notices/duckdb-data "$RUNNER_TEMP/duckdb-cache/licences/duckdb/duckdb-data"
           digest=$(bash .github/scripts/ci-sha256.sh "$RUNNER_TEMP/duckdb-cache/libduckdb.so")
           printf 'sha256=%s\n' "$digest" >>"$GITHUB_OUTPUT"
           printf 'Shared DuckDB library SHA-256 %s\n' "$digest"
@@ -63,7 +70,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: duckdb-library-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/duckdb-cache/libduckdb.so
+          path: ${{ runner.temp }}/duckdb-cache/
           if-no-files-found: error
 
   compile:
@@ -251,6 +258,8 @@ jobs:
             "$running_pg_qi_sha" "$running_pg_duckdb_sha" "$running_duckdb_sha" \
             >"ci-artifacts/production-shadow-pg$major/runtime-provider.txt"
           PGHOST="$pghost" PGUSER="$USER" make PG_CONFIG="$pgbin/pg_config" PG_QI_TESTING=0 installcheck
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" \
+            bash tests/phase7/select_carrier/check_stock.sh "ci-artifacts/production-shadow-pg$major/qualified-stock.txt"
           PGHOST="$pghost" PGUSER="$USER" bash tests/outer_hook/verify.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/outer_hook/verify_runtime.sh "$major" \
             "ci-artifacts/production-shadow-pg$major/pq42-runtime" preloaded
@@ -260,10 +269,13 @@ jobs:
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_stats_confidence.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_lifecycle.sh "$major"
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_select_shadow.sh "$major"
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_routing_modes.sh
+          PGHOST="$pghost" PGUSER="$USER" PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_unified_shadow.sh
           PGHOST="$pghost" PGUSER="$USER" PG_QI_BUILD_ID="$PG_QI_BUILD_ID" PG_QI_POSTGRES_BUILD_ID="$PG_QI_POSTGRES_BUILD_ID" PG_QI_SITE_BUILD_ID="$PG_QI_SITE_BUILD_ID" bash tests/phase7/verify_profile.sh "$major"
           bash tests/phase7/verify_profile_parser.sh
           bash tests/phase7/verify_benefit_model.sh
           python3 -m unittest tests/phase7/test_decision_snapshot.py
+          python3 -m unittest tests/phase7/test_composite_snapshot.py
           python3 -m unittest tests/phase7/test_pq42_ci.py
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_noninterference.sh "$major" \
             "ci-artifacts/production-shadow-pg$major/pq42-noninterference"
@@ -271,6 +283,8 @@ jobs:
           PGHOST="$pghost" PGUSER="$USER" bash tests/shadow_evidence/verify.sh "$major"
           "$pgbin/pg_ctl" -D "$pgdata" -m fast -w stop
           trap - EXIT
+          PG_CONFIG="$pgbin/pg_config" bash tests/phase7/verify_routing_mode_upgrade.sh \
+            "$RUNNER_TEMP/routing-upgrade-pg$major"
       - name: Run PQ-31 differential oracle integration
         shell: bash
         run: |

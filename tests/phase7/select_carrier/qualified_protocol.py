@@ -83,6 +83,46 @@ def check_reservation(wire, reference):
     query(wire, "COMMIT")
 
 
+def check_stop(wire, reference):
+    sync = message(b"S")
+    simple = "SELECT count(*) FROM cap_left WHERE k = 2"
+    prepared = "EXECUTE stop_statement(2)"
+    original_cache_mode = one_value(wire, "SHOW plan_cache_mode").decode()
+    query(wire, "SET duckdb.force_execution=off")
+    query(wire, "SET plan_cache_mode=force_generic_plan")
+    query(wire, "PREPARE stop_statement(int) AS SELECT count(*) FROM cap_left WHERE k = $1")
+    for statement in (simple, prepared):
+        before = receipt(wire)
+        assert data_rows(query(wire, statement)) == [(b"1",)]
+        expect_engine(wire, before, "duckdb")
+    query(wire, "SET plan_cache_mode=" + original_cache_mode)
+
+    query(wire, "BEGIN READ ONLY")
+    before = receipt(wire)
+    held = checked(send(wire, bind_named(b"stop_held"), execute_named(b"stop_held", 1), sync), b"T")
+    assert data_rows(held) == reference and [kind for kind, _ in held] == [b"2", b"D", b"s", b"Z"], held
+    expect_engine(wire, before, "duckdb")
+    query(wire, "SET LOCAL pg_qi.routing_mode=off")
+    assert one_value(wire, "SHOW pg_qi.routing_mode") == b"off"
+    closed = checked(send(wire, message(b"C", b"Pstop_held\0"), sync), b"T")
+    assert [kind for kind, _ in closed] == [b"3", b"Z"], closed
+
+    query(wire, "SET LOCAL plan_cache_mode=force_generic_plan")
+    for statement in (simple, prepared):
+        rows = data_rows(query(wire, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) " + statement))
+        plan = b"\n".join(row[0] for row in rows)
+        assert b"Scan" in plan and b"cap_left" in plan and b"actual rows=" in plan, plan
+        assert b"Custom Scan" not in plan and b"DuckDB" not in plan, plan
+        assert data_rows(query(wire, statement)) == [(b"1",)]
+    query(wire, "COMMIT")
+    query(wire, "DEALLOCATE stop_statement")
+    before = receipt(wire)
+    resumed = checked(typed_read(wire, SUBJECT, INPUT, 1), b"I")
+    assert data_rows(resumed) == reference, resumed
+    expect_engine(wire, before, "duckdb")
+    print("STOP closed an accepted portal, ran new simple and prepared reads natively and released capacity")
+
+
 def check_savepoint_release(wire, reference):
     sync = message(b"S")
     query(wire, "BEGIN READ ONLY")
@@ -228,6 +268,7 @@ if __name__ == "__main__":
         assert checked(typed_read(wire, SUBJECT, INPUT, 1), b"I") == native
         expect_engine(wire, before, "duckdb")
         check_reservation(wire, data_rows(native))
+        check_stop(wire, data_rows(native))
         check_savepoint_release(wire, data_rows(native))
         check_shared_reservation(wire, sys.argv[1], data_rows(native))
 

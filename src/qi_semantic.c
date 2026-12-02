@@ -452,7 +452,6 @@ qi_semantic_confirm_count_execution(QiSemanticFacts *facts,
         TransactionIdIsValid(GetTopTransactionIdIfAny()) ||
         GetUserId() != GetSessionUserId() ||
         !qi_semantic_option_is("pg_qi.enabled", "on") ||
-        !qi_semantic_option_is("pg_qi.routing_mode", "shadow_p0") ||
         !qi_semantic_option_is("max_parallel_workers_per_gather", "0") ||
         !qi_semantic_option_is("duckdb.max_workers_per_postgres_scan", "0") ||
         !qi_semantic_exact_count_plan(query_desc->plannedstmt, expected_relation))

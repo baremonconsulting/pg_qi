@@ -1,5 +1,7 @@
 # PQ7-12 — plan lifecycle abstention and cache semantics
 
+> Historical lifecycle design for earlier routing modes. [Current contract](../production-decision-contract.md#prepared-and-generic-plans)
+
 PQ7-12 prevents a decision produced while planning one statement from being
 presented as evidence for an unrelated or reused execution. The same
 lifecycle binds decisions for the experimental `bound` routing mode to

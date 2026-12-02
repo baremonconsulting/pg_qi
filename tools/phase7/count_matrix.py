@@ -17,11 +17,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.phase5.corpus_oracle import OracleError, TypedSpool, load_json, write_json_exclusive
-from tools.phase7.decision_snapshot import parse_v2
-from tools.phase7.differential_oracle import ARMS, DifferentialError, evaluate, validate_no_import_control
-from tools.phase7.decision_snapshot import SnapshotError
-from tools.phase7.witness_record import WitnessError
-from tools.phase7.witness_record import parse_witness
+from tools.phase7.decision_snapshot import SnapshotError, parse_v2, parse_v3
+from tools.phase7.differential_oracle import (ACTIVE_DIFFERENTIAL_SCHEMA, ARMS, DifferentialError,
+                                              evaluate, validate_no_import_control)
+from tools.phase7.witness_record import WitnessError, parse_witness
 
 NROWS = 131_072
 DELETED = 1_024
@@ -180,11 +179,18 @@ def inspect(case: Case, path: Path, manifest: dict, driver_status: int) -> dict:
             "witness engine differs from the case contract")
     counts = {arm: read_int8_count(path / f"{arm}.spool") for arm in ARMS}
     require(set(counts.values()) == {case.expected_count}, "unexpected count in at least one arm")
-    shadow = parse_v2(raw["shadow"]["v2_after"])
-    require(shadow.get("p0") == "bounded" and shadow.get("barrier") == "closed" and
+    if manifest["schema_version"] == ACTIVE_DIFFERENTIAL_SCHEMA:
+        shadow = parse_v3(raw["shadow"]["decision_after"])
+        p0_facts = shadow["legacy_p0.facts"]
+        semantic = shadow["legacy_p0.safe"]
+    else:
+        shadow = parse_v2(raw["shadow"]["v2_after"])
+        p0_facts = shadow["p0"]
+        semantic = shadow["safe"]
+    require(p0_facts == "bounded" and shadow.get("barrier") == "closed" and
             shadow.get("policy") == "pass_through", "shadow did not observe the intended bounded form")
     result = {"oracle_result": state, "oracle_reason": reason, "engines": observed_engines,
-              "counts": counts, "shadow_safe": shadow.get("safe")}
+              "counts": counts, "shadow_safe": semantic}
     if case.expected_new_count is not None:
         control = load_json(path / "missing-import.receipt.json")
         require(Path(control["spool"]["path"]) == path / "missing-import.spool",
@@ -216,7 +222,8 @@ def run(args: argparse.Namespace) -> int:
             current["fixture"] = prepare(args.psql, args.conninfo, case)
             write_json_exclusive(path / "fixture.json", current["fixture"])
             (path / "subject.sql").write_bytes(case.subject)
-            manifest = {"schema_version": 1, "document_type": "pq31_differential_run",
+            manifest = {"schema_version": ACTIVE_DIFFERENTIAL_SCHEMA,
+                        "document_type": "pq31_differential_run",
                         "run_id": case_run_id(out.name, identity_digest, current["fixture"], case),
                         "subject_id": case.key,
                         "sql_sha256": hashlib.sha256(case.subject).hexdigest(), "ordered": False,

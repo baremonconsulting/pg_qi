@@ -4,3 +4,8 @@ Copyright 2026 Baremon s.r.o.
 This product includes software developed by Baremon s.r.o.
 
 The names Baremon and pg_qi, and associated logos or marks, are not licensed for use under the Apache License 2.0 except as required for reasonable attribution.
+
+The provider patch series includes pg_duckdb material from Stichting DuckDB
+Foundation under the MIT licence in providers/pg_duckdb/LICENSE. The copies of
+qi_loaded_build_id.h and qi_select_provider.h in the applied provider tree
+retain their original pg_qi Apache-2.0 notices.

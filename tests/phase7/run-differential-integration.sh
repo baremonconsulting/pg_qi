@@ -6,7 +6,6 @@ major=${1:?PostgreSQL major version is required}
 output=${2:?private output directory is required}
 output=$(realpath -m "$output")
 pgconfig=${PG_CONFIG:-/usr/lib/postgresql/$major/bin/pg_config}
-client_pg_config=${PG_CLIENT_CONFIG:-$pgconfig}
 pgbin=$(dirname "$pgconfig")
 port=$((55500 + major))
 data=$output/data
@@ -36,7 +35,7 @@ fi
 
 "$pgbin/initdb" -D "$data" --no-locale --encoding=UTF8 --no-sync >"$output/initdb.log"
 "$pgbin/pg_ctl" -D "$data" -l "$log" -o \
-    "-p $port -k $socket -c listen_addresses= -c shared_preload_libraries=$($pgconfig --pkglibdir)/pg_duckdb,$libs/pg_qi_execution_witness,$libs/pg_qi -c duckdb.postgres_role=bound_duckdb_access -c max_connections=20" \
+    "-p $port -k $socket -c listen_addresses= -c shared_preload_libraries=$($pgconfig --pkglibdir)/pg_duckdb,$libs/pg_qi_execution_witness,$libs/pg_qi -c duckdb.postgres_role=differential_duckdb_access -c max_connections=20" \
     -w start
 cleanup() {
     "$pgbin/pg_ctl" -D "$data" -m fast -w stop >/dev/null 2>&1 || true
@@ -44,18 +43,17 @@ cleanup() {
 trap cleanup EXIT
 
 "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres <<'SQL'
-CREATE ROLE bound_duckdb_access;
-CREATE ROLE bound_reader;
+CREATE ROLE differential_duckdb_access;
+CREATE ROLE differential_reader;
 CREATE ROLE pgqi_diagnostic;
-GRANT bound_duckdb_access, pgqi_diagnostic TO bound_reader;
+GRANT differential_duckdb_access, pgqi_diagnostic TO differential_reader;
 CREATE EXTENSION pg_duckdb;
-CREATE DOMAIN bound_label AS text CHECK (length(VALUE) < 32);
 CREATE TABLE witness_fixture(id integer PRIMARY KEY, label text NOT NULL, payload bytea);
 INSERT INTO witness_fixture (id, label)
 SELECT g, 'v-' || g FROM generate_series(1, 1000) AS g;
 UPDATE witness_fixture SET label = 'v-1' || chr(92) || 'path', payload = decode('6162', 'hex') WHERE id = 1;
 UPDATE witness_fixture SET label = 'v-1' || repeat(chr(92), 2) || 'path', payload = decode('613632', 'hex') WHERE id = 2;
-GRANT SELECT ON witness_fixture TO bound_reader;
+GRANT SELECT ON witness_fixture TO differential_reader;
 CREATE TABLE distinct_report_fixture(
     id integer PRIMARY KEY, bucket integer NOT NULL, item_key integer, account_key integer
 );
@@ -70,11 +68,6 @@ BEGIN
 END
 $$;
 SQL
-
-cc -std=c99 -Wall -Wextra -Werror -I"$("$client_pg_config" --includedir)" \
-    tests/phase7/bound_driver.c -L"$("$client_pg_config" --libdir)" \
-    -Wl,-rpath,"$("$client_pg_config" --libdir)" -lpq -o "$libs/bound-driver"
-"$libs/bound-driver" "host=$socket port=$port dbname=postgres user=$USER"
 
 cat >"$output/subject.sql" <<'SQL'
 SELECT id, label, (id > 0) AS positive
@@ -91,7 +84,7 @@ sql_sha=$(sha256sum "$output/subject.sql" | cut -d' ' -f1)
 python3 - "$output/manifest.json" "$sql_sha" <<'PY'
 import json, sys
 path, digest = sys.argv[1:]
-value = {"schema_version": 1, "document_type": "pq31_differential_run",
+value = {"schema_version": 3, "document_type": "pq31_differential_run",
          "run_id": "pq31-ci", "subject_id": "fixture-five",
          "sql_sha256": digest, "ordered": True,
          "authorization_reference": "PQ-31-CI",
@@ -125,8 +118,6 @@ run_case() {
     local case_root=$output/case-$name
     local digest rc
     local bindings_args=()
-    local bound_args=()
-    local subject_pgoptions=${PGOPTIONS:-}
     mkdir -m 0700 "$case_root"
     cat >"$case_root/subject.sql"
     digest=$(sha256sum "$case_root/subject.sql" | cut -d' ' -f1)
@@ -134,35 +125,29 @@ run_case() {
         (umask 077; printf '%s\n' "$4" >"$case_root/bindings.json")
         bindings_args=(--bindings-file "$case_root/bindings.json")
     fi
-    if [[ $# -eq 5 ]]; then
-        bound_args=(--bound-pairs "$5")
-        # Match the prepared Bind fixture's serial PostgreSQL table reader.
-        subject_pgoptions+=" -c duckdb.max_workers_per_postgres_scan=0"
-    fi
     python3 - "$case_root/manifest.json" "$name" "$digest" "$ordered" <<'PY'
 import hashlib
 import json, sys
 from pathlib import Path
 path, name, digest, ordered = sys.argv[1:]
-value = {"schema_version": 1, "document_type": "pq31_differential_run",
+value = {"schema_version": 3, "document_type": "pq31_differential_run",
          "run_id": "pq31-ci-" + name, "subject_id": name,
          "sql_sha256": digest, "ordered": ordered == "true",
          "authorization_reference": "PQ-31-CI",
          "arms": ["native", "forced", "shadow"]}
 bindings = Path(path).with_name("bindings.json")
 if bindings.is_file():
-    value["schema_version"] = 2
     value["bindings_sha256"] = hashlib.sha256(bindings.read_bytes()).hexdigest()
 with open(path, "x", encoding="utf-8") as stream:
     json.dump(value, stream, sort_keys=True, separators=(",", ":")); stream.write("\n")
 PY
     chmod 0600 "$case_root/subject.sql" "$case_root/manifest.json"
     set +e
-    PGOPTIONS="$subject_pgoptions" python3 tools/phase7/run_differential.py \
+    python3 tools/phase7/run_differential.py \
         --driver tools/phase7/differential-driver \
         --conninfo "host=$socket port=$port dbname=postgres user=$USER" \
         --manifest "$case_root/manifest.json" --sql-file "$case_root/subject.sql" \
-        --run-root "$case_root" --deadline-ms 30000 "${bindings_args[@]}" "${bound_args[@]}"
+        --run-root "$case_root" --deadline-ms 30000 "${bindings_args[@]}"
     rc=$?
     set -e
     python3 - "$case_root/result.json" "$expected" "$rc" <<'PY'
@@ -172,24 +157,6 @@ expected = sys.argv[2]
 if expected == "PASS_OR_FORCE_DECLINED":
     assert (result["result"] == "PASS" or
             (result["result"], result["reason"]) == ("INCONCLUSIVE", "force_declined")), result
-elif expected == "SAVING_BELOW_FLOOR":
-    assert (result["result"], result["reason"]) == ("FAIL", "saving_below_floor"), result
-    assert (result["eligible"], result["safe"], result["beneficial"]) == ("pass", "pass", "veto"), result
-    assert result["min_saving_ms"] == 5000 and result["min_saving_percent"] == 10, result
-    assert [sample["order"] for sample in result["samples"]] == [
-        ["native", "bound"], ["bound", "native"], ["native", "bound"]
-    ], result
-    assert all(sample["native_ns"] > 0 and sample["bound_ns"] > 0
-               for sample in result["samples"]), result
-    assert "bound_key" not in result, result
-elif expected == "INELIGIBLE_BINDING":
-    assert (result["result"], result["reason"]) == ("FAIL", "ineligible_binding"), result
-    assert (result["eligible"], result["safe"], result["beneficial"]) == ("veto", "unknown", "unknown"), result
-    assert result["samples"] == [] and "bound_key" not in result, result
-elif expected == "PROVIDER_DECLINED":
-    assert (result["result"], result["reason"]) == ("FAIL", "provider_declined"), result
-    assert (result["eligible"], result["safe"], result["beneficial"]) == ("veto", "unknown", "unknown"), result
-    assert result["samples"] == [] and "bound_key" not in result, result
 else:
     assert result["result"] == expected, result
 assert int(sys.argv[3]) == (0 if result["result"] in {"PASS", "ERROR_PARITY"} else 1), result
@@ -210,7 +177,7 @@ SELECT id::int2 AS i2, id::int4 AS i4, id::int8 AS i8, label::text AS txt,
        (id > 0)::bool AS flag
 FROM witness_fixture ORDER BY id LIMIT 1;
 SQL
-run_case bound-cte-pipeline true PASS '[{"oid":23,"value":"17"}]' <<'SQL'
+run_case bind-cte-pipeline true PASS '[{"oid":23,"value":"17"}]' <<'SQL'
 WITH "source" AS (
     SELECT "id", "id" % 7 AS "bucket"
     FROM "witness_fixture"
@@ -226,16 +193,16 @@ WITH "source" AS (
 SELECT "bucket", "members", "last_position" FROM "summary" ORDER BY "bucket";
 SQL
 sed 's/WHERE "id" >= \$1/& AND ($2 IS NULL OR "id" <= $2)/' \
-    "$output/case-bound-cte-pipeline/subject.sql" |
-    run_case bound-cte-optional-filter true PASS_OR_FORCE_DECLINED '[{"oid":23,"value":"17"},{"oid":23,"value":null}]'
+    "$output/case-bind-cte-pipeline/subject.sql" |
+    run_case bind-cte-optional-filter true PASS_OR_FORCE_DECLINED '[{"oid":23,"value":"17"},{"oid":23,"value":null}]'
 python3 tests/phase7/paired_distinct_report.py |
-    run_case paired-distinct-range true SAVING_BELOW_FLOOR '[{"oid":23,"value":"17"},{"oid":23,"value":"2011"}]' 3
+    run_case paired-distinct-range true PASS_OR_FORCE_DECLINED '[{"oid":23,"value":"17"},{"oid":23,"value":"2011"}]'
 python3 tests/phase7/paired_distinct_report.py |
-    run_case paired-distinct-null true SAVING_BELOW_FLOOR '[{"oid":23,"value":"17"},{"oid":23,"value":null}]' 3
-run_case bound-volatile-filter true INELIGIBLE_BINDING '[{"oid":25,"value":"v-17"}]' 3 <<'SQL'
+    run_case paired-distinct-null true PASS_OR_FORCE_DECLINED '[{"oid":23,"value":"17"},{"oid":23,"value":null}]'
+run_case bind-volatile-filter true PASS_OR_FORCE_DECLINED '[{"oid":25,"value":"v-17"}]' <<'SQL'
 SELECT count(*) FROM witness_fixture WHERE label = $1 AND random() >= 0;
 SQL
-run_case bound-catalogue-read true PROVIDER_DECLINED '[{"oid":26,"value":"0"}]' 3 <<'SQL'
+run_case bind-catalogue-read true PASS_OR_FORCE_DECLINED '[{"oid":26,"value":"0"}]' <<'SQL'
 SELECT count(*) FROM pg_catalog.pg_class WHERE oid > $1;
 SQL
 run_case character-typmod true FAIL <<'SQL'
@@ -277,6 +244,7 @@ PY
 
 python3 -m unittest \
     tests.phase7.test_decision_snapshot \
+    tests.phase7.test_composite_snapshot \
     tests.phase7.test_witness_record \
     tests.phase7.test_differential_oracle
 

@@ -10,7 +10,7 @@ INSERT INTO shadow_plain VALUES (1, 10), (2, 20);
 SHOW pg_qi.routing_mode;
 CREATE ROLE shadow_unprivileged;
 SET ROLE shadow_unprivileged;
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 RESET ROLE;
 DROP ROLE shadow_unprivileged;
 SELECT id FROM shadow_plain WHERE id = 1;
@@ -24,7 +24,7 @@ SHOW pg_qi.shadow_observed_engine;
 SHOW pg_qi.shadow_verification;
 SHOW pg_qi.shadow_request_applied;
 
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 SELECT id FROM shadow_plain WHERE id = 1;
 SHOW pg_qi.shadow_policy_intent;
 SHOW pg_qi.shadow_reason;
@@ -34,7 +34,7 @@ SHOW pg_qi.shadow_verification;
 SHOW pg_qi.shadow_request_applied;
 SHOW duckdb.force_execution;
 
-SET pg_qi.routing_mode = shadow_p0;
+SET pg_qi.routing_mode = shadow;
 SELECT id FROM shadow_plain WHERE id = 1;
 SHOW pg_qi.shadow_policy_intent;
 SHOW pg_qi.shadow_reason;
@@ -200,7 +200,7 @@ SHOW pg_qi.shadow_request_applied;
 SHOW pg_qi.shadow_p0_facts_state;
 SHOW pg_qi.shadow_p0_facts_reason;
 SHOW duckdb.force_execution;
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 
 SELECT id FROM shadow_plain WHERE id = 1 AND (1 / 0) = 0;
 SHOW duckdb.force_execution;
@@ -238,7 +238,7 @@ SHOW pg_qi.shadow_classifier_reason;
 SELECT EXISTS (SELECT 1 FROM shadow_plain WHERE id = 1);
 SHOW pg_qi.shadow_classifier_reason;
 
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 PREPARE shadow_parameter(integer) AS
     SELECT id FROM shadow_plain WHERE id = $1;
 EXECUTE shadow_parameter(1);
@@ -284,7 +284,7 @@ SHOW pg_qi.shadow_reason;
 SHOW pg_qi.shadow_classifier_status;
 SET pg_qi.enabled = on;
 
-SET pg_qi.routing_mode = allowlist;
+SET pg_qi.routing_mode = shadow;
 SET duckdb.force_execution = on;
 SELECT count(*) FROM shadow_plain;
 SHOW pg_qi.shadow_reason;
@@ -308,7 +308,7 @@ SHOW pg_qi.shadow_decision_id;
 SELECT id FROM shadow_plain WHERE id = 2;
 SHOW pg_qi.shadow_context;
 
-SET pg_qi.shadow_reason = 'policy_missing';
+SET pg_qi.shadow_reason = 'decision_only';
 
 DROP TABLE shadow_plain;
 DROP EXTENSION pg_qi;

@@ -25,12 +25,12 @@ SQL
 trap '"${psql[@]}" -c "DROP FUNCTION public.qi_shadow_evidence_nested(); DROP TABLE public.qi_shadow_evidence_t"' EXIT
 
 result=$("${psql[@]}" \
-    -c 'SET pg_qi.routing_mode = shadow_p0' \
+    -c 'SET pg_qi.routing_mode = shadow' \
     -c 'SET duckdb.force_execution = true' \
     -c "$query" \
     -c 'SHOW pg_qi.shadow_observed_engine' \
     -c 'SHOW pg_qi.shadow_verification' \
-    -c 'SHOW pg_qi.decision_v2' \
+    -c 'SHOW pg_qi.decision_snapshot' \
     -c 'SET duckdb.force_execution = false' \
     -c "$query" \
     -c 'SHOW pg_qi.shadow_observed_engine' \
@@ -43,7 +43,7 @@ if [[ ${#rows[@]} -ne 9 ]]; then
 fi
 
 printf 'forced shadow evidence: %s / %s\n' "${rows[2]}" "${rows[3]}"
-printf 'forced decision_v2: %s\n' "${rows[4]}"
+printf 'forced decision_snapshot: %s\n' "${rows[4]}"
 printf 'native shadow evidence: %s / %s\n' "${rows[7]}" "${rows[8]}"
 
 if [[ ${rows[0]} != '1|2' || ${rows[1]} != '2|1' ||
@@ -54,7 +54,7 @@ fi
 if [[ ";${rows[4]};" != *';force=external;'* ||
       ";${rows[4]};" != *';engine=duckdb;'* ||
       ";${rows[4]};" != *';verification=verified;'* ]]; then
-    echo 'FAIL shadow evidence: decision_v2 did not verify the externally forced DuckDB scan' >&2
+    echo 'FAIL shadow evidence: decision_snapshot did not verify the externally forced DuckDB scan' >&2
     exit 1
 fi
 if [[ ${rows[7]} != unknown || ${rows[8]} != unverified ]]; then

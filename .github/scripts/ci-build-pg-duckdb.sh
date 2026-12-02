@@ -10,6 +10,7 @@ source "$repo_dir/deps/pg_duckdb.env"
 pg_duckdb_sha=${pg_duckdb_sha:-$PG_DUCKDB_SHA}
 duckdb_sha=${duckdb_sha:-$DUCKDB_SHA}
 build_mode=${PG_DUCKDB_BUILD_MODE:-source}
+variant=${PG_DUCKDB_VARIANT:-stock}
 duckdb_version=${DUCKDB_VERSION:-v1.5.4}
 archive_sha=${DUCKDB_ARCHIVE_SHA256:-838d98a85e697bab9935010c88a8c67d3312ccedcab4cb4a0ba01da65113bb70}
 work_dir=${RUNNER_TEMP:?RUNNER_TEMP is required}/pg_duckdb-$major
@@ -28,10 +29,44 @@ if [ -n "${PG_DUCKDB_SANITIZER:-}" ]; then
 fi
 export PG_CONFIG=${PG_CONFIG:-"/usr/lib/postgresql/$major/bin/pg_config"}
 
-git clone https://github.com/duckdb/pg_duckdb.git "$work_dir"
-git -C "$work_dir" checkout "$pg_duckdb_sha"
-git -C "$work_dir" submodule update --init --recursive
+case "$variant" in
+    stock)
+        git clone https://github.com/duckdb/pg_duckdb.git "$work_dir"
+        git -C "$work_dir" checkout "$pg_duckdb_sha"
+        ;;
+    qualified)
+        test "$pg_duckdb_sha" = "$PG_DUCKDB_SHA" && test "$duckdb_sha" = "$DUCKDB_SHA" || {
+            echo 'Qualified provider requires the source pins in deps/pg_duckdb.env' >&2
+            exit 2
+        }
+        mkdir "$work_dir"
+        git -C "$work_dir" init -q
+        git -C "$work_dir" fetch --depth=1 https://github.com/duckdb/pg_duckdb.git "$pg_duckdb_sha"
+        git -C "$work_dir" checkout --detach FETCH_HEAD
+        ;;
+    *)
+        echo "unsupported provider variant: $variant" >&2
+        exit 2
+        ;;
+esac
 test "$(git -C "$work_dir" rev-parse HEAD)" = "$pg_duckdb_sha"
+if [ "$variant" = qualified ]; then
+    export LC_ALL=C
+    git -C "$work_dir" -c user.name='pg_qi build' -c user.email=build@invalid.example \
+        -c core.hooksPath=/dev/null am --committer-date-is-author-date \
+        "$repo_dir"/providers/pg_duckdb/patches/*.patch
+    actual_tree=$(git -C "$work_dir" rev-parse 'HEAD^{tree}')
+    if [ "$actual_tree" != "$PG_DUCKDB_QUALIFIED_TREE" ]; then
+        printf 'Qualified provider tree %s differs from pinned tree %s\n' \
+            "$actual_tree" "$PG_DUCKDB_QUALIFIED_TREE" >&2
+        exit 2
+    fi
+    bash "$repo_dir/scripts/beta/check-provider-headers.sh" "$work_dir"
+    printf 'PG_DUCKDB_QUALIFIED_TREE=%s\n' "$actual_tree"
+    git -C "$work_dir" submodule update --depth=1 --init --recursive
+else
+    git -C "$work_dir" submodule update --init --recursive
+fi
 test "$(git -C "$work_dir/third_party/duckdb" rev-parse HEAD)" = "$duckdb_sha"
 
 case "$build_mode" in
@@ -48,13 +83,32 @@ case "$build_mode" in
         install -D "$cached_duckdb" "$built_duckdb"
         ;;
     prebuilt)
-        curl --fail --location \
-            "https://github.com/duckdb/duckdb/releases/download/$duckdb_version/libduckdb-linux-amd64.zip" \
-            --output "$archive"
-        echo "$archive_sha  $archive" | sha256sum --check
-        mkdir -p "$extract_dir" "$(dirname "$built_duckdb")"
-        unzip -q "$archive" -d "$extract_dir"
-        cp "$extract_dir/libduckdb.so" "$built_duckdb"
+        mkdir -p "$(dirname "$built_duckdb")"
+        if [ "$variant" = qualified ]; then
+            asset=duckdb-shared-libs-linux-amd64.tar.gz
+            archive_dir=${DUCKDB_QUALIFIED_DOWNLOADS:-$RUNNER_TEMP}
+            archive=$archive_dir/$asset
+            mkdir -p "$archive_dir"
+            if [ ! -f "$archive" ]; then
+                download=$(mktemp "$archive_dir/$asset.XXXXXXXX")
+                curl --fail --location --retry 3 \
+                    "https://github.com/duckdb/duckdb/releases/download/$DUCKDB_QUALIFIED_RELEASE/$asset" \
+                    --output "$download"
+                printf '%s  %s\n' "$DUCKDB_QUALIFIED_ARCHIVE_SHA256" "$download" | sha256sum --check
+                mv "$download" "$archive"
+            fi
+            printf '%s  %s\n' "$DUCKDB_QUALIFIED_ARCHIVE_SHA256" "$archive" | sha256sum --check
+            tar -xOzf "$archive" libduckdb.so >"$built_duckdb"
+            test -s "$built_duckdb"
+        else
+            curl --fail --location \
+                "https://github.com/duckdb/duckdb/releases/download/$duckdb_version/libduckdb-linux-amd64.zip" \
+                --output "$archive"
+            echo "$archive_sha  $archive" | sha256sum --check
+            mkdir -p "$extract_dir"
+            unzip -q "$archive" -d "$extract_dir"
+            cp "$extract_dir/libduckdb.so" "$built_duckdb"
+        fi
         build_options=()
         ;;
     *)
@@ -63,6 +117,10 @@ case "$build_mode" in
         ;;
 esac
 
+if [ -n "${PG_DUCKDB_CC:-}" ] || [ -n "${PG_DUCKDB_CXX:-}" ]; then
+    build_options+=("CC=${PG_DUCKDB_CC:?Both provider compilers are required}"
+                   "CXX=${PG_DUCKDB_CXX:?Both provider compilers are required}")
+fi
 make -C "$work_dir" -j2 "${build_options[@]}"
 install_make=(make)
 if [ ! -w "$("$PG_CONFIG" --pkglibdir)" ] || [ ! -w "$("$PG_CONFIG" --sharedir)/extension" ]; then

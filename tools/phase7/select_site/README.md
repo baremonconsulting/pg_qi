@@ -17,16 +17,22 @@ windows instead. Their latencies are not measurements.
   `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
   native startup cost, total cost and rows, fetch demand, invocation and output formats. pg_qi itself attaches no
   carrier to a plan whose native cost and rows are outside every window (`not_observed;reason=uncalibrated`).
-- `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a measurement directory for the binaries installed in
-  `PG_PREFIX`. On first use it creates the benchmark database and a provider variant that differs only in its
-  attestation string.
+- `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a new measurement directory for the binaries installed in
+  `PG_PREFIX`. Each attempt has its own benchmark database, provider variant and logs. A phase checks the prepared
+  checksums before it runs and saves its own evidence. Start a new attempt with `prepare.sh` after a failure or after
+  the twelve-hour calibration expires, then run `run-all.sh` to fit and confirm the new calibration. For a source
+  export, pass the recorded release SHA in `PG_QI_BUILD_ID`. If the provider was
+  built with compilers other than the PostgreSQL defaults, pass the same
+  `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
+  The beta verifier reads the pair from the installed build manifest and checks
+  their versions before preparing the site.
 - `run-all.sh` runs the chain that `fit-protocol.txt` describes: training and validation under `fixture-windows.h`,
   `fit.py`, confirmation at held-out thresholds with the fitted windows, `report.py`, the A/B/A provider replacement
   in `check-replacement.sh`, the runtime gates in `check-gates.sh` and the point reads in `point-reads.sh`.
   `report.py` gives the Bind form's Parse on its own and added to completion, because that form parses its prepared
   statement once per backend, before the measured interval. The gate checks also record, for the literal and the
   Bind, the PostgreSQL scan that pg_duckdb runs for DuckDB (`duckdb.log_pg_explain`), in `gates-report.json`.
-- `point-reads.sh` creates a cluster of TAO-style tables once, next to the benchmark heap, and runs `point-reads.py`
+- `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`
   with this directory's site: object gets, association ranges and association counts by key, through literals and
   typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
   observing with routing off, and qualified routing. Disabled pg_qi makes no routing decision but, in the production

@@ -13,31 +13,44 @@ import time
 from pathlib import Path
 
 from protocol import connect, data_rows, one_value, query, sql
-from qualified_protocol import receipt
 
 socket_directory, data = sys.argv[1], Path(sys.argv[2])
 subject = "SELECT k FROM cap_signal WHERE k < 0"
 with connect(socket_directory) as observer:
-    for setting in ("default_transaction_read_only=on", "pg_qi.routing_mode=qualified"):
-        query(observer, "SET " + setting)
-    assert data_rows(query(observer, subject)) == []
-    decision = receipt(observer)
-    assert b";engine=duckdb;" in decision and b";delivery=streaming;" in decision, decision
+    assert Path(one_value(observer, "SHOW data_directory").decode()).resolve() == data.resolve()
     io_method = one_value(observer, "SELECT coalesce((SELECT setting FROM pg_settings WHERE name = 'io_method'), 'none')")
     postmaster = int((data / "postmaster.pid").read_text().split()[0])
-    with connect(socket_directory) as victim:
-        for setting in ("default_transaction_read_only=on", "pg_qi.routing_mode=qualified"):
-            query(victim, "SET " + setting)
-        pid = int(one_value(victim, "SELECT pg_backend_pid()"))
-        victim.write(sql(subject))
-        victim.flush()
-        # Kill the postmaster while the read waits for I/O, or after three seconds where reads do not wait.
-        state, started = [], time.monotonic()
-        while time.monotonic() - started < 3:
-            state = data_rows(query(observer, "SELECT state, wait_event_type, wait_event FROM pg_stat_activity "
-                                              f"WHERE pid = {pid}"))
-            if state and state[0][1] == b"IO":
-                break
+    server_log = Path(socket_directory).parent / "postmaster.log"
+    with connect(socket_directory) as target, server_log.open("rb") as log:
+        for setting in (
+            "default_transaction_read_only=on", "pg_qi.routing_mode=qualified",
+            "duckdb.force_execution=off", "duckdb.log_pg_explain=on", "log_min_messages=notice",
+        ):
+            query(target, "SET " + setting)
+        pid = int(one_value(target, "SELECT pg_backend_pid()"))
+        prefix = f"[{pid}]".encode()
+        log.seek(0, os.SEEK_END)
+        target.write(sql(subject))
+        target.flush()
+        # Require a scan from this execution and an active target. Worker I/O
+        # builds must also reach the wait that this case is intended to cover.
+        started = time.monotonic()
+        scan_seen = False
+        state = []
+        while time.monotonic() - started < 5:
+            scan_seen |= any(
+                prefix in line and b"(PGDuckDB/PostgresTableReader)" in line for line in log.readlines()
+            )
+            state = data_rows(query(observer, "SELECT state, wait_event_type, wait_event, query "
+                                              f"FROM pg_stat_activity WHERE pid = {pid}"))
+            if state and state[0][0] == b"active" and state[0][3] == subject.encode() and scan_seen:
+                if io_method != b"worker" or state[0][1:3] == (b"IO", b"AioIoCompletion"):
+                    break
+            time.sleep(0.001)
+        else:
+            print(f"NOT_RUN pid={pid} io_method={io_method.decode()} scan={scan_seen} state={state}", flush=True)
+            raise SystemExit(1)
+        print(f"Target pid={pid} engine=duckdb io_method={io_method.decode()} wait={state[0][2]!r}", flush=True)
         os.kill(postmaster, signal.SIGKILL)
         killed = time.monotonic()
         while time.monotonic() - killed < 30:
@@ -52,5 +65,4 @@ with connect(socket_directory) as observer:
             os.kill(pid, signal.SIGKILL)
             raise AssertionError(f"backend {pid} still ran 30 s after the postmaster died, in {waiting}; "
                                  f"before the kill it was {state}")
-        print(f"io_method={io_method.decode()}: the backend {'waited for I/O' if state and state[0][1] == b'IO' else 'ran'}"
-              f" when the postmaster died and exited {time.monotonic() - killed:.3f} s later")
+        print(f"Target backend exited after {time.monotonic() - killed:.3f} s")

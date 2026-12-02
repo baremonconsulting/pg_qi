@@ -8,13 +8,23 @@ pg_duckdb 1.2.2.
 - `patches/0001-…` to `patches/0042-…` are `git format-patch` output of the provider branch `qualified-select-provider`,
   from pg_duckdb v1.2.2 (`4e921ffbe4a16b3caec6cf24ca0151fa9d88032d`) to `b4df1b0c42776dafd8093f5c7a9aee46043af242`.
   The beta was qualified at `a8a82bd` (patch 0041); patch 0042 changes only comments in the interface header.
+  Patch 0043 declines a candidate when its storage proof would wait for a relation lock.
+  Patch 0044 checks the TOAST reference against the bound heap before taking read locks.
+  Patch 0045 documents the existing request, plan token and fingerprint requirements in the shared interface.
   The DuckDB submodule is unchanged: DuckDB v2.0.1, `8d78114e90a53823803660bf821f6073ac87da8c`.
-- Applied to v1.2.2, the series gives the tree `a0250d60ae4efd6566710d1cfc5e984b7eb911b7`, which is the tree of
-  `b4df1b0`.
-- The provider attests `pg_duckdb.local_select.32`. Its copy of the interface,
+- Applied to v1.2.2, the series gives the tree pinned by `PG_DUCKDB_QUALIFIED_TREE` in
+  [deps/pg_duckdb.env](../../deps/pg_duckdb.env).
+- The provider attests `pg_duckdb.local_select.34`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's; the qualified suite checks this.
 
 ## Building it
+
+For the Linux x86_64 public beta, use [the source archive build](../../scripts/beta/build.sh)
+with Clang 18 and Clang++ 18 installed. The recipe selects those compilers
+for pg_duckdb and verifies the checksum of the pinned DuckDB 2.0.1 archive.
+The build manifest records the PostgreSQL and pg_duckdb compilers separately.
+
+To develop the provider with a separately built DuckDB:
 
 ```sh
 git clone https://github.com/duckdb/pg_duckdb.git
@@ -22,7 +32,7 @@ cd pg_duckdb
 git checkout v1.2.2
 git submodule update --init --recursive
 git am /path/to/pg_qi/providers/pg_duckdb/patches/*.patch
-git rev-parse 'HEAD^{tree}'    # a0250d60ae4efd6566710d1cfc5e984b7eb911b7
+git rev-parse 'HEAD^{tree}'    # Compare with PG_DUCKDB_QUALIFIED_TREE.
 ERROR_ON_WARNING=1 make -j4 PG_CONFIG=/path/to/pg_config install
 ```
 
@@ -32,7 +42,10 @@ CI builds it. `tests/phase7/select_carrier/check_qualified.sh` takes the patched
 
 ## Licence
 
-pg_duckdb is under the MIT licence; `LICENSE` is its licence text. The patches modify pg_duckdb under the same licence.
+The upstream pg_duckdb material in the patch series is under the MIT licence.
+In the applied tree, `include/pgduckdb/qi_loaded_build_id.h` and
+`include/pgduckdb/qi_select_provider.h` retain their pg_qi Apache-2.0 notices.
+[Upstream licence](LICENSE) · [pg_qi licence](../../LICENSE) · [pg_qi notice](../../NOTICE)
 
 ## Known issues
 

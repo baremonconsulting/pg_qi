@@ -4,8 +4,8 @@
 import struct
 import sys
 
-from protocol import checked, connect, data_rows, message, one_value, query, send, typed_read
-from qualified_protocol import execute_named
+from protocol import assert_error, checked, connect, data_rows, message, one_value, query, send, sql, typed_read
+from qualified_protocol import execute_named, expect_failure
 
 
 ORDERED = "SELECT a FROM (VALUES (10, 3), (20, 1), (30, 2)) AS v(a, b) ORDER BY b"
@@ -48,6 +48,18 @@ with connect(sys.argv[1]) as wire:
         fetch(wire, ORDERED, b"20", b"30", b"10")
         evidence(wire, "postgresql", reason=reason)
         query(wire, "SET qi_select_test." + setting + "=off")
+
+    for fault in ("missing", "wrong_provider", "copied_request", "no_token", "zero_fingerprint", "bad_delivery"):
+        query(wire, "SET qi_select_test.alternate_vote_fault=" + fault)
+        fetch(wire, "SELECT 42", b"42")
+        evidence(wire, "postgresql", reason="provider_contract", provider_scans="0")
+    query(wire, "SET qi_select_test.alternate_vote_fault=unapproved")
+    assert_error(send(wire, sql("SELECT 42")), b"XX000")
+    expect_failure(wire, b"XX000", reason=b"provider", provider=b"test_alternative")
+    query(wire, "SET qi_select_test.alternate_vote_fault=none")
+    fetch(wire, "SELECT 42", b"42")
+    evidence(wire, "test_engine", reason="selected")
+    print("Provider contract refusals, unapproved commitment SQLSTATE and lease recovery verified")
 
     query(wire, "BEGIN READ ONLY")
     query(wire, "DECLARE cap_scroll SCROLL CURSOR FOR " + ORDERED)

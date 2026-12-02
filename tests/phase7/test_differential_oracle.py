@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 from tools.phase5.corpus_oracle import MAGIC_V2, TRAILER_MARKER
 from tools.phase7.differential_oracle import (DifferentialError, evaluate, execution_subject_token,
                                               main as oracle_main,
-                                              validate_no_import_control)
-from tools.phase7.run_differential import measured_bounds
+                                              validate_manifest, validate_no_import_control)
+from tools.phase7.differential_oracle import legacy_bound_measurement_bounds
 
 
 V2 = ("v=2;sv=2;s=complete;cid=0123456789abcdef0123456789abcdef;g=1;e=1;"
@@ -96,6 +96,14 @@ class DifferentialOracleTest(unittest.TestCase):
         self.receipts["forced"]["bindings_sha256"] = "d" * 64
         with self.assertRaisesRegex(DifferentialError, "bindings_sha256 binding mismatch"):
             evaluate(self.manifest, self.receipts, self.scratch)
+
+    def test_composite_manifest_keeps_typed_bindings_in_subject_identity(self) -> None:
+        manifest = {**self.manifest, "schema_version": 3}
+        self.assertEqual(validate_manifest(manifest), manifest)
+        parameterless = execution_subject_token(manifest)
+        manifest["bindings_sha256"] = "c" * 64
+        self.assertEqual(validate_manifest(manifest), manifest)
+        self.assertNotEqual(execution_subject_token(manifest), parameterless)
 
     def receipt(self, arm: str, engine: str, path: Path, rows: int, *,
                 sqlstate: str = "") -> dict:
@@ -415,15 +423,15 @@ class BoundTimingTests(unittest.TestCase):
     def test_observed_bounds_clear_both_saving_floors(self) -> None:
         samples = [{"native_ns": 50_000_999_999, "bound_ns": 44_999_999_999},
                    {"native_ns": 51_000_000_000, "bound_ns": 45_000_000_000}]
-        bounds = measured_bounds(samples, 5000, 10)
+        bounds = legacy_bound_measurement_bounds(samples, 5000, 10)
         self.assertEqual(bounds["postgres_lower_ms"], 50_000)
         self.assertEqual(bounds["duckdb_upper_ms"], 45_000)
         self.assertEqual(bounds["beneficial"], "pass")
-        self.assertEqual(measured_bounds(samples, 5001, 10)["beneficial"], "veto")
-        self.assertEqual(measured_bounds(samples, 5000, 11)["beneficial"], "veto")
+        self.assertEqual(legacy_bound_measurement_bounds(samples, 5001, 10)["beneficial"], "veto")
+        self.assertEqual(legacy_bound_measurement_bounds(samples, 5000, 11)["beneficial"], "veto")
 
         samples[1]["bound_ns"] += 1
-        bounds = measured_bounds(samples, 5000, 10)
+        bounds = legacy_bound_measurement_bounds(samples, 5000, 10)
         self.assertEqual(bounds["duckdb_upper_ms"], 45_001)
         self.assertEqual(bounds["beneficial"], "veto")
 

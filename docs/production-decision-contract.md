@@ -2,92 +2,45 @@
 
 ## Status and scope
 
-This document is the normative contract for production routing. PGQI-4A
-implemented its observational subset. PGQI-4B implements an experimental,
-default-off allow-list path with proven-context gating, owned-force isolation,
-poison handling and authoritative positive DuckDB verification. It does not
-claim verified PostgreSQL execution or release readiness.
-
-Routing modes fall into two families. The planner-time modes `allowlist`,
-`bound`, `shadow_p0` and `shadow` decide while a plan is created. Their
-classifier uses a fixed type list and keyed rules, and their evidence is
-pinned to provider revisions. These modes are earlier lab paths. The
-execution-time `qualified` mode routes general SELECTs by provider
-capability evidence, with no product allowlist in pg_qi. The four facts
-and the decision record that follow, and the decision procedure, minimum
-fail-closed eligibility, prepared-plan and fallback sections below, govern the
-planner-time modes. [Qualification of general
-SELECT routing](#qualification-of-general-select-routing) is the contract for
-`qualified`, and it takes precedence for that mode where the two differ.
-
-The contract separates four facts that must never be collapsed into one:
-
-1. whether `pg_qi` was allowed to make a decision;
-2. whether policy requested delegation;
-3. who, if anyone, forced the downstream engine; and
-4. which engine was verified from the returned plan.
+The production configuration accepts `off`, `shadow` and `qualified`.
+`off` is the default. `shadow` adds passive evidence for the ordinary
+PostgreSQL planning path. Only `qualified` can select a provider, using
+versioned evidence for an actual SELECT execution.
+[Beta operator guide](public-beta.md) · [Configuration and evidence](configuration.md)
 
 ## Decision record
 
-A production decision must contain at least:
+The V3 shadow snapshot records the effective mode at observation time,
+context, force provenance, the observed engine, a verification state and
+separate P0 and SELECT subrecords. Its policy is `pass_through`, its
+activation barrier is closed and `request_applied` is off. A positive
+match at the authoritative planner boundary verifies the presence of a
+downstream DuckDB plan. An absent match leaves observation unknown.
+[Shadow snapshot wire contract](configuration.md#shadow-snapshots)
 
-| Field | Required values |
-|---|---|
-| contract version | version of this decision schema |
-| decision time | plan creation or replanning |
-| policy intent | `pass_through` or `request_delegation` |
-| reason code | stable machine-readable identifier |
-| force origin | `off`, `external` or `qi_stack` |
-| observed engine | `postgresql`, `duckdb` or `unknown` |
-| verification | `verified` or `unverified` |
-
-An observed engine is not inferred from policy intent. `duckdb` is verified
-only by an authoritative plan-tree match. `postgresql` is verified only when
-the supported provider set is complete for the deployment and the plan is
-observed after all permitted transformations. Otherwise the engine is
-`unknown` and verification is `unverified`.
+The qualified receipt records the provider decision for the actual
+execution. It identifies the engine and the gate outcomes, reasons and
+initialised provider scans available for that execution.
+[Qualified receipt fields](#receipt-fields-and-reason-codes)
 
 ## Ordered decision procedure
 
-For each new plan, the implementation must apply this order:
+1. Preserve externally owned provider force and identify whether the planning
+   invocation is attributable to the client.
+2. Call the saved downstream planner once per invocation. In shadow, gather
+   both evidence lanes from that plan and publish one attributable event.
+3. In qualified mode, carry the analysed candidate alongside the preserved
+   native plan. At the first executor run, evaluate the actual invocation
+   and snapshot against the current provider capabilities and calibration.
+4. Commit to provider execution only after eligibility, safety and benefit
+   pass for the same candidate and the resource grant is valid. On refusal
+   before commitment the preserved native plan runs, subject to downstream
+   engine ownership.
 
-1. **Provenance.** Derive logical force provenance from the owning frame stack
-   before interpreting the ambient GUC. An active GUC is external only when no
-   `pg_qi` frame owns it.
-2. **Planning-context isolation.** Before any downstream call, a nested,
-   re-entrant or otherwise unproved invocation must not inherit a parent-owned
-   `qi_stack` request. Temporarily mask that request in its own scoped frame
-   and restore it on success or error. This isolation also applies when
-   `pg_qi` is disabled or its state is poisoned. If safe masking is
-   unavailable, abort without entering the unsafe downstream path.
-3. **Availability.** If `pg_qi` is disabled, not preloaded or its local state
-   is poisoned, make no new `pg_qi` force request. After the isolation above,
-   call the downstream planner unchanged when it is safe to do so.
-4. **Planning context.** If the invocation is nested, re-entrant or otherwise
-   outside the proven top-level context, it must not inherit a parent-owned
-   request and cannot originate a new one unless a separately tested rule
-   explicitly allows it.
-5. **External provenance.** Preserve a genuinely external force request and
-   use an external-force reason. Do not run this path as a `pg_qi`-approved
-   delegation.
-6. **Classification.** Evaluate a complete positive allow-list. Any unknown
-   query, expression, relation, security or parameter semantic is ineligible.
-   In `qualified` mode, eligibility instead comes from the provider's
-   capability proofs for the candidate plan.
-7. **Policy.** Apply only local, bounded policy state. Missing, invalid, stale
-   or incompatible policy passes through.
-8. **Scoped request.** When classification and policy both allow delegation,
-   open an owning frame and scope the adapter change to that frame.
-9. **Downstream planning.** Call the predecessor exactly once, or
-   `standard_planner()` when none exists. Preserve the original error.
-10. **Verification.** Inspect the authoritative plan at the agreed final
-   verification boundary and record the observed engine independently of the
-   requested engine.
-11. **Cleanup.** Restore owned GUC state and remove the frame in LIFO order.
-   Cleanup failure poisons further `pg_qi` delegation in that backend.
-
-The procedure must not perform network I/O and must not retry planning through
-another engine after an error.
+Planner and executor hooks operate on local state and propagate errors
+with their SQLSTATE. The qualified fallback rules describe the cases in
+which the provider can decline a private result before exposing rows.
+[Fallback contract](#fallback-contract) · [Historical planner-time decisions](phase4/PGQI-4B-controlled-routing.md)
 
 ## Qualification of general SELECT routing
 
@@ -288,9 +241,17 @@ total, that one the calling thread, and no asynchronous I/O threads. The
 instance a read starts creates none. pg_duckdb's instance needs
 `duckdb.threads = 1` and `duckdb.async_threads = 0`. The backend then keeps a
 single thread, so glibc serves it from its main malloc arena and no
-per-thread arenas take address space. The read holds interrupts while it
-runs. Cancel, termination, timeouts and a lost client connection stop it at
-the next DuckDB task or 64-block range of a PostgreSQL scan, and the
+per-thread arenas take address space. During candidate inspection the provider
+uses conditional locks on the source TOAST relation, `pg_constraint` and
+its constraint lookup index. If any of those locks is unavailable, the
+provider declines before scanning or returning rows. With pg_duckdb as
+the only provider, the receipt records `reason=transport` and zero provider
+scans. PostgreSQL then runs its plan with its ordinary lock and interrupt
+handling.
+
+The read holds interrupts while it runs. Cancel, termination, timeouts and
+a lost client connection stop it at the next DuckDB task or 64-block range
+of a PostgreSQL scan, and the
 statement or backend then ends after DuckDB has returned. A ProcSignalBarrier,
 a request to log the backend's memory contexts and the client connection
 check are served at the same points, as a native heap scan serves them at
@@ -301,6 +262,13 @@ before it exposes any row, and PostgreSQL's plan waits interruptibly. If the
 process exits inside a DuckDB call without unwinding, as a wait does when
 the postmaster dies, the read's DuckDB objects are left alone so that the
 exit does not wait on the lock that call still holds.
+
+The private shutdown suite observes a scan from the active SELECT in the
+target backend before ending the test postmaster. With PostgreSQL worker
+I/O it also requires the backend to be in an `AioIoCompletion` wait.
+Servers without worker I/O use the active scan as the precondition.
+A missing observation produces `NOT_RUN` and fails the gate. The suite
+then restarts the cluster and checks a new query.
 
 A materialising read that cannot read or convert a stored value, such as
 text that is not valid UTF-8, compressed data that cannot be decompressed or
@@ -319,7 +287,7 @@ committing the subtransaction would advance the command counter of a
 statement that has used its command ID, such as an INSERT that calls a
 function. A rollback ends the progress report of an enclosing command, so
 pg_duckdb declines reads while a command such as COPY reports progress. Like
-any subtransaction abort, it also drops the `pg_qi.decision_v2` observations
+any subtransaction abort, it also drops the shadow snapshot observations
 still pending for statements that another routing mode planned in the same
 transaction. A failure to start or end that subtransaction aborts the statement. A PostgreSQL
 error raised inside the provider keeps its SQLSTATE and fields, but its
@@ -478,8 +446,12 @@ The `reason` of a decision record is one of:
   bounds of the provider attempt and a native retry.
 - `resource_completion` and `source_data`: an approved materialisation was
   discarded before it exposed any row, and the native plan ran.
-- `provider_contract`: the provider voted twice or reported a refusal code
-  that pg_qi does not know. A provider that breaks the interface in another
+- `provider_contract`: a provider voted twice, supplied an unknown refusal
+  code or passed a malformed candidate to the vote. The vote requires a
+  candidate with the expected provider and exact request pointer, a plan
+  token, a nonzero fingerprint and a supported delivery mode. A provider
+  that declines after this refusal leaves PostgreSQL's plan available.
+  A provider that breaks the interface in another
   way, such as committing without an approved vote, changing the snapshot or
   initialising scans that it then declines, raises an internal error (XX000,
   "did not honor the decision"), and the receipt records
@@ -522,8 +494,8 @@ provider is `none`.
 
 ## Minimum fail-closed eligibility
 
-The production classifier must positively account for every semantic field
-that can affect execution equivalence. At minimum this includes:
+The provider evidence must account for the semantic fields that can affect
+execution equivalence, including the following.
 
 - command and query shape;
 - relation kind, inheritance, partitioning and table sampling;
@@ -540,33 +512,24 @@ failure, unknown AST node or unsupported provider state is also ineligible.
 
 ## Prepared and generic plans
 
-The decision is attached to plan creation. Reusing a cached generic plan does
-not create a fresh policy decision. Replanning after invalidation does.
-
-The experimental `bound` mode applies the same procedure during custom
-planning in extended-protocol Bind. A request requires a matching rule for
-the actual typed values, reviewed equivalence and sufficient measured
-savings. Generic planning passes through. See
-[prepared statements and bound routing](phase7/PQ7-12-plan-lifecycle.md#delegation-with-bound-values).
-Disabling `pg_qi` affects future planning; it does not revoke an already cached
-plan. Any requirement for per-execution revocation belongs to a separately
-designed executor control.
+The shadow event belongs to the attributed plan. Cached generic reuse
+can retain the event, and replanning after invalidation creates a fresh
+candidate. Custom planning can observe the current typed Bind values.
+A generic plan can leave the values unknown during planning.
 
 In `qualified` mode the cached plan carries only the analysed query next to
 the native plan. Every execution of a custom or generic plan is decided again
 at its first `ExecutorRun`, for its own snapshot, inputs, provider build and
-calibration. Disabling routing affects the next execution.
+calibration. Disabling routing affects the next execution. A portal already
+committed to a provider must be closed or drained according to the STOP
+procedure.
+[STOP and restore](public-beta-rollback.md)
 
 ## Fallback contract
 
-`pg_qi` fallback is conservative non-intervention:
-
-- ineligible, unknown or unavailable policy means no `pg_qi` force request;
-- a declined delegation request leaves the downstream plan authoritative;
-- an external force request remains external and is not relabelled as a
-  `pg_qi` decision;
-- downstream errors propagate unchanged; and
-- no automatic executor retry is performed.
+`off` and `shadow` leave the downstream plan and externally configured force
+in effect. Downstream errors propagate unchanged. Verify the execution
+engine independently when external force or another provider can select it.
 
 In `qualified` mode a provider refusal leaves the preserved native plan to
 run. An approved private materialisation that runs out of provider memory or
@@ -577,9 +540,6 @@ reason `resource_completion` or `source_data`. Those are the only retries.
 Any other provider error takes the normal error path with its SQLSTATE,
 whether or not the provider has committed to a result.
 
-Fallback must not be described as guaranteed PostgreSQL execution when an
-external force or an unrecognised provider may still determine the engine.
-
 ## Reason-code rules
 
 Reason codes are lower-case ASCII identifiers. Their meaning is immutable
@@ -587,38 +547,17 @@ within a contract version, precedence is deterministic, and new codes are
 added without reusing old values. Consumers must accept and preserve unknown
 codes.
 
-The first production version must reserve distinct families for:
-
-- disabled or unavailable control state;
-- external force provenance;
-- classifier rejection;
-- policy rejection;
-- delegation request and decline;
-- plan verification failure; and
-- poisoned cleanup state.
-
-Prototype classifier names may be adopted only after their coverage and
-precedence are reviewed as part of the production API.
+The P0 and SELECT subrecords retain independent reason fields. Qualified
+execution reasons describe the evaluated provider and execution stage.
+[Qualified reason codes](#receipt-fields-and-reason-codes)
 
 ## Required implementation evidence
 
-Controlled routing must remain default-off and must not be considered
-release-ready until the implementation proves:
-
-- production classifier coverage and negative tests for every unsupported
-  semantic family;
-- planner-hook chaining with another hook on each supported PostgreSQL major;
-- balanced frames and GUC restoration on success, subtransaction error and
-  propagated error;
-- production nested/re-entry handling;
-- masking and restoration of parent-owned force for unsupported nested work;
-- external-force provenance without false policy attribution;
-- custom, generic, reused and invalidated plan semantics;
-- authoritative engine verification and the unknown/unverifiable path;
-- absence of test controls from the production artefact;
-- absence of network operations on hook paths; and
-- stable reason-code compatibility tests.
-
-All supported PostgreSQL and pinned `pg_duckdb` combinations must pass the
-same acceptance suite. A human review is required before enabling routing in
-the default production build.
+Release verification covers default-off startup, hook chaining on each
+supported major, preservation of externally owned force, shadow parity and
+provenance, custom and generic plans, reuse and invalidation, verified engine
+receipts, qualified refusal and selection, and stable historical evidence
+readers. The package checks exclude test-only controls. Hook operations
+are local. CI runs the stock-provider compatibility matrix and a separate
+exact-stack qualified suite against the declared provider and calibration.
+[Compatibility and qualification gates](production-compatibility-ci.md)

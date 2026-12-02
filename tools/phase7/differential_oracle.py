@@ -19,11 +19,12 @@ sys.path.insert(0, str(ROOT))
 from tools.phase5.corpus_oracle import (OracleError, SUPPORTED_TYPES, TypedSpool,
                                         UnsupportedEvidence, compare_spools, load_json,
                                         write_json_exclusive)
-from tools.phase7.decision_snapshot import SnapshotError, parse_v2
+from tools.phase7.decision_snapshot import SnapshotError, parse_v2, parse_v3
 from tools.phase7.witness_record import WitnessError, WitnessRecord, parse_witness
 
 
 ARMS = ("native", "forced", "shadow")
+ACTIVE_DIFFERENTIAL_SCHEMA = 3
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z")
 PG_SNAPSHOT = re.compile(r"(?:0|[1-9][0-9]*):(?:0|[1-9][0-9]*):(?:|(?:0|[1-9][0-9]*)(?:,(?:0|[1-9][0-9]*))*)\Z")
@@ -66,17 +67,18 @@ def _regular_private(path: Path, maximum: int) -> os.stat_result:
 def validate_manifest(value: dict[str, Any]) -> dict[str, Any]:
     fields = {"schema_version", "document_type", "run_id", "subject_id",
               "sql_sha256", "ordered", "authorization_reference", "arms"}
-    if isinstance(value, dict) and value.get("schema_version") == 2:
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    if version == 2 or (version == ACTIVE_DIFFERENTIAL_SCHEMA and "bindings_sha256" in value):
         fields.add("bindings_sha256")
     _exact(value, fields, "manifest")
-    if type(value["schema_version"]) is not int or value["schema_version"] not in (1, 2) or \
+    if type(version) is not int or version not in (1, 2, ACTIVE_DIFFERENTIAL_SCHEMA) or \
             value["document_type"] != "pq31_differential_run":
         raise DifferentialError("unsupported manifest")
     _identifier(value["run_id"], "run_id")
     _identifier(value["subject_id"], "subject_id")
     _identifier(value["authorization_reference"], "authorization_reference")
     _digest(value["sql_sha256"], "sql_sha256")
-    if value["schema_version"] == 2:
+    if "bindings_sha256" in fields:
         _digest(value["bindings_sha256"], "bindings_sha256")
     if type(value["ordered"]) is not bool or value["arms"] != list(ARMS):
         raise DifferentialError("invalid manifest arm or order contract")
@@ -84,20 +86,24 @@ def validate_manifest(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_receipt(value: dict[str, Any], expected_arm: str) -> dict[str, Any]:
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    current = version == ACTIVE_DIFFERENTIAL_SCHEMA
+    before_field, after_field = (
+        ("decision_before", "decision_after") if current else ("v2_before", "v2_after"))
     fields = {"schema_version", "document_type", "run_id", "subject_id", "arm",
-              "sql_sha256", "snapshot", "exporter", "backend", "v2_before", "v2_after",
+              "sql_sha256", "snapshot", "exporter", "backend", before_field, after_field,
               "witness_before", "witness_after", "spool", "acquisition"}
-    if isinstance(value, dict) and value.get("schema_version") == 2:
+    if version == 2 or (current and "bindings_sha256" in value):
         fields.add("bindings_sha256")
     _exact(value, fields, f"{expected_arm} receipt")
-    if type(value["schema_version"]) is not int or value["schema_version"] not in (1, 2) or \
+    if type(version) is not int or version not in (1, 2, ACTIVE_DIFFERENTIAL_SCHEMA) or \
             value["document_type"] != "pq31_arm_receipt" or \
-            value["arm"] != expected_arm:
+            value["arm"] != expected_arm or (current and expected_arm not in ARMS):
         raise DifferentialError("receipt identity is invalid")
     for name in ("run_id", "subject_id"):
         _identifier(value[name], name)
     _digest(value["sql_sha256"], "sql_sha256")
-    if value["schema_version"] == 2:
+    if "bindings_sha256" in fields:
         _digest(value["bindings_sha256"], "bindings_sha256")
     snapshot = _exact(value["snapshot"], {"token_sha256", "imported",
         "import_command_complete", "exporter_snapshot", "arm_snapshot"}, "snapshot")
@@ -121,34 +127,37 @@ def validate_receipt(value: dict[str, Any], expected_arm: str) -> dict[str, Any]
         raise DifferentialError("invalid backend pid")
     _identifier(backend["database"], "database")
     _identifier(backend["user"], "user")
-    for name in ("v2_before", "v2_after", "witness_before", "witness_after"):
+    for name in (before_field, after_field, "witness_before", "witness_after"):
         if not isinstance(value[name], str):
             raise DifferentialError(f"{name} is not a string")
-    v2_before = parse_v2(value["v2_before"])
-    v2_after = parse_v2(value["v2_after"])
+    parse_decision = parse_v3 if current else parse_v2
+    decision_before = parse_decision(value[before_field])
+    decision_after = parse_decision(value[after_field])
     non_evidence_states = {"none", "denied", "withheld", "unavailable", "exhausted", "invalid"}
-    if v2_before.get("s") in non_evidence_states and v2_after == v2_before:
-        value["_v2_advanced"] = False
-    elif (v2_before.get("s") != "complete" or v2_after.get("s") != "complete" or
-            v2_before.get("cid") != v2_after.get("cid") or
-            v2_before.get("g") != v2_after.get("g") or
-            int(v2_after["e"]) not in {int(v2_before["e"]), int(v2_before["e"]) + 1}):
-        raise DifferentialError("V2 event binding transition is invalid")
+    if decision_before.get("s") in non_evidence_states and decision_after == decision_before:
+        value["_decision_advanced"] = False
+    elif (decision_before.get("s") != "complete" or decision_after.get("s") != "complete" or
+            decision_before.get("cid") != decision_after.get("cid") or
+            decision_before.get("g") != decision_after.get("g") or
+            int(decision_after["e"]) not in
+            {int(decision_before["e"]), int(decision_before["e"]) + 1}):
+        raise DifferentialError("decision event binding transition is invalid")
     else:
-        value["_v2_advanced"] = int(v2_after["e"]) == int(v2_before["e"]) + 1
-    expected_v2 = {
+        value["_decision_advanced"] = int(decision_after["e"]) == int(decision_before["e"]) + 1
+    expected_decision = {
         "native": {("off", "off")},
         "forced": {("off", "external")},
-        "shadow": {("shadow_p0", "off")},
+        "shadow": {("shadow" if current else "shadow_p0", "off")},
         "bound_probe": {("bound", "off")},
         "bound": {("bound", "off"), ("bound", "qi_stack")},
     }[expected_arm]
-    if value["_v2_advanced"] and (v2_after.get("mode"), v2_after.get("force")) not in expected_v2:
-        raise DifferentialError("V2 arm mode or force origin mismatch")
-    if value["_v2_advanced"] and v2_after.get("enabled") != "on":
+    if value["_decision_advanced"] and (
+            decision_after.get("mode"), decision_after.get("force")) not in expected_decision:
+        raise DifferentialError("decision arm mode or force origin mismatch")
+    if value["_decision_advanced"] and decision_after.get("enabled") != "on":
         raise DifferentialError("pg_qi is not enabled for the arm")
-    value["_shadow_inert"] = not value["_v2_advanced"] or expected_arm != "shadow" or (
-        v2_after.get("barrier") == "closed" and v2_after.get("policy") == "pass_through")
+    value["_shadow_inert"] = not value["_decision_advanced"] or expected_arm != "shadow" or (
+        decision_after.get("barrier") == "closed" and decision_after.get("policy") == "pass_through")
     before = parse_witness(value["witness_before"])
     after = parse_witness(value["witness_after"])
     value["_witness_sufficient"] = not after.truncated
@@ -210,7 +219,7 @@ def evaluate_qualified_pair(left_name: str, left: dict[str, Any], right_name: st
     expected = {"native": "postgres", "forced": "duckdb", "shadow": "postgres"}
     pair = (left, right)
     snapshots = (left["snapshot"], right["snapshot"])
-    qualified = (all(item["_v2_advanced"] and item["_witness_advanced"] and
+    qualified = (all(item["_decision_advanced"] and item["_witness_advanced"] and
                      item["_witness_sufficient"] and
                      item["acquisition"]["complete"] and not item["_unsupported"]
                      for item in pair) and
@@ -258,9 +267,21 @@ def compare_receipt_results(left_name: str, left: dict[str, Any], right_name: st
     return None
 
 
+def legacy_bound_measurement_bounds(samples: list[dict], saving_ms: int, saving_percent: int) -> dict:
+    """Read the bounds in archived PQ-54 timing evidence."""
+    postgres_low = min(sample["native_ns"] for sample in samples) // 1_000_000
+    duckdb_high = (max(sample["bound_ns"] for sample in samples) + 999_999) // 1_000_000
+    saving = postgres_low - duckdb_high
+    clears_floors = (saving > 0 and saving >= saving_ms and
+                     saving * 100 >= postgres_low * saving_percent)
+    return {"postgres_lower_ms": postgres_low, "duckdb_upper_ms": duckdb_high,
+            "min_saving_ms": saving_ms, "min_saving_percent": saving_percent,
+            "beneficial": "pass" if clears_floors else "veto"}
+
+
 def execution_subject_token(manifest: dict[str, Any]) -> str:
     parts = [manifest["run_id"], manifest["subject_id"], manifest["sql_sha256"]]
-    if manifest["schema_version"] == 2:
+    if "bindings_sha256" in manifest:
         parts.append(manifest["bindings_sha256"])
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
@@ -308,7 +329,7 @@ def validate_no_import_control(manifest: dict[str, Any],
             snapshot["exporter_snapshot"] != expected["exporter_snapshot"] or
             snapshot["arm_snapshot"] == expected["arm_snapshot"]):
         raise DifferentialError("negative control did not prove a different, non-imported snapshot")
-    if (not control["acquisition"]["complete"] or not control["_v2_advanced"] or
+    if (not control["acquisition"]["complete"] or not control["_decision_advanced"] or
             not control["_witness_advanced"] or not control["_witness_sufficient"] or
             control["_witness"].engine != "postgres" or
             control["spool"]["terminal_status"] != "complete"):
@@ -342,7 +363,7 @@ def evaluate(manifest: dict[str, Any], raw_receipts: dict[str, dict[str, Any]],
             return pair_failure
     if any(not receipt["_witness_sufficient"] for receipt in receipts.values()):
         return _inconclusive("witness_metadata_truncated")
-    if any(not receipts[arm]["_v2_advanced"] for arm in ("native", "shadow")):
+    if any(not receipts[arm]["_decision_advanced"] for arm in ("native", "shadow")):
         return _inconclusive("decision_not_advanced")
     if any(not receipts[arm]["_witness_advanced"] for arm in ("native", "shadow")):
         return _inconclusive("witness_not_advanced")
@@ -358,7 +379,7 @@ def evaluate(manifest: dict[str, Any], raw_receipts: dict[str, dict[str, Any]],
 
     snapshots = [receipt["snapshot"] for receipt in receipts.values()]
 
-    if not receipts["forced"]["_v2_advanced"]:
+    if not receipts["forced"]["_decision_advanced"]:
         return _inconclusive("decision_not_advanced")
     if not receipts["forced"]["_witness_advanced"]:
         return _inconclusive("witness_not_advanced")

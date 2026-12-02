@@ -258,11 +258,13 @@ def canonical_sha256(value: dict[str, Any]) -> str:
 
 def validate_contract(value: dict[str, Any], catalog: dict[str, Any] | None = None) -> None:
     catalog = catalog or load_catalog()
-    if type(value.get("schema_version")) is not int or value["schema_version"] != 1:
-        raise ContractError("schema_version must be integer 1")
     kind = value.get("contract_type")
     if not isinstance(kind, str) or kind not in catalog["contract_fields"]:
         raise ContractError("unknown contract_type")
+    versions = MEASUREMENT_MODES if kind in MEASUREMENT_CONTRACTS else (1,)
+    version = value.get("schema_version")
+    if type(version) is not int or version not in versions:
+        raise ContractError("unsupported schema_version for contract_type")
     _string(value.get("contract_id"), "contract_id")
     definition = catalog["contract_fields"][kind]
     required = COMMON | set(definition["required"])
@@ -432,7 +434,18 @@ def _validate_resource(value: dict[str, Any], catalog: dict[str, Any]) -> None:
         _string(units[name], f"units.{name}")
 
 
-MEASUREMENT_MODES = ("disabled", "off", "allowlist")
+MEASUREMENT_CONTRACTS = {"measurement_plan", "measurement_sample", "measurement_report"}
+CURRENT_MEASUREMENT_VERSION = 2
+MEASUREMENT_MODES = {
+    1: ("disabled", "off", "allowlist"),
+    2: ("off", "shadow", "qualified"),
+}
+MEASUREMENT_CONTRASTS = {
+    1: (("extension_overhead_p50_ns", "off", "disabled"),
+        ("routing_effect_p50_ns", "allowlist", "off")),
+    2: (("shadow_overhead_p50_ns", "shadow", "off"),
+        ("qualified_mode_effect_p50_ns", "qualified", "off")),
+}
 MEASUREMENT_LIMITATIONS = {
     "NO_SLA_CLAIM", "NO_ROI_CLAIM", "NO_INFRASTRUCTURE_GENERALISATION",
     "NO_GENERAL_SPEEDUP_CLAIM", "HOSTED_CI_NOT_PERFORMANCE_GATE",
@@ -440,18 +453,30 @@ MEASUREMENT_LIMITATIONS = {
 }
 
 
-def measurement_block_orders(seed: int, block_count: int) -> list[list[str]]:
+def measurement_block_orders(seed: int, block_count: int, *,
+                             schema_version: int = 1) -> list[list[str]]:
     """Return the versioned balanced order used by measurement plans."""
     _integer(seed, "seed", 0); _integer(block_count, "block_count", 6)
     if block_count % 6:
         raise ContractError("measurement block count must be a multiple of six")
-    orders = [list(order) for order in itertools.permutations(MEASUREMENT_MODES)]
+    if type(schema_version) is not int or schema_version not in MEASUREMENT_MODES:
+        raise ContractError("unsupported measurement order version")
+    orders = list(itertools.permutations(MEASUREMENT_MODES[schema_version]))
     result: list[list[str]] = []
     for group in range(block_count // 6):
         ranked = sorted(orders, key=lambda order: hashlib.sha256(
-            f"pgqi5-balanced-williams-v1:{seed}:{group}:{','.join(order)}".encode("ascii")
+            f"pgqi5-balanced-williams-v{schema_version}:{seed}:{group}:{','.join(order)}".encode("ascii")
         ).digest())
         result.extend([list(order) for order in ranked])
+    return result
+
+
+def measurement_contrasts(schema_version: int,
+                          medians: dict[str, int | None]) -> dict[str, int | None]:
+    result: dict[str, int | None] = {}
+    for name, treatment, control in MEASUREMENT_CONTRASTS[schema_version]:
+        before, after = medians[control], medians[treatment]
+        result[name] = after - before if before is not None and after is not None else None
     return result
 
 
@@ -496,14 +521,15 @@ def _validate_measurement_plan(value: dict[str, Any], catalog: dict[str, Any]) -
         raise ContractError("declared protocol or cache-state set does not match scenarios")
 
     seed = _integer(value["seed"], "seed", 0)
-    if value["order_algorithm"] != "seeded_balanced_williams_v1":
+    version = value["schema_version"]
+    if value["order_algorithm"] != f"seeded_balanced_williams_v{version}":
         raise ContractError("unsupported measurement order algorithm")
     blocks = _array(value["measurement_blocks"], "measurement_blocks", True)
     repetitions = _integer(value["measurement_repetitions"],
                            "measurement_repetitions", 1)
     if len(blocks) != repetitions * 6:
         raise ContractError("measurement block count contradicts repetitions")
-    expected_orders = measurement_block_orders(seed, len(blocks))
+    expected_orders = measurement_block_orders(seed, len(blocks), schema_version=version)
     for index, (raw, expected_order) in enumerate(zip(blocks, expected_orders), 1):
         block = _object(raw, "measurement block")
         if set(block) != {"block_id", "order"}:
@@ -614,7 +640,7 @@ def _validate_measurement_sample(value: dict[str, Any], catalog: dict[str, Any])
     for name in ("run_id", "sample_id", "scenario_id", "reason_family"):
         _string(value[name], name)
     _integer(value["level"], "level", 1)
-    _enum(value["mode"], "mode", set(MEASUREMENT_MODES))
+    _enum(value["mode"], "mode", set(MEASUREMENT_MODES[value["schema_version"]]))
     _enum(value["protocol"], "protocol", {"extended"})
     _enum(value["cache_state"], "cache_state",
           {"first_use", "warm_cached"})
@@ -665,6 +691,8 @@ def _validate_measurement_report(value: dict[str, Any], catalog: dict[str, Any])
     if raw_sample_count != sample_count + warmup_sample_count:
         raise ContractError("raw, measured and warmup sample counts contradict")
     groups = _array(value["groups"], "groups", True)
+    version = value["schema_version"]
+    modes = set(MEASUREMENT_MODES[version])
     total = 0
     for raw in groups:
         group = _object(raw, "measurement group")
@@ -676,7 +704,7 @@ def _validate_measurement_report(value: dict[str, Any], catalog: dict[str, Any])
         if set(group) != expected:
             raise ContractError("measurement group fields are not exact")
         _string(group["scenario_id"], "scenario_id")
-        _enum(group["mode"], "mode", set(MEASUREMENT_MODES))
+        _enum(group["mode"], "mode", modes)
         counts = [_integer(group[name], name, 0)
                   for name in ("pass", "fail", "timeout", "incomplete")]
         n = _integer(group["n"], "n", 0)
@@ -694,17 +722,17 @@ def _validate_measurement_report(value: dict[str, Any], catalog: dict[str, Any])
     if total != sample_count:
         raise ContractError("report sample count does not match groups")
     contrasts = _array(value["contrasts"], "contrasts", True)
+    contrast_fields = {name for name, _, _ in MEASUREMENT_CONTRASTS[version]}
     contrast_ids: set[str] = set()
     for raw in contrasts:
         contrast = _object(raw, "measurement contrast")
-        if set(contrast) != {"scenario_id", "extension_overhead_p50_ns",
-                             "routing_effect_p50_ns"}:
+        if set(contrast) != {"scenario_id", *contrast_fields}:
             raise ContractError("measurement contrast fields are not exact")
         identity = _string(contrast["scenario_id"], "scenario_id")
         if identity in contrast_ids:
             raise ContractError("duplicate measurement contrast")
         contrast_ids.add(identity)
-        for name in ("extension_overhead_p50_ns", "routing_effect_p50_ns"):
+        for name in contrast_fields:
             if contrast[name] is not None and (isinstance(contrast[name], bool) or
                     not isinstance(contrast[name], int)):
                 raise ContractError("invalid signed measurement contrast")

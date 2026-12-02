@@ -7,13 +7,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not disclose security vulnerabilities here. Follow SECURITY.md instead.
+        For suspected security problems, follow the private channel in SECURITY.md.
 
   - type: input
     id: pg_qi_version
     attributes:
-      label: pg_qi version
-      placeholder: 0.0.1
+      label: pg_qi tag or commit SHA
+      placeholder: v0.1.0-beta.1 or exact commit SHA
     validations:
       required: true
 
@@ -28,8 +28,8 @@ body:
   - type: input
     id: pg_duckdb_version
     attributes:
-      label: pg_duckdb version
-      description: Use "not installed" when the issue does not involve pg_duckdb.
+      label: Provider version and variant
+      description: Include the applied tree or build identity when available.
     validations:
       required: true
 
@@ -38,6 +38,14 @@ body:
     attributes:
       label: Operating system and architecture
       placeholder: Ubuntu 24.04, x86_64
+    validations:
+      required: true
+
+  - type: textarea
+    id: routing_context
+    attributes:
+      label: Configuration and sanitised reason
+      description: Include routing mode, relevant preload and provider settings, and the engine and reason fields from the decision.
     validations:
       required: true
 

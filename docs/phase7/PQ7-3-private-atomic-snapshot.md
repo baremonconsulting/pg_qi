@@ -1,5 +1,7 @@
 # PQ7-3 — Private atomic V2 decision snapshot
 
+> Historical V2 publication design. [Current contract](../configuration.md#shadow-snapshots)
+
 PQ7-3 adds a bounded backend-local V2 diagnostic record. It does not activate
 routing, open the V2 activation barrier, merge to `main`, or create a release.
 

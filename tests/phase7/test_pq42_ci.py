@@ -119,13 +119,18 @@ class ProviderManifestMutationTests(unittest.TestCase):
 
 
 class OverheadGateMutationTests(unittest.TestCase):
-    def write_run(self, root: Path, shadow=(120, 250)) -> None:
-        rows = {
+    def write_run(self, root: Path, shadow=(120, 250), *, version=1) -> None:
+        rows = ({
             "disabled": (90, 120),
             "off": (100, 150),
             "shadow_p0": shadow,
             "allowlist": (110, 170),
-        }
+        } if version == 1 else {
+            "off": (100, 150), "shadow": shadow, "qualified": (110, 170),
+        })
+        shadow_mode = "shadow_p0" if version == 1 else "shadow"
+        if version == 2:
+            (root / "benchmark-schema-version").write_text("2\n", encoding="utf-8")
         with (root / "summary.tsv").open("w", encoding="utf-8") as stream:
             stream.write("mode\tp50_us\tp95_us\tp99_us\n")
             for mode, timings in rows.items():
@@ -140,14 +145,28 @@ class OverheadGateMutationTests(unittest.TestCase):
                     "pg_qi.shadow_p0_facts_state", "pg_qi.shadow_p0_facts_reason",
                     "duckdb.force_execution",
                 )
-                snapshot = "".join(
-                    f"snapshot\t{mode}\t{key}\t"
-                    f"{('unsupported_shape' if key.endswith('facts_reason') and mode == 'shadow_p0' else 'unknown' if key.endswith('facts_state') and mode == 'shadow_p0' else 'test')}\n"
-                    for key in snapshot_keys)
+                fields = dict.fromkeys(snapshot_keys, "test")
+                if mode == shadow_mode:
+                    fields.update({"pg_qi.shadow_p0_facts_state": "unknown",
+                                   "pg_qi.shadow_p0_facts_reason": "unsupported_shape"})
+                if version == 2:
+                    fields.update({"pg_qi.routing_mode": mode, "duckdb.force_execution": "off",
+                                   "pg_qi.shadow_request_applied": "off"})
+                    if mode == "shadow":
+                        fields["pg_qi.shadow_decision_id"] = "12"
+                    if mode == "qualified":
+                        fields.update({"pg_qi.qualified_plan_id": "12",
+                            "pg_qi.qualified_evidence": "not_observed;reason=provider;engine=postgresql"})
+                snapshot = "".join(f"snapshot\t{mode}\t{key}\t{value}\n"
+                                   for key, value in fields.items())
+                decision_ids = ""
+                if mode == shadow_mode:
+                    decision_ids = "info\tshadow_decision_before\t10\ninfo\tshadow_decision_after\t12\n"
+                if version == 2 and mode == "qualified":
+                    decision_ids = "info\tqualified_plan_before\t10\ninfo\tqualified_plan_after\t12\n"
                 (root / f"{mode}.tsv").write_text(
                     f"sample\tlatency_us\n1\t{timings[0]}\n2\t{timings[1]}\n"
-                    + ("info\tshadow_decision_before\t10\ninfo\tshadow_decision_after\t12\n"
-                       if mode == "shadow_p0" else "")
+                    + decision_ids
                     + f"info\tmode\t{mode}\ninfo\twarmup\t1\ninfo\tsamples\t2\n"
                     + snapshot,
                     encoding="utf-8"
@@ -166,6 +185,18 @@ class OverheadGateMutationTests(unittest.TestCase):
             root = Path(directory)
             self.write_run(root)
             self.assertEqual(self.run_gate(root).returncode, 0)
+
+    def test_current_schema_validates_qualified_receipt_and_shadow_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_run(root, version=2)
+            result = self.run_gate(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            path = root / "qualified.tsv"
+            path.write_text(path.read_text().replace("engine=postgresql", "engine=duckdb"))
+            self.assertIn("qualified stock engine", self.run_gate(root).stderr)
+            self.write_run(root, (120, 311), version=2)
+            self.assertIn("shadow p95_us 311 exceeds bound", self.run_gate(root).stderr)
 
     def test_raw_p50_bound_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

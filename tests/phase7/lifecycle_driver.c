@@ -34,7 +34,7 @@ command(PGconn *connection, const char *sql, ExecStatusType expected)
 static char *
 snapshot(PGconn *connection)
 {
-    PGresult *result = command(connection, "SHOW pg_qi.decision_v2",
+    PGresult *result = command(connection, "SHOW pg_qi.decision_snapshot",
                                PGRES_TUPLES_OK);
     const char *source = PQgetvalue(result, 0, 0);
     size_t length = strlen(source);
@@ -86,7 +86,7 @@ main(void)
 
     if (PQstatus(connection) != CONNECTION_OK)
         fail(connection, "connect");
-    PQclear(command(connection, "SET pg_qi.routing_mode = shadow_p0",
+    PQclear(command(connection, "SET pg_qi.routing_mode = shadow",
                     PGRES_COMMAND_OK));
     PQclear(command(connection, "SET plan_cache_mode = force_generic_plan",
                     PGRES_COMMAND_OK));

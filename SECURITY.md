@@ -6,41 +6,42 @@ Until the first stable release, security fixes are provided only for the latest 
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a suspected vulnerability.
+Report suspected security problems privately. When GitHub Private
+Vulnerability Reporting is available, use **Security**, **Advisories**,
+then **Report a vulnerability**. If the option is unavailable, use
+Baremon's contact page to request a confidential reply.
+[Security advisories](https://github.com/baremonconsulting/pg_qi/security/advisories) · [Baremon contact](https://www.baremon.eu/contact/)
 
-Use GitHub Private Vulnerability Reporting through the repository's **Security** tab. If that channel is unavailable, contact Baremon through <https://www.baremon.eu/contact/> and clearly mark the message as a confidential security report.
+Provide the PostgreSQL version, pg_qi tag or commit SHA, provider variant
+and patch tree, operating system, operating configuration and a sanitised
+decision reason. Describe the observed behaviour, its impact and any
+ordinary test scenario that demonstrates it. Remove credentials, customer
+SQL, query values and customer data before sharing diagnostics.
 
-Include, where possible:
-
-- PostgreSQL version;
-- `pg_qi` version or commit;
-- `pg_duckdb` version, when relevant;
-- operating system and architecture;
-- minimal reproduction steps;
-- expected impact;
-- whether the issue can crash a backend, corrupt memory, bypass policy or expose data.
-
-Do not include production credentials, customer SQL text or customer data.
+The maintainers review proposed public descriptions for sensitive content
+before disclosure. The beta support guide describes the version and
+configuration information that helps with triage.
+[Beta support](docs/public-beta-support.md)
 
 ## Current safety boundary
 
-The production build keeps routing disabled by default. Its experimental
-`allowlist` mode is `SUSET` and may request delegation only for the narrow
-positive classifier subset in a proven client planning context. Owned force is
-scoped by a backend-local frame and restored on success or error; nested work
-masks parent-owned force. A later outer hook, executor/utility context,
-poisoned state, external force or unknown semantic prevents policy routing.
+The production build defaults to `off`. The `SUSET` routing control also
+allows `shadow` and `qualified`. Shadow observation leaves the downstream
+plan and any externally owned provider force unchanged. It publishes only
+attributable client evidence to the session's current authorised reader.
 
-Decision output contains finite status codes only: it retains no SQL text,
-values, parameters, relation names or plan pointers. Only a positive
-`DuckDBScan` at the proven final planner boundary is marked verified. A
-negative match is never presented as verified PostgreSQL. See the
-[architecture](docs/architecture.md) and
-[production decision contract](docs/production-decision-contract.md) for the
-implemented boundary and the controls required before routing can be enabled.
+Only `qualified` can select a provider. It requires a supported provider,
+matching calibration and positive proof for the actual candidate, including
+permissions, RLS, snapshot, result transport and cost. PostgreSQL retains
+its plan for refusals before provider commitment. The qualified receipt
+records engine, reason, scan count and build-bound plan and calibration
+identities. The shadow snapshot has independent evidence records. Server
+logs can contain query text when statement logging or `auto_explain` is
+enabled. Share only the sanitised fields relevant to a report.
+[Architecture](docs/architecture.md) · [Decision contract](docs/production-decision-contract.md)
 
-Reports about planner-hook ordering, GUC restoration, fail-closed
-classification, plan-provider verification or leakage of test-only controls
+Reports about planner-hook ordering, provider-force provenance, incorrect
+delegation, plan verification or leakage of test-only controls
 are security-relevant and should use the private reporting channel above.
 
 ## File privileges for disk spill

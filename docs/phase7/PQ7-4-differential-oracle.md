@@ -1,5 +1,7 @@
 # PQ7-4 — typed three-arm differential oracle
 
+> Historical differential acquisition and evidence schemas. [Current contract](../production-compatibility-ci.md#differential-evidence)
+
 ## Purpose
 
 PQ7-4 provides a fail-closed laboratory and CI proof that one reviewed `SELECT`

@@ -51,9 +51,9 @@ before it calls the next hook, so an `auto_explain` loaded before pg_qi also
 logs that scan as a top-level statement. The provider branch that the mode
 uses copies the text into the scan's query descriptor
 (`src/scan/postgres_table_reader.cpp`), and the qualified suite runs a
-delegated read with `auto_explain` logging every statement, which the
-address job checks under ASan. The finding remains for the pinned stock
-pg_duckdb.
+delegated read with `auto_explain` logging every statement. The beta verifier
+uses the patched provider for this case. The finding remains for the pinned
+stock pg_duckdb.
 
 The CI run used PostgreSQL 18.7 at `f5c41f6681c910b3f69951bf6fb97c6d74605d25`,
 DuckDB at `8d78114e90a53823803660bf821f6073ac87da8c` and pg_duckdb, all built
@@ -85,3 +85,28 @@ The address job sets `PG_QI_KNOWN_FINDINGS=pg-duckdb-scan-query-text`. It skips
 only the `explain_analyze` case of `tests/explain_guard/verify.sh`. The
 undefined job and the ordinary CI still run that case. Remove the variable
 once the pinned pg_duckdb keeps the scan query text alive for the whole scan.
+
+## Patched provider qualification
+
+On 2 December 2026, the Azure qualification passed in both sanitiser modes
+on PostgreSQL 18.7 and Clang 18.1.3. The source export was pg_qi
+`ce20fe1949332d92883067e6746f907222363291` with provider tree
+`01ae617e26635345c06687f9406b41a3877a5e4a` and DuckDB source
+`8d78114e90a53823803660bf821f6073ac87da8c`. Both runs recorded component
+checksums and sanitiser imports and finished without a sanitiser report.
+
+| Mode | Verified instrumentation | Coverage limits |
+|---|---|---|
+| ASan | PostgreSQL, pg_qi, pg_duckdb, `auto_explain` and DuckDB built from source | The recipe defaults disable leak and stack use-after-return checks |
+| UBSan | PostgreSQL, pg_qi, pg_duckdb and `auto_explain` | DuckDB uses the pinned prebuilt library. PostgreSQL and the extensions disable the function and vptr checks |
+
+The qualifier applies the recorded sanitiser options before running
+`pg_config` during preflight.
+
+With `auto_explain` preloaded before pg_duckdb and pg_qi, both modes logged
+the provider scan for a materialised read with `engine=duckdb` and
+`provider_scans=1`. The row-locking control ran on PostgreSQL with
+`reason=side_effects`. The functional qualification covers the patched
+provider in this configuration. The hosted stock-provider jobs and their
+sqlsmith observation window are tracked separately.
+[Beta build](../../scripts/beta/build.sh) · [Qualifier](../../scripts/beta/qualify.sh) · [Stock CI observation](https://baremon.atlassian.net/browse/PQ-59)
