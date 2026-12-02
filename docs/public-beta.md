@@ -35,7 +35,7 @@ tree and engine against the manifest. It also starts PostgreSQL with
 `pg_duckdb,pg_qi` preloaded, creates both extensions and checks that routing
 starts `off`. The manifest's `sql_extension_version` is the version that
 `pg_extension` reports. The source revision identifies the beta build.
-[Build and verification scripts](../scripts/beta/)
+[Build and verification scripts](../scripts/beta/) · [Upgrade preflight for an existing cluster](public-beta-rollback.md#upgrade-routing-configuration)
 
 ## Verify the engine
 
@@ -91,12 +91,13 @@ test role with the privileges of `duckdb.postgres_role` and follow the
 snapshot and transaction constraints. Use `NO SCROLL` for a test cursor.
 [Provider preconditions](production-decision-contract.md#preconditions)
 
-In the same superuser session, select `qualified`, execute the test read
-and immediately use `SHOW pg_qi.qualified_evidence`. Confirm the engine,
-reason and provider scan count. Select `off` for the native control and
-run the same read with external force off. A plan-only `EXPLAIN` does
-not witness execution. For settings, mode choices and the two diagnostic
-interfaces, see the [configuration inventory](configuration.md).
+Select `off` for the native control and run the test read with external
+force off. Select `shadow` to observe the P0 and SELECT subrecords through
+`SHOW pg_qi.decision_snapshot` on the same connection. For an execution
+proof, select `qualified`, execute the test read and immediately use
+`SHOW pg_qi.qualified_evidence` in the same superuser session. Confirm the
+engine, reason and provider scan count.
+[Configuration and read-back](configuration.md)
 
 Functional tests cover bounded numeric values and their PostgreSQL display
 scale, C/POSIX collation, date and timestamp ranges including time zones,

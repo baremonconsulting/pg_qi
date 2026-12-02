@@ -1,5 +1,7 @@
 # PQ7-8 — bounded native plan features
 
+> Historical design for the P0 plan feature record. [Current contract](../configuration.md#shadow-snapshots)
+
 PQ7-8 records a deliberately small, fail-closed set of PostgreSQL planner
 features for later benefit-model work. It does not route a query, execute a
 second planner, or change any V2 gate.

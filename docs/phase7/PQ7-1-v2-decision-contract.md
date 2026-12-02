@@ -1,5 +1,7 @@
 # PGQI-7 V2 decision contract
 
+> Historical V2 evidence contract. [Current contract](../configuration.md#shadow-snapshots)
+
 Status: frozen contract for decision-only shadow development. This document does not activate routing.
 
 ## Decision axes

@@ -16,8 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   native plan runs. `pg_qi.qualified_evidence` and DEBUG1 traces record each
   decision. A portal that is read again goes only to a provider that can
   resume it in every later context, and a cursor that `WHERE CURRENT OF` can
-  reach stays native. The planner-time `allowlist`, `bound` and `shadow`
-  modes remain as lab modes.
+  reach stays native.
 
 - A source build and a Qualified beta check for the pinned PostgreSQL 18.7,
   patched pg_duckdb and DuckDB stack. The beta check verifies installation,
@@ -27,21 +26,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A [documentation index](docs/README.md) for installation, operation,
   architecture and test evidence, linked from the project README.
-- Experimental routing for qualified generated analytical reads during
-  extended-protocol Bind. It checks eligibility, reviewed result equivalence
-  and measured savings for the current typed values, including NULL. Generic
-  plans and missing or expired evidence pass through.
 - Exact-site `COUNT(*)` semantic qualification for decision-only shadow,
   with typed differential evidence and an independently approved, expiring
-  certificate. The routing and recommendation activation boundaries are unchanged.
+  certificate for the P0 record.
 - Fail-closed plan-lifecycle correlation for simple and prepared execution,
-  including cached-plan abstention, DDL replan evidence and SQL/libpq tests.
-  SQL `EXECUTE` is now identified as a proven lifecycle context, while its
-  allow-list policy remains decision-only and cannot request delegation.
+  including cached-plan abstention, DDL replan evidence and SQL/libpq
+  tests. SQL `EXECUTE` can publish an attributable shadow event.
 - A decision-only conservative benefit model with checked integer bounds,
   profile format v2 and private benefit evidence.
-- A private, bounded, backend-local V2 decision snapshot with atomic
-  publication, role-safe `SHOW` read-back, strict readers, and lifecycle tests.
+- A private, backend-local V3 decision snapshot with atomic P0 and SELECT
+  subrecords, role-safe `SHOW` read-back and strict historical readers.
 - Private `SHOW pg_qi.stats_confidence` evidence with fail-closed freshness
   reasons and PostgreSQL 16–19 lifecycle coverage.
 - Bounded, build-bound model/resource profiles with SIGHUP-time parsing,
@@ -50,8 +44,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   integrity planning during transaction completion from entering V1 or V2.
 - Reservation of the `pg_qi` GUC prefix so misspelled or unknown parameters
   fail instead of becoming placeholder settings.
-- An inert `shadow_p0` routing mode with exhaustive fail-closed dispatch,
-  bounded pre-planning facts and production non-interference regression tests.
 - PGQI-4C production-only pilot evidence harness, same-session diagnostics,
   isolated rollback drill and operator cookbook.
 - Production request benchmark for the manual workflow; WP11 remains
@@ -85,8 +77,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   sampling, inheritance, parameters, grouping, ordering, aggregates, casts
   and functions with deny-by-default outcomes.
 - Shadow regression jobs for the production build on PostgreSQL 16–19 RC2.
-- An experimental `pg_qi.routing_mode = allowlist` policy, disabled by
-  default and restricted to superusers.
 - Production context tracking for executor, utility, nested and outer-hook
   isolation, with authoritative positive DuckDB verification.
 - A CI-only planner-hook fixture that verifies nested force masking and later
@@ -97,10 +87,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Update the target provider to pg_duckdb 1.2.2 with embedded DuckDB 2.0.1.
   Build-bound certificates and model profiles require fresh evidence for
   the new provider.
-- Bound routing confirms eligibility from the provider's whole-query plan.
-  It supports bounded built-in Bind values and returns to native planning
-  with the original parameters on a clean decline. Existing rules need a
-  fresh qualification key.
+- The public modes are `off`, `shadow` and `qualified`. `shadow` gathers
+  P0 and SELECT evidence using one downstream planner call. Upgrade
+  preflight identifies retired assignments, and new measurements retain
+  the exact routing modes in versioned plans and evidence.
+  [Upgrade and rollback](docs/public-beta-rollback.md)
 - Hardened the CI PGDG repository bootstrap against transient TLS failures
   with bounded retries, exact signing-key fingerprint validation and atomic
   keyring installation.
@@ -112,9 +103,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI now compiles both production and test variants, rejects test-surface
   leakage from the production library and runs regression plus S0–S11 matrices
   across all supported PostgreSQL versions.
-- The production planner hook can make a scoped delegation request only when
-  explicit local policy and every fail-closed gate allow it. Default behaviour
-  remains observational pass-through.
+- Provider selection takes place during qualified execution. Production
+  preserves caller-owned provider force and keeps routing off by default.
 - Record estimated DuckDB spill risk for supported fixed-width grouping,
   DISTINCT and sort plans in decision-only shadow mode. Record why the benefit
   model abstains when a memory estimate or spill resources are uncertain.
@@ -129,10 +119,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `EXPLAIN` command, without an active snapshot for simple-protocol queries.
   Preloaded `pg_qi` now hides that callback for DuckDB scans not prepared for
   `EXPLAIN`; such plans still show the `DuckDBScan` node.
-- Production builds now load into PostgreSQL servers built with
-  `--enable-cassert`. `pg_qi.bound_policy` was hidden from `SHOW ALL` without
-  also being excluded from the sample configuration, which fails PostgreSQL
-  16 and later's setting check at startup.
+- Production builds load into PostgreSQL servers built with
+  `--enable-cassert`. Hidden settings are excluded from the sample inventory.
+
+### Removed
+
+- The planner-time `allowlist`, `bound` and `shadow_p0` mode names and the
+  bound-only settings. Previously sealed evidence remains readable with its
+  recorded schema and original routing vocabulary.
 
 ### Security
 

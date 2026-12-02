@@ -10,18 +10,15 @@ effective values.
 
 | Value | Behaviour |
 |---|---|
-| `off` | Keeps pg_qi routing off and may still observe the planner path. |
-| `shadow_p0` | Evaluates bounded planner facts and never requests delegation. |
-| `shadow` | Evaluates compositional SELECT preflight and records the three gates without delegating. |
-| `allowlist` | Experimental narrow lab classifier with a scoped planner-time request when its gates pass. |
-| `bound` | Experimental lab mode for custom typed Bind plans with reviewed equivalence and measured savings. A clean decline from forced planning can cause a second native planning pass. |
+| `off` | Keeps routing disabled. The observer may report passive plan context or externally selected DuckDB. |
+| `shadow` | Records bounded P0 evidence and compositional SELECT preflight from one downstream plan. Execution follows that plan. |
 | `qualified` | Retains the native plan and can select a provider when the portal first runs, with current capability evidence, a resource grant and a matching calibration. |
 
-Use `qualified` only with the beta stack and measured calibration. The
-other modes' laboratory allow-lists and scalar thresholds do not apply to
-`qualified`. To stop new qualified decisions, set the mode to `off`,
-verify the effective setting and handle already accepted portals.
-[STOP and restore](public-beta-rollback.md)
+The production planner preserves caller-owned provider settings in all
+three modes. Use `qualified` with a compatible provider and measured
+calibration. To stop new qualified decisions, set the mode to `off`,
+verify the effective setting and close or drain accepted portals.
+[STOP and restore](public-beta-rollback.md) · [Upgrade checks](public-beta-rollback.md#upgrade-routing-configuration)
 
 ## Settings visible in the production inventory
 
@@ -29,15 +26,13 @@ verify the effective setting and handle already accepted portals.
 |---|---|---|---|
 | `pg_qi.enabled` | `superuser` | `on` | Enables pg_qi policy evaluation. |
 | `pg_qi.routing_mode` | `superuser` | `off` | Selects the routing mode. |
-| `pg_qi.bound_min_saving_ms` | `superuser` | `5000` | Minimum saving in milliseconds for a reviewed `bound` rule. |
-| `pg_qi.bound_min_saving_percent` | `superuser` | `10` | Minimum percentage saving for a reviewed `bound` rule. |
 | `pg_qi.spill_distinct_threshold` | `superuser` | `5.5` | DISTINCT workload threshold for shadow spill estimates. |
 | `pg_qi.spill_group_threshold` | `superuser` | `4` | Grouping threshold for shadow spill estimates. |
 | `pg_qi.spill_sort_threshold` | `superuser` | `2.5` | Sort threshold for shadow spill estimates. |
 | `pg_qi.qualified_evidence_version` | `internal` | `1` | Version of the qualified receipt fields and reason codes. |
 | `pg_qi.shadow_contract_version`, `pg_qi.shadow_decision_id` | `internal` | `1`, `0` | Planner-time contract and backend-local decision identifier. |
-| `pg_qi.shadow_classifier_status`, `pg_qi.shadow_classifier_reason`, `pg_qi.shadow_context` | `internal` | `not_evaluated`, `candidate`, `unproved_outermost` | Planner-time classification and context. |
-| `pg_qi.shadow_force_origin`, `pg_qi.shadow_policy_intent`, `pg_qi.shadow_request_applied` | `internal` | `off`, `pass_through`, `off` | Planner-time request and force ownership. |
+| `pg_qi.shadow_classifier_status`, `pg_qi.shadow_classifier_reason`, `pg_qi.shadow_context` | `internal` | `not_evaluated`, `candidate`, `unproved_outermost` | Scalar preflight and planning context. |
+| `pg_qi.shadow_force_origin`, `pg_qi.shadow_policy_intent`, `pg_qi.shadow_request_applied` | `internal` | `off`, `pass_through`, `off` | Ambient force provenance and passive policy state. |
 | `pg_qi.shadow_observation`, `pg_qi.shadow_observed_engine`, `pg_qi.shadow_reason`, `pg_qi.shadow_verification` | `internal` | `none`, `unknown`, `no_completed_plan`, `unverified` | Planner-time observation and verification fields. |
 | `pg_qi.shadow_p0_capability`, `pg_qi.shadow_p0_facts_reason`, `pg_qi.shadow_p0_facts_state` | `internal` | `unknown`, `no_query`, `unknown` | Bounded shadow P0 facts. |
 
@@ -60,15 +55,45 @@ The installation also defines settings omitted from `pg_settings` and
 | Setting | Context | Purpose |
 |---|---|---|
 | `pg_qi.qualified_evidence` | `internal` | Qualified execution receipt. A fresh superuser session returns `none` before its first qualifying read. |
-| `pg_qi.decision_v2` | `internal` | Atomic planner and execution evidence for the V2 contract. |
-| `pg_qi.plan_features`, `pg_qi.stats_confidence`, `pg_qi.profile_evidence`, `pg_qi.benefit_evidence`, `pg_qi.spill_evidence`, `pg_qi.select_evidence`, `pg_qi.bound_key` | `internal` | Private V2 evidence and the legacy bound qualification key. Correlate records by their event identity. |
-| `pg_qi.bound_policy` | `superuser` | Reviewed `bound` lab rules, empty by default. |
+| `pg_qi.qualified_plan_id` | `internal` | Backend-local counter of completed, attributable qualified plans for the protocol audit. A prepared reuse can keep this counter while reporting a new execution receipt. |
+| `pg_qi.decision_snapshot` | `internal` | Atomic V3 observation with separately versioned P0 and SELECT records. |
+| `pg_qi.plan_features`, `pg_qi.stats_confidence`, `pg_qi.profile_evidence`, `pg_qi.benefit_evidence`, `pg_qi.spill_evidence`, `pg_qi.select_evidence` | `internal` | Private supporting evidence. Correlate records by their event identity. |
 | `pg_qi.site_build_id`, `pg_qi.count_certificate_attestation` | `postmaster` | Shadow site identity and certificate attestation, empty and off by default. |
 | `pg_qi.model_profile`, `pg_qi.count_certificate`, `pg_qi.count_certificate_approved_sha256` | `sighup` | Shadow model and certificate configuration, empty by default. |
 
-Use an administrator connection for `qualified_evidence`. V2 records are
-available to superusers or members of the administrator-created
-`pgqi_diagnostic` role. Preserve unrecognised reason codes and check the
-reported schema version before interpreting them. Settings introduced by
-the provider and the measured site have their own scope.
-[Qualified receipt v1](production-decision-contract.md#receipt-fields-and-reason-codes) · [V2 contract](phase7/PQ7-1-v2-decision-contract.md) · [Measured site settings](../tools/phase7/select_site/README.md)
+Read `qualified_evidence` from a superuser connection. The provider and
+the measured site supply their own settings.
+[Qualified receipt v1](production-decision-contract.md#receipt-fields-and-reason-codes) · [Measured site settings](../tools/phase7/select_site/README.md)
+
+## Shadow snapshots
+
+Run the statement and `SHOW pg_qi.decision_snapshot` on the same physical
+connection. `SHOW` reads the last completed attributable event without
+planning a new query. Match `cid` (backend incarnation), `g` (generation)
+and `e` (event sequence) when joining it to supporting diagnostics. A
+generic prepared reuse can retain its original event. Nested plans, failed
+planning and unstarted portals cannot replace the last completed event.
+
+The envelope identifies V3 with `v=3` and `sv=3`. It has these independent
+evidence records.
+
+| Fields | Interpretation |
+|---|---|
+| `legacy_p0.present`, `legacy_p0.version`, `legacy_p0.state` | Bounded P0 observation. Its gates, capability, certificate and recommendation describe the scoped P0 rule. |
+| `select.present`, `select.version`, `select.state` | SELECT preflight and attribution. Its gates describe the SELECT observation, with unknown evidence remaining unknown. |
+| `policy`, `barrier`, `request_applied` | `pass_through`, `closed` and `off`. These describe the observer. |
+| `force`, `engine`, `verification` | Ambient force provenance and observed plan facts. An unverified plan leaves the engine unknown. |
+
+Read each subrecord's `present` and `version` before interpreting its
+fields. An approved P0 certificate can establish that P0 semantic gate.
+Provider selection uses the separate qualified receipt and its own proofs.
+The strict readers retain the historical schemas and meanings.
+[Snapshot parsers](../tools/phase7/decision_snapshot.py) · [Historical V2 contract](phase7/PQ7-1-v2-decision-contract.md)
+
+Superusers and members of the administrator-created `NOLOGIN` role
+`pgqi_diagnostic` can read the snapshot and supporting private settings.
+Read-back rechecks the effective and session principals. Role changes and
+`DISCARD ALL` reset correlation state. A pool should issue `DISCARD ALL`
+or reconnect before assigning a physical connection to a different logical
+client. The snapshot contains bounded fields and opaque event identity.
+Keep unknown reason codes with their schema version when storing evidence.

@@ -6,6 +6,37 @@ from the installation manifest. Keep the matching versioned PostgreSQL
 prefix, site module, fitted calibration, configuration files and
 checksums available for recovery.
 
+## Upgrade routing configuration
+
+Before changing the loaded binaries, run the preflight against the existing
+cluster with an administrator connection. It reads `pg_file_settings`,
+including `postgresql.auto.conf` from `ALTER SYSTEM`, and the database and
+role overrides in `pg_db_role_setting`. It also checks the effective mode in
+its own session. Supply the connection options and credentials using the
+normal `psql` configuration.
+
+```bash
+PG_CONFIG=/path/to/old/bin/pg_config \
+  bash scripts/beta/check-routing-config.sh --dbname=postgres
+```
+
+Inventory startup SQL from every pool and application, per-service `PGOPTIONS`
+and `pg_service.conf`, and effective routing on existing physical sessions.
+Check sources with the same startup environment that each service uses.
+Only `off`, `shadow` and `qualified` are valid. Replace any active legacy
+`shadow_p0`, `allowlist` or `bound` assignment explicitly. Use `off` for the
+first boot. Review `shadow` separately for passive observation and requalify
+the exact stack before choosing `qualified`. Remove retired `pg_qi.bound_*`
+settings from active configuration. Retain the prior configuration and signed
+measurements with their original meanings for rollback and evidence review.
+
+Pause and drain the pool, close every portal and reconnect after restarting
+the server with the new prefix. The restart retires prepared statements and
+plans compiled under the old policy. Verify `SHOW pg_qi.routing_mode` on the
+new physical sessions before resuming the pool. Re-run the preflight if an
+assignment was corrected. A stale effective file value prevents startup
+with SQLSTATE `22023`. Resolve the reported assignment and restart again.
+
 ## Stop new delegations
 
 1. Pause work entering the affected connection pool. In each affected
@@ -31,11 +62,12 @@ checksums available for recovery.
    `postgres`, `pg_qi.so`, `pg_duckdb.so`, `libduckdb.so` and the site
    module. Retain the calibration's build identities, validity window and
    fitted windows with the settings that produced them.
-2. Drain the beta sessions and stop PostgreSQL. Select the saved matching
+2. Drain the beta sessions and stop PostgreSQL. Retire the pooled physical
+   connections and their prepared plans. Select the saved matching
    installation prefix and site module. Use that prefix's `pg_config` to
    resolve its `--bindir` and `--pkglibdir`. Verify the saved checksums and
    SQL extension version before resuming application traffic.
-3. Restore the saved preload list and configuration, and start with the
+3. Restore the saved preload list and configuration for that release, and start with the
    restored prefix's `pg_ctl`. Verify the server version, installed
    extension version, effective settings and the restored binary and
    calibration digests. Leave routing off for the first native control.

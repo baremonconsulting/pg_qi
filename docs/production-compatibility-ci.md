@@ -1,8 +1,7 @@
 # Production compatibility CI
 
-The stock-provider production compatibility job verifies the
-observer-only `shadow_p0` path
-against PostgreSQL 16.16, 17.12, 18.7, and 19.0. Each matrix leg builds the
+The stock-provider compatibility job verifies unified `shadow` and qualified
+native refusal against PostgreSQL 16.16, 17.12, 18.7, and 19.0. Each matrix leg builds the
 corresponding PostgreSQL release from a pinned upstream commit and records the
 provider, pg_qi, pg_duckdb, DuckDB source, and resolved `libduckdb.so`
 identities in a validated manifest.
@@ -35,13 +34,13 @@ timing claims.
 
 ## Non-interference gates
 
-Identical, isolated `off` and `shadow_p0` sessions exercise ordered rows,
+Identical, isolated `off` and `shadow` sessions exercise ordered rows,
 aggregates, NULL and duplicate values, custom and generic prepared statements,
 plan output, runtime and planning errors, statement cancellation, savepoint
 recovery, and PL/pgSQL exception recovery. Ordered results, row counts, plans,
 command tags and SQLSTATEs must be byte-identical; the unordered duplicate-row
-case is compared as a multiset. A V2 decision snapshot is checked separately
-to prove that the shadow observer actually evaluated a statement.
+case is compared as a multiset. The V3 snapshot verifies that both shadow
+lanes observed the same attributable event without requesting delegation.
 
 The hook-chain fixture also runs guarded SPI from a downstream `ExecutorRun`
 hook. It verifies hook chaining, nested execution, balanced cleanup after
@@ -58,23 +57,34 @@ Run the plan inspection between `BEGIN` and `ROLLBACK`, then execute the
 measured query in a new transaction. For a query that reads a PostgreSQL table
 through DuckDB, set `duckdb.log_pg_explain = on` with `SET LOCAL` and capture the
 `(PGDuckDB/PostgresTableReader)` notice from that execution. In the same
-session, `SHOW pg_qi.decision_v2` with `force=external` and `engine=unknown`
+session, `SHOW pg_qi.decision_snapshot` with `force=external` and `engine=unknown`
 flags an externally forced query with no verified DuckDB scan. Use the
 execution evidence to confirm the route.
 
 ## Performance gate
 
-The production benchmark records `disabled`, `off`, `shadow_p0`, and
-`allowlist` modes after warmup. CI retains 500 raw samples per mode and gates
-the `shadow_p0` p50 and p95 against deliberately broad anti-catastrophe bounds
-relative to `off`. The p99 value is retained as evidence but is not an
-acceptance threshold on a shared runner. These measurements are engineering
-guards, not product performance claims. The default bound is
-`shadow_p0 <= 4 × off + 200 microseconds` for both gated percentiles. Raw
-samples are parsed independently and must reproduce the recorded summary.
-The current probe is intentionally an `unsupported_shape` query, so this is a
-planner-path anti-catastrophe guard; it is not a bound for the full bounded-P0
-catalogue/statistics evaluation path.
+The production benchmark records `off`, `shadow` and `qualified` after warmup
+with the stock provider. CI retains 500 raw samples per mode, the qualified
+receipt for PostgreSQL execution and the shadow plan count. The p50 and p95
+engineering guard allows `shadow <= 4 × off + 200 microseconds`. CI keeps p99
+for review. The validator recomputes the summary from the raw rows and keeps
+read support for earlier versioned benchmark evidence.
+
+The probe exercises SELECT observation with a P0 `unsupported_shape`
+result. The measured-site qualified workflow supplies separate evidence for
+actual provider performance with matching calibration.
+[Qualified beta workflow](../.github/workflows/qualified-beta.yml)
+
+## Differential evidence
+
+The dedicated `tests/phase7/run-differential-integration.sh` suite compares
+native execution in `off`, isolated external provider execution in `off`,
+and passive observation in `shadow`. It binds the execution witness to the
+snapshot, engine, typed result metadata and result stream. Current
+acquisition writes version 3 manifests and receipts using V3 shadow
+evidence. The offline oracle preserves older receipts with their historical
+mode and provenance.
+[Differential runner](../tools/phase7/run_differential.py) · [Historical design](phase7/PQ7-4-differential-oracle.md)
 
 The production matrix rejects any production scenario recorded as `NOT_RUN`; a local exploratory
 run may retain that state only when the caller has not enabled the strict

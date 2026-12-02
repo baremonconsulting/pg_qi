@@ -1,5 +1,7 @@
 # PGQI-4C pilot operator cookbook
 
+> Historical pilot procedure for the earlier lab build. [Current contract](../public-beta.md)
+
 ## Before a pilot
 
 Use the exact reviewed source revision and pinned dependencies. Install pg_qi

@@ -89,5 +89,5 @@ operation approval.
 - Blocking unknowns (one row per item: owner role, blocked gate and closure evidence):
 - Decision references:
 
-This charter does not authorise `pg_qi.routing_mode=allowlist`, installation,
+This charter does not authorise `pg_qi.routing_mode=qualified`, installation,
 restart, customer execution, evidence sharing or publication.

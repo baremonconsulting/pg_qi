@@ -1,9 +1,11 @@
 # PQ7-7 — Scoped `COUNT(*)` semantic certificate
 
-The certificate allows the V2 `safe` gate to report `pass` for one narrowly
-qualified case. It is not a delegation rule. It does not change the plan or
-the engine that runs a query, open the recommendation barrier, or enable
-shadow mode. With no approved certificate, the behaviour is unchanged.
+The certificate can pass `legacy_p0.safe` in the V3 `shadow` snapshot for
+one narrowly qualified case. The activation barrier stays closed and the
+statement runs the same downstream plan. This proof applies only to the
+P0 subrecord. Where there is no approved certificate, shadow reports its
+ordinary evidence state.
+[Shadow snapshot](../configuration.md#shadow-snapshots)
 
 ## Qualified scope
 
@@ -91,7 +93,7 @@ configuration error can prevent the reload from being applied. A previously capt
 an authorisation for another query. The approval is a trust decision by the
 deployment operator, not a cryptographic signature by the test harness.
 
-Publication uses the existing authorised V2 diagnostics. A topology
+Publication uses the authorised V3 P0 record. A topology
 fingerprint alone does not qualify copied plans. The certificate and snapshot
 are checked again on the first execution callback rather than inferred from
 planning; this does not claim that execution subsequently completed.

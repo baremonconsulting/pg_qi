@@ -1,5 +1,7 @@
 # PGQI-4B: controlled allow-list routing
 
+> Historical planner-time routing design. [Current contract](../production-decision-contract.md)
+
 ## Scope
 
 PGQI-4B enables an explicit, superuser-controlled routing mode for the narrow

@@ -25,24 +25,23 @@ configuration information that helps with triage.
 
 ## Current safety boundary
 
-The production build keeps routing disabled by default. Its experimental
-`allowlist` mode is `SUSET` and may request delegation only for the narrow
-positive classifier subset in a proven client planning context. Owned force is
-scoped by a backend-local frame and restored on success or error; nested work
-masks parent-owned force. A later outer hook, executor/utility context,
-poisoned state, external force or unknown semantic prevents policy routing.
+The production build defaults to `off`. The `SUSET` routing control also
+allows `shadow` and `qualified`. Shadow observation leaves the downstream
+plan and any externally owned provider force unchanged. It publishes only
+attributable client evidence to the session's current authorised reader.
 
-`qualified` routing requires a supported provider, matching site
-calibration and approval of the concrete candidate. PostgreSQL retains its
-plan for refusals. The qualified receipt records the engine, reasons, scan
-count and build-bound plan and calibration identities. The shadow snapshot
-has its own decision fields. Server logs can contain query text when
-statement logging or `auto_explain` is enabled. Share only the sanitised
-fields relevant to the report.
+Only `qualified` can select a provider. It requires a supported provider,
+matching calibration and positive proof for the actual candidate, including
+permissions, RLS, snapshot, result transport and cost. PostgreSQL retains
+its plan for refusals before provider commitment. The qualified receipt
+records engine, reason, scan count and build-bound plan and calibration
+identities. The shadow snapshot has independent evidence records. Server
+logs can contain query text when statement logging or `auto_explain` is
+enabled. Share only the sanitised fields relevant to a report.
 [Architecture](docs/architecture.md) · [Decision contract](docs/production-decision-contract.md)
 
-Reports about planner-hook ordering, GUC restoration, fail-closed
-classification, plan-provider verification or leakage of test-only controls
+Reports about planner-hook ordering, provider-force provenance, incorrect
+delegation, plan verification or leakage of test-only controls
 are security-relevant and should use the private reporting channel above.
 
 ## File privileges for disk spill

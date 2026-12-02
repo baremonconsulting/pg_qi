@@ -1,5 +1,7 @@
 # PGQI-4A: production shadow decision engine
 
+> Historical PGQI-4A design. [Current contract](../configuration.md#shadow-snapshots)
+
 > This document records the completed PGQI-4A boundary. PGQI-4B subsequently
 > adds a default-off controlled routing path; see
 > [PGQI-4B](PGQI-4B-controlled-routing.md).

@@ -1,5 +1,7 @@
 # PGQI-4C: bounded pilot readiness
 
+> Historical controlled-pilot plan. [Current contract](../production-compatibility-ci.md)
+
 ## Purpose
 
 PGQI-4C produces reproducible evidence for a controlled customer pilot of the

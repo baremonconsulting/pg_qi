@@ -50,11 +50,16 @@ must hold the same parsed policy object.
 7. On failure, timeout, resource stop, evidence limit, or session error, stop
    admitting new work, preserve the observation, and retire every owned session.
 
-The three modes are:
+Measurement schema 2 uses `off`, `shadow` and `qualified` with pg_qi
+enabled and external force off. Its order algorithm is
+`seeded_balanced_williams_v2`. The live runner requires schema 2. A new
+plan has a new scope digest and requires its own operation approval.
+[Schema 2 plan example](templates/measurement-plan-v2.example.json)
 
-- `disabled`: `pg_qi.enabled=off` and routing off;
-- `off`: `pg_qi.enabled=on` and routing off;
-- `allowlist`: `pg_qi.enabled=on` with the approved allowlist path.
+Schema 1 remains readable with its original `disabled`, `off` and
+`allowlist` arms and order. The archived example and every sealed plan
+retain their original bytes and interpretation.
+[Historical schema 1 plan](templates/measurement-plan.example.json)
 
 ## Timing boundary
 
@@ -74,11 +79,19 @@ FAIL, TIMEOUT and INCOMPLETE counts. It uses nearest-rank percentiles, publishes
 p95 only at the frozen minimum N (at least 20), publishes p99 only at the frozen
 minimum N (at least 100), and otherwise records an explicit suppression reason.
 Per-block median minimum and maximum expose run variability without deleting
-outliers. Post-processing p50 is reported separately, as are the descriptive
-`disabled → off` extension overhead and `off → allowlist` routing contrast.
+outliers. Post-processing p50 is reported separately. Schema 2 reports
+`shadow_overhead_p50_ns` as `shadow` minus `off` and
+`qualified_mode_effect_p50_ns` as `qualified` minus `off`. These describe
+the measured modes, including qualified executions that use PostgreSQL.
+Check the execution receipt when attributing a result to an engine. The
+audited driver verifies the effective mode and ambient force, and records
+qualified planning and execution evidence outside the measured interval.
 
 The sealed offline validator re-reads the indexed sample stream and recomputes
 its structure, counts, percentiles, suppression states and PASS completeness.
+It requires plan, sample and report versions to agree and recomputes scoped
+value on paired blocks. The v2 pair is `off` with `qualified`. Historical
+v1 retains the original `off` with `allowlist` pair and contrast fields.
 Changing the raw stream or asserting a different statistic invalidates the
 bundle.
 

@@ -1,5 +1,7 @@
 # PGQI-4C closeout
 
+> Historical pilot closeout. [Current contract](../production-compatibility-ci.md)
+
 Status: **COMPLETE — PASS**. Automated implementation and evidence gates,
 Human Review, merge and post-merge CI have all completed successfully.
 

@@ -1,5 +1,7 @@
 # WP14: Production/test build boundary
 
+> Historical WP14 design. [Current contract](../architecture.md#production-and-test-surfaces)
+
 ## Outcome
 
 The default build is production-only. Spike 1 diagnostics, failpoints,

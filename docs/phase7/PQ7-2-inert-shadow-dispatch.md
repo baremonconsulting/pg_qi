@@ -1,5 +1,7 @@
 # PQ7-2 — Exhaustive routing dispatch and inert shadow skeleton
 
+> Historical dispatch for the earlier lab build. [Current contract](../configuration.md#routing-modes)
+
 ## Scope
 
 PQ7-2 introduces the `shadow_p0` routing mode without enabling a new routing
