@@ -14,7 +14,6 @@ extern bool qi_context_inside_executor(void);
 extern bool qi_context_proven_for_routing(bool planner_hook_outermost,
                                          int planner_depth,
                                          const char *query_string);
-extern bool qi_context_policy_request_allowed(void);
 extern bool qi_context_carrier_allowed(const char *query_string);
 extern bool qi_context_nested_carrier_allowed(const char *query_string);
 

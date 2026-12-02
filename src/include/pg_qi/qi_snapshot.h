@@ -10,7 +10,6 @@
 
 #include "nodes/nodes.h"
 #include "pg_qi/qi_benefit.h"
-#include "pg_qi/qi_bound.h"
 #include "pg_qi/qi_decision_v2.h"
 #include "pg_qi/qi_plan_features.h"
 #include "pg_qi/qi_profile.h"
@@ -19,15 +18,11 @@
 #include "pg_qi/qi_shadow_p0.h"
 #include "pg_qi/qi_stats_confidence.h"
 
-#define QI_SNAPSHOT_ENVELOPE_VERSION 1
 #define QI_SNAPSHOT_DIAGNOSTIC_ROLE "pgqi_diagnostic"
 
 typedef enum QiRoutingMode
 {
     QI_ROUTING_OFF = 0,
-    QI_ROUTING_ALLOWLIST,
-    QI_ROUTING_SHADOW_P0,
-    QI_ROUTING_BOUND,
     QI_ROUTING_SHADOW,
     QI_ROUTING_QUALIFIED
 } QiRoutingMode;
@@ -52,8 +47,9 @@ typedef struct QiV2SnapshotCandidate
     QiRoutingMode mode_at_decision;
     bool enabled_at_decision;
     QiShadowContext context;
-    QiV2Decision decision;
     QiV2Decision p0_decision;
+    QiForceOrigin force_origin;
+    QiShadowEngine observed_engine;
     QiVerification verification;
     QiShadowObservation observation;
     QiShadowP0FactsState p0_state;
@@ -67,7 +63,6 @@ typedef struct QiV2SnapshotCandidate
     QiBenefitResult benefit;
     QiSpillEvidence spill;
     QiSelectEvidence select;
-    char bound_key[QI_BOUND_KEY_LENGTH + 1];
     QiPlanLifecycle lifecycle;
     bool valid;
 } QiV2SnapshotCandidate;
@@ -79,7 +74,6 @@ extern bool qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
                                 QiRoutingMode mode_at_decision,
                                 bool enabled_at_decision,
                                 QiShadowContext context,
-                                QiPolicyIntent policy_intent,
                                 QiForceOrigin force_origin,
                                 QiShadowEngine observed_engine,
                                 QiVerification verification,
@@ -91,7 +85,6 @@ extern bool qi_snapshot_prepare(QiV2SnapshotCandidate *candidate,
                                 QiBenefitResult benefit,
                                 QiSpillEvidence spill,
                                 const QiShadowP0Facts *p0,
-                                const QiBoundAssessment *bound,
                                 const QiSelectEvidence *select);
 extern bool qi_snapshot_commit(const QiV2SnapshotCandidate *candidate);
 extern bool qi_snapshot_can_certify_count(const QiV2SnapshotCandidate *candidate);
