@@ -69,6 +69,31 @@ static const struct config_enum_entry pg_qi_routing_mode_options[] = {
     {NULL, 0, false}
 };
 
+static void
+pg_qi_check_startup_routing_mode(void)
+{
+    const struct config_enum_entry *option;
+    const char *configured;
+
+    if (!process_shared_preload_libraries_in_progress)
+        return;
+    configured = GetConfigOption("pg_qi.routing_mode", true, false);
+    if (configured == NULL)
+        return;
+
+    for (option = pg_qi_routing_mode_options; option->name != NULL; option++)
+    {
+        if (pg_strcasecmp(configured, option->name) == 0)
+            return;
+    }
+
+    /* Reject the preload-time placeholder before PostgreSQL replaces it. */
+    ereport(FATAL,
+            (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+             errmsg("invalid value for parameter \"pg_qi.routing_mode\": \"%s\"", configured),
+             errhint("Set pg_qi.routing_mode to off, shadow, or qualified before restarting PostgreSQL.")));
+}
+
 #if PG_QI_TESTING
 static const struct config_enum_entry pg_qi_benchmark_options[] = {
     {"normal", QI_BENCH_NORMAL, false},
@@ -454,6 +479,7 @@ done:
 void
 _PG_init(void)
 {
+    pg_qi_check_startup_routing_mode();
     DefineCustomBoolVariable("pg_qi.enabled",
                              "Enables pg_qi policy evaluation in this backend.",
                              "Provider selection requires qualified routing.",
