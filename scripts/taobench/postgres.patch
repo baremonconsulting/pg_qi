@@ -1,0 +1,408 @@
+PQ-62 PostgreSQL adaptation for TAOBench a122cfd7a634fe0c99a1a57736d52517481d2501
+
+Upstream source and file notices remain at the verified pin. Build with the
+configured C++17 compiler. The runner uses one key-pool reader and checks its
+count. Order edge pagination by the primary key and detect an initial read
+failure. Propagate failed load batches and check loaded rows. A standalone
+miss has an explicit status. Quote table identifiers. An optional lab
+settling override affects time before or after the upstream measured window.
+The default read statements remain named and parameterized. The comparison
+mode substitutes typed literals in the same reads and leaves writes bound.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e768641..f07f919 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3,7 +3,6 @@ cmake_minimum_required(VERSION 3.7)
+ project(taobench)
+ 
+ set(CMAKE_CXX_STANDARD 17)
+-set(CMAKE_CXX_COMPILER "g++-11")
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread")
+ 
+@@ -46,6 +45,15 @@ if(WITH_YUGABYTE)
+   target_sources(taobench PRIVATE
+     yugabytedb/yugabytedb.h
+     yugabytedb/yugabytedb.cc)
++  if(PG_QI_TAOBENCH_OVERLAY)
++    find_package(PostgreSQL REQUIRED)
++    target_include_directories(taobench PRIVATE ${PostgreSQL_INCLUDE_DIRS})
++    target_sources(taobench PRIVATE
++      "${PG_QI_TAOBENCH_OVERLAY}/paired.cc"
++      "${PG_QI_TAOBENCH_OVERLAY}/types.cc")
++    target_include_directories(taobench PRIVATE "${PG_QI_TAOBENCH_OVERLAY}")
++    target_compile_definitions(taobench PRIVATE WITH_PG_QI_TAOBENCH)
++  endif()
+   target_link_libraries(taobench -lpqxx)
+   target_link_libraries(taobench -lpq)
+ endif()
+diff --git a/src/benchmark.cc b/src/benchmark.cc
+index aa5dfa6..236b905 100644
+--- a/src/benchmark.cc
++++ b/src/benchmark.cc
+@@ -21,6 +21,9 @@
+ #include "experiment_loader.h"
+ #include "constants.h"
+ #include "test_workload.h"
++#ifdef WITH_PG_QI_TAOBENCH
++#include "paired.h"
++#endif
+ 
+ void ParseCommandLine(int argc, const char *argv[], benchmark::utils::Properties &props);
+ bool StrStartWith(const char *str, const char *pre);
+@@ -316,8 +319,20 @@ void RunTransactions(benchmark::utils::Properties & props) {
+   std::cout << "Total edges read: " << wl.GetNumLoadedEdges() << std::endl;
+   ClearDBs(dbs);
+ 
++#ifdef WITH_PG_QI_TAOBENCH
++  if (props.ContainsKey("pgqi.capture")) {
++      benchmark::CaptureRequests(props, wl, experiments.at(0).num_threads);
++      return;
++  }
++#endif
++
++  // The override is for the single-host lab. Defaults retain upstream waits.
++  const auto settle = [&props](int seconds) {
++      return std::chrono::seconds(
++          std::stoi(props.GetProperty("pgqi.settle_seconds", std::to_string(seconds))));
++  };
+   std::cout << "Sleeping after batch reads." << std::endl;
+-  std::this_thread::sleep_for(std::chrono::seconds(60));
++  std::this_thread::sleep_for(settle(60));
+ 
+   const bool show_status = (props.GetProperty("status", "true") == "true");
+   if (!show_status) {
+@@ -357,7 +372,7 @@ void RunTransactions(benchmark::utils::Properties & props) {
+     // for TiDB at least, this was needed because connections take time to form
+     // might need to adjust
+     std::cout << "Sleeping after sending DB connections." << std::endl;
+-    std::this_thread::sleep_for(std::chrono::seconds(150));
++    std::this_thread::sleep_for(settle(150));
+ 
+     CountDownLatch latch(num_experiment_threads);
+     measurements.Reset();
+@@ -420,7 +435,7 @@ void RunTransactions(benchmark::utils::Properties & props) {
+ 
+     ClearDBs(experiment_dbs);
+     // sleep between experiments
+-    std::this_thread::sleep_for(std::chrono::seconds(150));
++    std::this_thread::sleep_for(settle(150));
+   }
+ }
+ 
+@@ -478,6 +493,8 @@ void RunBatchInsert(benchmark::utils::Properties & props) {
+   std::cout << "Number of failed batch inserts: " << invalid_batch_inserts << std::endl;
+   std::cout << "Done with batch insert phase!" << std::endl;
+   ClearDBs(dbs);
++  if (invalid_batch_inserts != 0)
++      throw std::runtime_error("TAOBench load had failed batches");
+ }
+ 
+ void RunTestWorkload(benchmark::utils::Properties & props) {
+@@ -489,11 +506,17 @@ void RunTestWorkload(benchmark::utils::Properties & props) {
+   twl.DoRequest(*db);
+ }
+ 
+-int main(const int argc, const char *argv[]) {
++int main(const int argc, const char *argv[]) try {
+     benchmark::utils::Properties props;
+     ParseCommandLine(argc, argv, props);
+ 
+     std::cout << "running benchmark!" << std::endl;
++#ifdef WITH_PG_QI_TAOBENCH
++    if (props.ContainsKey("pgqi.replay"))
++        return benchmark::ReplayRequests(props);
++    if (props.ContainsKey("pgqi.type_probe"))
++        return benchmark::VerifyPostgresTypes(props);
++#endif
+ 
+     bool test = props.GetProperty("test", "false") == "true";
+     std::string run_phase;
+@@ -510,3 +533,7 @@ int main(const int argc, const char *argv[]) {
+       RunBatchInsert(props);
+     }
+ }
++catch (const std::exception &error) {
++    std::cerr << "TAOBench: " << error.what() << '\n';
++    return 1;
++}
+diff --git a/src/workload.cc b/src/workload.cc
+index 45627b9..9540126 100644
+--- a/src/workload.cc
++++ b/src/workload.cc
+@@ -109,18 +109,30 @@ namespace benchmark {
+     return result == Status::kOK;
+   }
+ 
++  Status ExecuteGeneratedRequest(DB &db, const GeneratedRequest &request,
++                                 std::vector<DB::TimestampValue> &results) {
++    if (const auto *single = std::get_if<DB::DB_Operation>(&request))
++      return db.Execute(*single, results);
++    const auto &group = std::get<GeneratedTransaction>(request);
++    return db.ExecuteTransaction(group.operations, results, group.read_only);
++  }
++
+   Status TraceGeneratorWorkload::DispatchRequest(DB &db) {
+-    std::discrete_distribution<> op_dist = config_parser.fields["operations"].distribution;
+     std::vector<DB::TimestampValue> read_buffer;
++    return ExecuteGeneratedRequest(db, NextRequest(), read_buffer);
++  }
++
++  GeneratedRequest TraceGeneratorWorkload::NextRequest() {
++    std::discrete_distribution<> op_dist = config_parser.fields["operations"].distribution;
+     switch (op_dist(rnd::gen)) {
+       case 0:
+-        return db.Execute(GetReadOperation(false), read_buffer);
++        return GetReadOperation(false);
+       case 1:
+-        return db.Execute(GetWriteOperation(false), read_buffer);
++        return GetWriteOperation(false);
+       case 2:
+-        return db.ExecuteTransaction(GetReadTransaction(), read_buffer, true);
++        return GeneratedTransaction{GetReadTransaction(), true};
+       case 3:
+-        return db.ExecuteTransaction(GetWriteTransaction(), read_buffer, false);
++        return GeneratedTransaction{GetWriteTransaction(), false};
+       default:
+         throw std::invalid_argument("Distribution result out of bounds");
+     }
+diff --git a/src/workload.h b/src/workload.h
+index cd1aa52..666676c 100644
+--- a/src/workload.h
++++ b/src/workload.h
+@@ -7,6 +7,7 @@
+ #include <ctime>
+ #include <climits>
+ #include <thread>
++#include <variant>
+ #include "db.h"
+ #include "timer.h"
+ #include "properties.h"
+@@ -26,6 +27,16 @@ namespace counter {
+   thread_local static uint32_t key_count(std::uniform_int_distribution<>(0)(rnd::gen));
+ }
+ 
++struct GeneratedTransaction {
++  std::vector<DB::DB_Operation> operations;
++  bool read_only;
++};
++
++using GeneratedRequest = std::variant<DB::DB_Operation, GeneratedTransaction>;
++
++Status ExecuteGeneratedRequest(DB &db, const GeneratedRequest &request,
++                               std::vector<DB::TimestampValue> &results);
++
+ class Workload {
+  public:
+   ///
+@@ -52,6 +63,8 @@ public:
+ 
+   bool DoRequest(DB &db) override;
+ 
++  GeneratedRequest NextRequest();
++
+   long GetNumKeys(long num_reqs);
+ 
+   long GetNumLoadedEdges();
+diff --git a/src/workload_loader.cc b/src/workload_loader.cc
+index 2a3f921..208f3a1 100644
+--- a/src/workload_loader.cc
++++ b/src/workload_loader.cc
+@@ -80,7 +80,10 @@ namespace benchmark {
+         if (!is_first) { 
+           throw std::runtime_error("Terminal: Batch read failure. DB driver should instead retry until success");
+         }
+-        db_.BatchRead(DataTable::Edges, floor, ceiling, read_batch_size, read_buffer);
++        if (db_.BatchRead(DataTable::Edges, floor, ceiling, read_batch_size,
++                          read_buffer) != Status::kOK) {
++          throw std::runtime_error("Initial edge key-pool batch read failed");
++        }
+         is_first = false;
+       } else {
+         assert(last_read.size() == 3);
+diff --git a/yugabytedb/yugabytedb.cc b/yugabytedb/yugabytedb.cc
+index 57d027d..e0c3272 100644
+--- a/yugabytedb/yugabytedb.cc
++++ b/yugabytedb/yugabytedb.cc
+@@ -3,6 +3,8 @@
+ #include <pqxx/pqxx>
+ #include "pqxx/nontransaction"
+ #include <chrono>
++#include <array>
++#include <string_view>
+ 
+ 
+ namespace {
+@@ -18,15 +20,19 @@ void YugabyteDB::Init() {
+     const utils::Properties &props = *props_;
+     std::string str = props.GetProperty(DATABASE_STRING);
+     // Start Connection
+-    ysql_conn_ = new pqxx::connection(str);
++    ysql_conn_ = std::make_unique<pqxx::connection>(str);
++    const auto read_mode = props.GetProperty("pgqi.read_mode", "prepared");
++    if (read_mode != "prepared" && read_mode != "literal")
++        throw std::invalid_argument("pgqi.read_mode must be prepared or literal");
++    literal_reads_ = read_mode == "literal";
+ 
+-    // Prepare statements 
+-    edge_table_ = props_->GetProperty("edge_table_", "edges");
+-    object_table_ = props_->GetProperty("object_table_", "objects");
++    edge_table_ = ysql_conn_->quote_name(props.GetProperty("edge_table_", "edges"));
++    object_table_ = ysql_conn_->quote_name(props.GetProperty("object_table_", "objects"));
+ 
+-    // Read
+-    ysql_conn_->prepare("read_object", "SELECT timestamp, value FROM " +object_table_ + " WHERE id = $1");
+-    ysql_conn_->prepare("read_edge", "SELECT timestamp, value FROM " + edge_table_ + " WHERE id1 = $1 AND id2 = $2 AND type = $3");
++    read_object_ = "SELECT timestamp, value FROM " + object_table_ + " WHERE id = ";
++    read_edge_ = "SELECT timestamp, value FROM " + edge_table_ + " WHERE id1 = ";
++    ysql_conn_->prepare("read_object", read_object_ + "$1");
++    ysql_conn_->prepare("read_edge", read_edge_ + "$1 AND id2 = $2 AND type = $3");
+ 
+     // Scan
+     // ysql_conn_->prepare("scan_object", "SELECT id FROM " +object_table_ + " WHERE yb_hash_code(id) > $1 AND yb_hash_code(id) < $2");
+@@ -49,12 +55,11 @@ void YugabyteDB::Init() {
+     ysql_conn_->prepare("delete_object", "DELETE FROM " +object_table_ + " WHERE id = $1 AND timestamp < $2");
+     ysql_conn_->prepare("delete_edge", "DELETE FROM " + edge_table_ + " WHERE id1 = $1 AND id2 = $2 AND type = $3 AND timestamp < $4");
+     // Batch Read
+-    ysql_conn_->prepare("batch_read", "SELECT id1, id2, type FROM " + edge_table_ + " WHERE ((id1, id2, type) > ($1, $2, $3) AND (id1, id2, type) < ($4, $5, $6)) LIMIT $7");
++    ysql_conn_->prepare("batch_read", "SELECT id1, id2, type FROM " + edge_table_ + " WHERE ((id1, id2, type) > ($1, $2, $3) AND (id1, id2, type) < ($4, $5, $6)) ORDER BY id1, id2, type LIMIT $7");
+ }
+ 
+ void YugabyteDB::Cleanup() {
+-  ysql_conn_->close();
+-  delete ysql_conn_;
++  ysql_conn_.reset();
+ }
+ 
+ Status YugabyteDB::Read(DataTable table, const std::vector<Field> &key, std::vector<TimestampValue> &result) {
+@@ -64,6 +69,7 @@ Status YugabyteDB::Read(DataTable table, const std::vector<Field> &key, std::vec
+     try {
+       pqxx::nontransaction tx(*ysql_conn_);
+       pqxx::result r = DoRead(tx, table, key);
++      if (r.empty()) return Status::kNotFound;
+ 
+       // for (size_t i = 0; i < fields->size(); i++) {
+       //   Field f((*fields)[i], (r[0][i]).as<std::string>("NULL"));
+@@ -81,14 +87,67 @@ Status YugabyteDB::Read(DataTable table, const std::vector<Field> &key, std::vec
+ /* Helper function to execute the read prepare statement 
+    Objects: key[0] = id
+    Edges: key[0] = id1, key[1] = id2, key[2] = type */
+-pqxx::result YugabyteDB::DoRead(pqxx::transaction_base &tx, DataTable table, const std::vector<Field> &key) {
++pqxx::result YugabyteDB::DoRead(pqxx::transaction_base &tx, DataTable table,
++                                 const std::vector<Field> &key, bool grouped) {
++  const auto route_evidence = [&tx, this] {
++    std::array<std::string, 4> evidence = {"-", "-", "-", "-"};
++    if (audit_routes_) {
++      evidence = {tx.exec1("SHOW pg_qi.decision_snapshot")[0].as<std::string>(),
++                  tx.exec1("SHOW pg_qi.qualified_evidence")[0].as<std::string>(),
++                  tx.exec1("SHOW pg_qi.select_stage_timings")[0].as<std::string>(),
++                  tx.exec1("SHOW pg_qi.qualified_plan_id")[0].as<std::string>()};
++    }
++    return evidence;
++  };
++  const auto before = read_audit_ ? route_evidence() : std::array<std::string, 4>{};
++  const auto bigint = [&tx](int64_t value) {
++    return tx.quote(value) + "::bigint";
++  };
++
++  pqxx::result result;
+   if (table == DataTable::Objects) {
+-    return tx.exec_prepared("read_object", key[0].value);
++    result = literal_reads_ ? tx.exec(read_object_ + bigint(key.at(0).value))
++                            : tx.exec_prepared("read_object", key.at(0).value);
+   } else if (table == DataTable::Edges) {
+-    return tx.exec_prepared("read_edge", key[0].value, key[1].value, key[2].value);
++    result = literal_reads_
++        ? tx.exec(read_edge_ + bigint(key.at(0).value) +
++                  " AND id2 = " + bigint(key.at(1).value) +
++                  " AND type = " + tx.quote(key.at(2).value) + "::smallint")
++        : tx.exec_prepared("read_edge", key.at(0).value, key.at(1).value, key.at(2).value);
+   } else {
+     throw std::invalid_argument("Received unknown table");
+   }
++
++  if (read_audit_) {
++    const auto after = route_evidence();
++    *read_audit_ << DataTableToStr(table) << '\t' << (grouped ? "grouped" : "single");
++    for (const auto &field : before)
++      *read_audit_ << '\t' << field;
++    for (const auto &field : after)
++      *read_audit_ << '\t' << field;
++    *read_audit_ << '\t' << result.size();
++    for (pqxx::row_size_type i = 0; i < result.columns(); ++i)
++      *read_audit_ << '\t' << result.column_type(i);
++    constexpr std::string_view digits = "0123456789abcdef";
++    for (const auto &row : result) {
++      for (const auto &field : row) {
++        *read_audit_ << '\t' << (field.is_null() ? 'N' : 'X');
++        if (!field.is_null()) {
++          for (unsigned char byte : field.view())
++            *read_audit_ << digits[byte >> 4] << digits[byte & 15];
++        }
++      }
++    }
++    *read_audit_ << '\n';
++  }
++  return result;
++}
++
++pqxx::result YugabyteDB::PreparedReads() {
++  pqxx::nontransaction tx(*ysql_conn_);
++  return tx.exec("SELECT name, parameter_types::text, custom_plans, generic_plans "
++                 "FROM pg_prepared_statements WHERE name IN ('read_object','read_edge') "
++                 "ORDER BY name");
+ }
+ 
+ 
+@@ -430,7 +489,7 @@ Status YugabyteDB::ExecuteTransactionPrepared(const std::vector<DB_Operation> &o
+         // for (auto &field : operation.fields) {
+         //   read_fields.push_back(field.name);
+         // }
+-        queryRes = DoRead(tx, operation.table, operation.key);
++        queryRes = DoRead(tx, operation.table, operation.key, true);
+       }
+       break;
+       case Operation::INSERT: {
+diff --git a/yugabytedb/yugabytedb.h b/yugabytedb/yugabytedb.h
+index 3a7b486..4f015de 100644
+--- a/yugabytedb/yugabytedb.h
++++ b/yugabytedb/yugabytedb.h
+@@ -7,6 +7,7 @@
+ #include <iostream>
+ #include <string>
+ #include <mutex>
++#include <memory>
+ #include <pqxx/pqxx>
+ #include <vector>
+ 
+@@ -48,15 +49,27 @@ public:
+                    std::vector<DB::Field> const &ceil_key, int n,
+                    std::vector<std::vector<DB::Field>> &key_buffer);
+ 
++  void SetReadAudit(std::ostream &out, bool routes) {
++    read_audit_ = &out;
++    audit_routes_ = routes;
++  }
++  pqxx::result PreparedReads();
++  int BackendPid() const { return ysql_conn_->backendpid(); }
++
+ private:
+-  pqxx::connection *ysql_conn_;
++  std::unique_ptr<pqxx::connection> ysql_conn_;
+   std::mutex mu_;
+   std::string object_table_;
+   std::string edge_table_;
++  std::string read_object_;
++  std::string read_edge_;
++  bool literal_reads_ = false;
++  bool audit_routes_ = false;
++  std::ostream *read_audit_ = nullptr;
+ 
+   /* Helper functions to execute the prepared statements done in Init */
+   pqxx::result DoRead(pqxx::transaction_base &tx, DataTable table,
+-                      const std::vector<Field> &key);
++                      const std::vector<Field> &key, bool grouped = false);
+ 
+   pqxx::result DoUpdate(pqxx::transaction_base &tx, DataTable table,
+                         const std::vector<Field> &key,
