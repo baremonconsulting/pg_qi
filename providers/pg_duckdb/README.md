@@ -50,10 +50,11 @@ In the applied tree, `include/pgduckdb/qi_loaded_build_id.h` and
 
 ## Known issues
 
-The fixes for PQ-63 and PQ-64 are in the public beta. Earlier targeted
-fixtures exercised the busy proof and mismatched identity refusals with
-valid source data and native-result controls. The qualification index
-records the tested revisions and scope.
+The fixes for PQ-63 and PQ-64 are in the public beta. Positive controls
+passed on the installed beta.1 stack. A lab provider built from its pinned
+tree exercised the busy proof and mismatched identity refusals with valid
+source data. The qualification index records the engine receipts and
+lease recovery for these scenarios.
 
 The stock provider can load with pg_qi. Stock CI observes PostgreSQL
 fallback, while the patched build and a matching site calibration supply

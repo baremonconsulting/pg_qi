@@ -24,11 +24,19 @@ for operator installation and long-term retention.
 | Independent operator review | Signed | Installation, STOP and restore and private reporting access were confirmed for the exact release SHA on 3 December 2026 UTC. The maintainer's GO and the signed review are retained in the private release record. |
 
 The patched Azure runs rebuilt pg_qi and verified the reused, pinned
-dependencies and their binary checksums. The targeted earlier proof-lock
-and bound-identity fixture runs used pg_qi `1cdfa5800b7b35d1bd74ddfea6435364d32602d1`
-and provider tree `01ae617e26635345c06687f9406b41a3877a5e4a`. They
-exercised the refusal paths with synthetic proof inputs and positive
-controls. [PQ-63](https://baremon.atlassian.net/browse/PQ-63) · [PQ-64](https://baremon.atlassian.net/browse/PQ-64)
+dependencies and their binary checksums.
+
+The focused checks used the installed beta.1 stack for the positive
+controls and an isolated provider fixture built from its pinned tree for
+synthetic refusal inputs. PQ-63 verified native results and zero provider
+scans for all three simulated busy proof checks. The unmodified provider
+gave a native `deadline` receipt under a short statement deadline.
+Subsequent queries delegated in both sessions after the shared lease was
+released. PQ-64 verified a native `source_data` receipt with equal rows
+after a simulated identity mismatch. One provider scan had been
+initialised. The fixture verified refusal before trying to lock the TOAST
+source for the value, and the peer session could still delegate.
+[PQ-63](https://baremon.atlassian.net/browse/PQ-63) · [PQ-64](https://baremon.atlassian.net/browse/PQ-64)
 
 The confirmation used one fully cached read-only workload with
 materialised text results. For 12 paired simple-protocol literal runs the
