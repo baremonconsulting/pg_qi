@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.phase7.select_site.measurement_plan import FORMS, confirmation_plan
+from tools.phase7.select_site.measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, confirmation_plan, instance_confirmation_plan
 
 
 REPORT = Path(__file__).resolve().parents[2] / "tools/phase7/select_site/report.py"
@@ -32,8 +32,8 @@ def sample_rows():
 
 
 class ConfirmationPlanTest(unittest.TestCase):
-    def run_report(self, rows):
-        calibration = {
+    def run_report(self, rows, calibration=None):
+        calibration = calibration or {
             "sample_sha256": HASH,
             "profiles": {
                 form: {"lower": [1], "upper": [1], "latency": {"completion_ms": [0, 8000000, 0, 8000000]}}
@@ -96,6 +96,31 @@ class ConfirmationPlanTest(unittest.TestCase):
         result, report = self.run_report(rows)
         self.assertEqual(result.returncode, 1)
         self.assertIn("paired-ratio bound", result.stderr)
+        self.assertIsNone(report)
+
+    def test_instance_confirmation_needs_each_attested_window(self):
+        windows = {}
+        rows = []
+        for block, (instance, form, value, lanes) in enumerate(instance_confirmation_plan()):
+            identity = INSTANCES.index(instance) + 1
+            name = f"{form}-{instance}-{HASH[:16]}"
+            windows[name] = {"form": form, "instance": instance, "lower": [identity], "upper": [identity],
+                             "latency": {"completion_ms": [0, 8000000, 0, 8000000]}}
+            for lane in lanes:
+                rows.append(dict(block=block, instance=instance, form=form, lane=lane, input=value,
+                                 result=["1"], cache_ppm=1000000, parse_ms=0.1,
+                                 completion_ms=4.0 if lane == "native" else 2.0,
+                                 witness=f"engine=duckdb;provider_scans=1;profile={name};workload={identity}"))
+        calibration = {"schema": PROFILE_SCHEMA, "sample_sha256": HASH, "windows": windows}
+        result, report = self.run_report(rows, calibration)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(report), 6)
+        self.assertTrue(all(case["confirmed_pairs"] == 12 for case in report.values()))
+        wrong = next(row for row in rows if row["instance"] == "reused" and row["lane"] == "adopt")
+        wrong["witness"] = wrong["witness"].replace("-reused-", "-fresh-")
+        result, report = self.run_report(rows, calibration)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("wrong profile", result.stderr)
         self.assertIsNone(report)
 
 

@@ -7,27 +7,41 @@ allows two connections, PostgreSQL work_mem 4 MB, no parallel workers, JIT and p
 duckdb.threads=1, duckdb.max_memory=768 and a 3 GiB RLIMIT_AS. The relation files are read into the OS cache before
 each lane. Delivery is materialised and the result is one row, so first-row and completion latency nearly coincide.
 
-Training and validation run with the collecting fixture window, which permits both lanes and copies the observed
-categorical identities. Training takes 12 pairs per form and validation 18 further independent pairs per form, each
-pair on fresh backends in random lane order.
+The profile groups pair each SQL form with the provider's private instance class. A fresh backend measures initial
+creation. The reuse group prepares an instance by running the same request untimed in its assigned lane. To measure
+replacement, the lane runs one untimed request with a different positive memory budget before restoring the measured
+budget. The measured provider must report a separate categorical identity for each of the three classes, and the same
+physical shape across classes for each SQL form. The sampling plan randomises instance, form, input and lane order.
 
-Bounds come from the fitting pairs. Without an earlier calibration on the same site the prior is neutral, otherwise
-an earlier interval can only widen the new one. Native lower = min x 0.90, native upper = max x 1.3, provider
+Training and validation use the collecting fixture window with the observed categorical identities. Each group has
+12 fitting pairs and 18 independent validation pairs. Native lower = min x 0.90, native upper = max x 1.3, provider
 upper = max x 1.08 + 100 ms. The proposal axis gets the same 100 ms allowance. Other numerical workload axes span the
-fitting observations, cache residency included. Categorical axes must take a single value.
+fitting observations, cache residency included. Each categorical axis has one value in its window.
 
 Revision after round 9 (2026-11-30): cache residency was fixed to the site's admission range of 900000 to 1000000 ppm,
 which admitted residencies that no sample had measured; every routed sample of the earlier runs was at 1000000 ppm.
 It now spans the fitting observations like the other numerical axes, which can only narrow the windows.
 
-A form passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
+Revision for PQ-86 (2026-12-03): the groups were one per SQL form, measured on new backends only, and the provider
+folded its instance state into the physical shape. A repeated read in the same backend therefore missed every window.
+The provider now reports the instance class on its own axis, and each form has a group per class. Before training,
+check-lifecycle.sh runs the instance lifecycle controls with the fixture windows: 30 new backends each create and reuse
+an instance, replace it within the session, and run the replacement sequence with routing off, which must stay native
+and leave no instance. Every backend must exit cleanly.
+
+A group passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
 binomial) and both latency envelopes keep provider upper + 30 ms below native lower x 0.95.
 
-Confirmation then takes 12 untouched pairs per form at the held-out thresholds with the compiled windows. Every routed
+Confirmation then takes 12 untouched pairs per group at the held-out thresholds with the compiled windows. Every routed
 confirmation run must select DuckDB under the fitted profile, every pair must fall inside its intervals, and the
 one-sided 95 percent upper bound of the median paired completion ratio must be below 1. Finally an A/B/A replacement
 swaps in a provider whose only change is the attestation string. It must fall back to PostgreSQL with
 reason=calibration, while both controls select DuckDB.
+
+check-instances.sh runs after the confirmation report with the compiled windows. In one backend per SQL form, a new,
+a reused and a reinitialised instance must each select DuckDB under the window of its own class, with the same rows,
+types and SQLSTATE and the same plan fingerprint. A read with a changed DuckDB memory budget in between must fall
+back to PostgreSQL with a reason.
 
 check-gates.sh then runs gates.py on the confirmed binaries. One session must select DuckDB. With a second connected
 session the site reports two concurrent queries, outside every window, so 8 runs must fall back to PostgreSQL with

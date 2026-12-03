@@ -17,6 +17,12 @@ windows instead. Their latencies are not measurements.
   `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
   native startup cost, total cost and rows, fetch demand, invocation and output formats. pg_qi itself attaches no
   carrier to a plan whose native cost and rows are outside every window (`not_observed;reason=uncalibrated`).
+  Workload version 5 keeps the physical plan identity stable across instance
+  states and treats execution class as a distinct categorical axis.
+  `calibration.json` records separate verified windows for initial creation,
+  reuse and reinitialisation of the private instance for each SQL form. No window
+  holds the class of pg_duckdb's shared instance, so a read on it keeps the native
+  plan (`profile_unknown`).
 - `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a new measurement directory for the binaries installed in
   `PG_PREFIX`. Each attempt has its own benchmark database, provider variant and logs. A phase checks the prepared
   checksums before it runs and saves its own evidence. Start a new attempt with `prepare.sh` after a failure or after
@@ -26,10 +32,18 @@ windows instead. Their latencies are not measurements.
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
   The beta verifier reads the pair from the installed build manifest and checks
   their versions before preparing the site.
-- `run-all.sh` runs the chain that `fit-protocol.txt` describes: training and validation under `fixture-windows.h`,
-  `fit.py`, confirmation at held-out thresholds with the fitted windows, `report.py`, the A/B/A provider replacement
-  in `check-replacement.sh`, the runtime gates in `check-gates.sh` and the point reads in `point-reads.sh`.
-  `report.py` gives the Bind form's Parse on its own and added to completion, because that form parses its prepared
+- `run-all.sh` runs the chain that `fit-protocol.txt` describes: the instance lifecycle controls in
+  `check-lifecycle.sh`, training and validation under `fixture-windows.h`, `fit.py`, confirmation at held-out
+  thresholds with the fitted windows, `report.py`, the instance class check in `check-instances.sh`, the A/B/A
+  provider replacement in `check-replacement.sh`, the runtime gates in `check-gates.sh` and the point reads in
+  `point-reads.sh`.
+  `check-lifecycle.sh` runs `tests/phase7/select_carrier/qualified_instance_exit.py` in its `constant`, `replace`
+  and `native` modes, each with 30 new backends, and fails if any backend ends abnormally.
+  `check-instances.sh` runs `qualified_reuse.py` with the confirmed calibration. For each SQL form, a new, a reused
+  and a reinitialised private instance must select DuckDB under its own window, with the same rows, types and
+  SQLSTATE, and a changed DuckDB memory budget must fall back to PostgreSQL with a reason.
+  `report.py` gives first-row and completion latency for each form and instance
+  class. It reports the Bind form's Parse on its own and added to completion, because that form parses its prepared
   statement once per backend, before the measured interval. The gate checks also record, for the literal and the
   Bind, the PostgreSQL scan that pg_duckdb runs for DuckDB (`duckdb.log_pg_explain`), in `gates-report.json`.
 - `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`

@@ -14,7 +14,7 @@
 #define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.14"
 #define QI_SELECT_PROVIDER_VERSION 14U
 #define QI_SELECT_TRANSPORT_VERSION 2U
-#define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+#define QI_SELECT_PLAN_EVIDENCE_VERSION 3U
 #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
 
 /*
@@ -257,8 +257,10 @@ typedef struct QiSelectPlanEvidence
     unsigned int node_count;
     const QiSelectSourceEvidence *sources;
     unsigned int source_count;
-    /* Normalized operator payloads and relevant provider execution state. */
+    /* Normalized operator payloads at the physical plan boundary. */
     uint64 structure;
+    /* Nonzero runtime class in this provider's exact attestation namespace. */
+    uint64 execution_class;
 } QiSelectPlanEvidence;
 
 typedef struct QiSelectProvider QiSelectProvider;

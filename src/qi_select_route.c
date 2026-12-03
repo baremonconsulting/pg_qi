@@ -902,7 +902,7 @@ qi_select_plan_matches(const QiSelectCandidate *candidate)
     unsigned int i;
 
     if (evidence == NULL || evidence->version != QI_SELECT_PLAN_EVIDENCE_VERSION ||
-        evidence->plan_token != candidate->plan_token || evidence->structure == 0 ||
+        evidence->plan_token != candidate->plan_token || evidence->structure == 0 || evidence->execution_class == 0 ||
         !qi_select_build_named(evidence->provider_build) || !qi_select_build_named(evidence->attestation) ||
         strcmp(evidence->provider_build, candidate->provider->build) != 0 ||
         strcmp(evidence->attestation, candidate->provider->attestation) != 0 ||
@@ -1362,6 +1362,7 @@ qi_select_measure_workload(QiSelectProposal *proposal, const QiSelectCandidate *
     axis[QI_BENEFIT_NATIVE_STRUCTURE] = execution->native_structure;
     axis[QI_BENEFIT_PROVIDER_STRUCTURE] = qi_select_provider_structure(candidate);
     axis[QI_BENEFIT_OUTPUT_FORMATS] = request->context & (QI_SELECT_TEXT | QI_SELECT_BINARY);
+    axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = candidate->plan_evidence->execution_class;
     if (!execution->calibration->observe(execution->lease, candidate, workload, &runtime))
         return false;
     INSTR_TIME_SET_CURRENT(elapsed);

@@ -404,6 +404,16 @@ every SELECT keeps its native plan, and the receipt names the cause.
   workload has been measured, `workload` with the benefit axes in the order of
   `QiBenefitWorkloadAxis`.
 
+Workload version 5 carries separate identities for the provider's physical
+shape and execution class. The execution class is a categorical value in the
+provider build and attestation namespace. A measured provider can use
+different classes for initial allocation, reuse and replacement of a private
+instance. Each class requires its own calibrated interval on the exact stack.
+A class without a calibrated window keeps the native plan
+(`profile_unknown`), and a candidate without a class has no valid plan
+evidence. The `plan` fingerprint continues to identify the inspected
+candidate.
+
 The `reason` of a decision record is one of:
 
 - `selected`: a provider runs the statement.

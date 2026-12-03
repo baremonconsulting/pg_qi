@@ -91,6 +91,20 @@ check_calibrated_windows(void)
         evidence != NULL)
         return false;
     windows[0].upper[QI_BENEFIT_PROVIDER_STRUCTURE] = 1;
+    workload.axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 0;
+    if (qi_benefit_model_evaluate_windows(windows, 2, &workload, &evidence).reason != QI_BENEFIT_INPUT_INVALID)
+        return false;
+    workload.axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 2;
+    if (qi_benefit_model_evaluate_windows(windows, 2, &workload, &evidence).reason != QI_BENEFIT_PROFILE_UNKNOWN)
+        return false;
+    windows[0].lower[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 2;
+    windows[0].upper[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 2;
+    if (qi_benefit_model_evaluate_windows(windows, 2, &workload, &evidence).state != QI_BENEFIT_PASS ||
+        evidence != &windows[0])
+        return false;
+    windows[0].lower[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 1;
+    windows[0].upper[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 1;
+    workload.axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = 1;
     windows[0].upper[QI_BENEFIT_INVOCATION] = 3;
     workload.axis[QI_BENEFIT_INVOCATION] = 2;
     if (qi_benefit_model_evaluate_windows(windows, 2, &workload, &evidence).reason != QI_BENEFIT_PROFILE_UNKNOWN)

@@ -9,6 +9,7 @@ import tarfile
 from pathlib import Path
 from statistics import median
 
+from ..select_site.measurement_plan import PROFILE_SCHEMA
 from . import contract
 from .contract import ANALYTIC, MODES
 
@@ -54,8 +55,19 @@ def check_receipt(mode, clients, request, selected, calibration):
     if mode != "qualified" or request["kind"] not in ANALYTIC:
         return True, True
     form = request["kind"].split("_", 1)[1]
-    profile = calibration["profiles"][form]
     try:
+        profile_id = selected["profile"]
+        schema = calibration.get("schema")
+        if schema == PROFILE_SCHEMA:
+            profile = calibration["windows"][profile_id]
+            if profile["form"] != form:
+                return True, True
+            expected_profile = f"{form}-{profile['instance']}-{calibration['sample_sha256'][:16]}"
+        elif schema is None:
+            profile = calibration["profiles"][form]
+            expected_profile = f"{form}-{calibration['sample_sha256'][:16]}"
+        else:
+            return True, True
         workload = list(map(int, selected["workload"].split(",")))
         scans = int(selected["provider_scans"])
         sequence = int(selected["sequence"])
@@ -63,7 +75,7 @@ def check_receipt(mode, clients, request, selected, calibration):
     except (IndexError, KeyError, ValueError):
         return True, True
     proved = (
-        selected.get("profile") == f"{form}-{calibration['sample_sha256'][:16]}"
+        profile_id == expected_profile
         and selected.get("provider") == "pg_duckdb"
         and all(selected.get(field) == "pass" for field in ("eligible", "safe", "beneficial"))
         and selected.get("reason") == "selected"

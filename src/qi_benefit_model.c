@@ -204,6 +204,7 @@ qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int w
         workload->axis[QI_BENEFIT_CONCURRENT_QUERIES] == 0 ||
         workload->axis[QI_BENEFIT_NATIVE_STRUCTURE] == 0 ||
         workload->axis[QI_BENEFIT_PROVIDER_STRUCTURE] == 0 ||
+        workload->axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] == 0 ||
         workload->axis[QI_BENEFIT_RUNTIME_IDENTITY] == 0 ||
         workload->axis[QI_BENEFIT_CACHE_RESIDENT_PPM] > QI_BENEFIT_PPM)
         return qi_unknown(QI_BENEFIT_INPUT_INVALID);

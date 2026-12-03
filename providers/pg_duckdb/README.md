@@ -11,11 +11,16 @@ pg_duckdb 1.2.2.
   Patch 0043 declines a candidate when its storage proof would wait for a relation lock.
   Patch 0044 checks the TOAST reference against the bound heap before taking read locks.
   Patch 0045 documents the existing request, plan token and fingerprint requirements in the shared interface.
+  Patch 0046 reports optional qualified SELECT stage timings.
+  Patch 0047 reports the instance class (shared, new, reused or reinitialised private instance) apart from the
+  physical plan shape.
+  Patch 0048 destroys the private DuckDB instance in `on_proc_exit`, before the C library runs its thread-local and
+  static destructors. pg_duckdb's shared instance keeps its upstream lifecycle.
   The DuckDB submodule is unchanged: DuckDB v2.0.1, `8d78114e90a53823803660bf821f6073ac87da8c`.
 - Applied to v1.2.2, the series gives the tree pinned by `PG_DUCKDB_QUALIFIED_TREE` in
   [deps/pg_duckdb.env](../../deps/pg_duckdb.env). The public beta
   `v0.1.0-beta.1` uses tree `5337861dfac2c41db9d84de65d3abb982b34405a`.
-- The provider attests `pg_duckdb.local_select.34`. Its copy of the interface,
+- The provider attests `pg_duckdb.local_select.35`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's; the qualified suite checks this.
 
 ## Building it

@@ -611,7 +611,7 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     plan_evidence = (QiSelectPlanEvidence) {
         QI_SELECT_PLAN_EVIDENCE_VERSION, plan, alternate_provider.build, alternate_provider.attestation,
         nodes, node_count, alternate_missing_source_value ? &source : NULL,
-        alternate_missing_source_value ? 1 : 0, 1};
+        alternate_missing_source_value ? 1 : 0, 1, 1};
     candidate = (QiSelectCandidate) {
         .request = request, .provider = &alternate_provider, .plan_token = plan, .plan_fingerprint = 1,
         .proofs = QI_SELECT_REQUIRED_PROOFS,

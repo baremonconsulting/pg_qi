@@ -1,0 +1,93 @@
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Thu, 03 Dec 2026 11:08:48 +0000
+Subject: [PATCH] Attest provider instance class separately from plan shape
+
+Report initialization, reuse and replacement as categorical cost evidence
+alongside the invariant physical shape. Qualifying a plan still requires
+both observations on the actual candidate.
+
+---
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 9a45ce5..388ed04 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -14,7 +14,7 @@
+ #define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.14"
+ #define QI_SELECT_PROVIDER_VERSION 14U
+ #define QI_SELECT_TRANSPORT_VERSION 2U
+-#define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
++#define QI_SELECT_PLAN_EVIDENCE_VERSION 3U
+ #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
+ 
+ /*
+@@ -257,8 +257,10 @@ typedef struct QiSelectPlanEvidence
+     unsigned int node_count;
+     const QiSelectSourceEvidence *sources;
+     unsigned int source_count;
+-    /* Normalized operator payloads and relevant provider execution state. */
++    /* Normalized operator payloads at the physical plan boundary. */
+     uint64 structure;
++    /* Nonzero runtime class in this provider's exact attestation namespace. */
++    uint64 execution_class;
+ } QiSelectPlanEvidence;
+ 
+ typedef struct QiSelectProvider QiSelectProvider;
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 778de38..dbc554d 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -164,6 +164,7 @@ struct LocalReadPlanProof {
+ 	duckdb::vector<QiSelectPlanNode> nodes {};
+ 	duckdb::vector<QiSelectSourceEvidence> sources {};
+ 	uint64 structure = 0;
++	uint64 execution_class = 0;
+ 	uint64 result_rows_upper = 1;
+ 	uint64 scan_chunk_bytes = 0;
+ 	bool bounded_stream = true;
+@@ -1054,7 +1055,7 @@ RequiredTableFiltersMatch(const duckdb::TableFilterSet *expected, const duckdb::
+ 	return runtime_hints || after.empty();
+ }
+ 
+-enum class LocalReadStartup { SHARED, PRIVATE_NEW, PRIVATE_REUSED };
++enum class LocalReadStartup : uint64 { SHARED = 1, PRIVATE_NEW, PRIVATE_REUSED, PRIVATE_REINITIALIZED };
+ 
+ class LocalReadAdoption : public LocalReadPreviewContext {
+ public:
+@@ -1104,8 +1105,8 @@ public:
+ 			receipt.status = PGDUCKDB_LOCAL_READ_UNPROVED_SELECT;
+ 			Decline();
+ 		}
+-		actual.RecordStructure(static_cast<uint64>(startup));
+ 		physical.structure = actual.structure;
++		physical.execution_class = static_cast<uint64>(startup);
+ 		AttestOutputTransport(query, bound_slots, candidate, selected_scans, actual, receipt, transport);
+ 		if (!receipt.transport_attested) {
+ 			Decline();
+@@ -1409,9 +1410,9 @@ LocalReadColdDatabase(LocalReadStartup &startup) {
+ 	duckdb::StorageExtension::Register(settings, "pgduckdb", duckdb::make_shared_ptr<PostgresStorageExtension>());
+ 	duckdb::Connection attach(*database);
+ 	DuckDBQueryOrThrow(attach, "ATTACH DATABASE ':memory:' AS pgduckdb (TYPE pgduckdb)");
++	startup = local ? LocalReadStartup::PRIVATE_REINITIALIZED : LocalReadStartup::PRIVATE_NEW;
+ 	local = std::move(database);
+ 	memory_mb = duckdb_maximum_memory;
+-	startup = LocalReadStartup::PRIVATE_NEW;
+ 	return local.get();
+ }
+ 
+@@ -2545,6 +2546,7 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+ 	    QI_SELECT_PLAN_EVIDENCE_VERSION, &plan, approval.provider.build, approval.provider.attestation,
+ 	    physical.nodes.data(), static_cast<unsigned int>(physical.nodes.size()),
+ 	    physical.sources.data(), static_cast<unsigned int>(physical.sources.size()), physical.structure,
++	    physical.execution_class,
+ 	};
+ 	const QiSelectCandidate candidate = {
+ 	    &request, &approval.provider, &plan, fingerprint ? fingerprint : 1,
+@@ -2700,7 +2702,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.34", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.35", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};

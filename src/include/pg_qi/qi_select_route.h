@@ -13,7 +13,7 @@
 #include "utils/portal.h"
 
 #define QI_SELECT_CALIBRATIONS_SLOT "pg_qi.select_calibrations.8"
-#define QI_SELECT_CALIBRATION_VERSION 8U
+#define QI_SELECT_CALIBRATION_VERSION 9U
 
 typedef struct QiSelectRuntimeMeasurements
 {

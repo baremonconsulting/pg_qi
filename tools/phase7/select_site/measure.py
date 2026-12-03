@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import CONFIRMATION_VALUES, FORMS, LANES, confirmation_plan, plan_pairs
+from measurement_plan import CONFIRMATION_VALUES, FORMS, INSTANCES, LANES, instance_confirmation_plan, instance_plan
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
 AGGREGATES = {
@@ -33,7 +33,7 @@ def choose_lane(wire, lane):
     query(wire, "SET pg_qi.routing_mode = " + ("qualified" if lane == "adopt" else "off"))
 
 
-def run(wire, form, lane, value):
+def run(wire, form, lane, value, allow_native=False):
     choose_lane(wire, lane)
     if form == "literal":
         request = sql(SUBJECT + str(value))
@@ -62,10 +62,11 @@ def run(wire, form, lane, value):
     witness = "PostgreSQL with routing disabled"
     if lane == "adopt":
         witness = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
-        assert "engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1" in witness, witness
-        assert ";workload=" in witness, witness
-        cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
-        assert cache_ppm >= 900000, cache_ppm
+        if not (allow_native and "engine=postgresql" in witness):
+            assert "engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1" in witness, witness
+            assert ";workload=" in witness, witness
+            cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
+            assert cache_ppm >= 900000, cache_ppm
     return {
         "cache_ppm": cache_ppm,
         "input": value,
@@ -78,6 +79,20 @@ def run(wire, form, lane, value):
     }
 
 
+def condition_instance(wire, instance, form, lane, value):
+    if instance == "fresh":
+        return None
+    if instance == "reused":
+        return run(wire, form, lane, value)["witness"]
+    # A different budget creates a private instance before the primary scope is restored.
+    budget = int(one_value(wire, "SHOW duckdb.max_memory").removesuffix(b"MB"))
+    assert budget > 1
+    query(wire, f"SET duckdb.max_memory = {budget - 1}")
+    staged = run(wire, form, lane, value, allow_native=True)
+    query(wire, f"SET duckdb.max_memory = {budget}")
+    return staged["witness"]
+
+
 directory = Path(sys.argv[1])
 data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
@@ -85,12 +100,12 @@ page_buffer = bytearray(4 * 1024 * 1024)
 
 if len(sys.argv) > 3 and sys.argv[3] == "confirmation":
     values = CONFIRMATION_VALUES
-    plan = confirmation_plan()
+    plan = instance_confirmation_plan()
 else:
     # Training and validation share these thresholds.
     values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
-    plan = plan_pairs(values, int(os.getenv("PGQI_MEASURE_REPEATS", "11")),
-                      random.Random(int(os.getenv("PGQI_MEASURE_SEED", "451016"))))
+    plan = instance_plan(values, int(os.getenv("PGQI_MEASURE_REPEATS", "11")),
+                         random.Random(int(os.getenv("PGQI_MEASURE_SEED", "451016"))))
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
@@ -107,7 +122,7 @@ with connect(directory / "socket") as wire:
     reference = {value: native_plan(wire, value) for value in values}
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
-for block, (form, value, lanes) in enumerate(plan):
+for block, (instance, form, value, lanes) in enumerate(plan):
     measurements = []
     for lane in lanes:
         # Hold the OS cache cohort constant while initialising a fresh backend.
@@ -125,8 +140,11 @@ for block, (form, value, lanes) in enumerate(plan):
                 start = perf_counter_ns()
                 checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
                 parse_ms = (perf_counter_ns() - start) / 1e6
+            conditioning = condition_instance(wire, instance, form, lane, value)
             sample = run(wire, form, lane, value)
             sample["parse_ms"] = parse_ms
+            sample["instance"] = instance
+            sample["conditioning"] = conditioning
             measurements.append(sample)
     assert len({tuple(sample["result"]) for sample in measurements}) == 1, measurements
     for sample in measurements:
@@ -136,9 +154,10 @@ for block, (form, value, lanes) in enumerate(plan):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for form in FORMS:
-    for lane in LANES:
-        subset = [sample for sample in samples if sample["form"] == form and sample["lane"] == lane]
-        print(form, lane, len(subset),
-              f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
-              f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)
+for instance in INSTANCES:
+    for form in FORMS:
+        for lane in LANES:
+            subset = [row for row in samples if (row["instance"], row["form"], row["lane"]) == (instance, form, lane)]
+            print(instance, form, lane, len(subset),
+                  f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
+                  f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)

@@ -94,7 +94,7 @@ typedef struct QiBenefitEnvelope
     QiBenefitLatencyBounds partial;
 } QiBenefitEnvelope;
 
-#define QI_BENEFIT_WORKLOAD_VERSION 4U
+#define QI_BENEFIT_WORKLOAD_VERSION 5U
 #define QI_BENEFIT_MIN_COVERAGE_PPM 800000U
 #define QI_BENEFIT_MIN_CONFIDENCE_PPM 900000U
 
@@ -121,6 +121,7 @@ typedef enum QiBenefitWorkloadAxis
     QI_BENEFIT_PROVIDER_STRUCTURE,
     QI_BENEFIT_RUNTIME_IDENTITY,
     QI_BENEFIT_OUTPUT_FORMATS,
+    QI_BENEFIT_PROVIDER_EXECUTION_CLASS,
     QI_BENEFIT_AXIS_COUNT
 } QiBenefitWorkloadAxis;
 
@@ -128,7 +129,7 @@ static inline bool
 qi_benefit_axis_is_categorical(unsigned int axis)
 {
     return axis == QI_BENEFIT_DELIVERY || axis == QI_BENEFIT_INVOCATION ||
-        (axis >= QI_BENEFIT_NATIVE_STRUCTURE && axis <= QI_BENEFIT_OUTPUT_FORMATS);
+        (axis >= QI_BENEFIT_NATIVE_STRUCTURE && axis <= QI_BENEFIT_PROVIDER_EXECUTION_CLASS);
 }
 
 typedef struct QiBenefitWorkload
