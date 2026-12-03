@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Reconcile the approved pilot matrix and report its observed gates."""
+
+import argparse
+import collections
+import json
+import math
+import tarfile
+from pathlib import Path
+from statistics import median
+
+from . import contract
+from .contract import ANALYTIC, MODES
+
+
+def percentile(rows, metric, fraction):
+    values = sorted(row[metric] for row in rows if row[metric] is not None)
+    if not values:
+        return None
+    return values[math.ceil(fraction * len(values)) - 1]
+
+
+def status(condition, complete=True):
+    return ("PASS" if condition else "FAIL") if complete else "NOT_RUN"
+
+
+def within_overhead(reference, actual, percent, absolute):
+    delta = actual - reference
+    return delta <= absolute and 100 * delta <= percent * reference
+
+
+def pair_bound(ratios):
+    if len(ratios) != contract.BLOCKS_PER_CELL:
+        return None
+    # Tenth order statistic of 12 independent paired block ratios.
+    return sorted(ratios)[9]
+
+
+def receipt_fields(raw):
+    fields = {}
+    for token in raw.split(";"):
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        if key in fields:
+            raise ValueError(f"duplicate execution receipt field: {key}")
+        fields[key] = value
+    return fields
+
+
+def check_receipt(mode, clients, request, selected, calibration):
+    if selected.get("engine") != "duckdb":
+        return False, selected.get("engine") not in (None, "postgresql")
+    if mode != "qualified" or request["kind"] not in ANALYTIC:
+        return True, True
+    form = request["kind"].split("_", 1)[1]
+    profile = calibration["profiles"][form]
+    try:
+        workload = list(map(int, selected["workload"].split(",")))
+        scans = int(selected["provider_scans"])
+        sequence = int(selected["sequence"])
+        concurrent = workload[calibration["axes"].index("concurrent_queries")]
+    except (IndexError, KeyError, ValueError):
+        return True, True
+    proved = (
+        selected.get("profile") == f"{form}-{calibration['sample_sha256'][:16]}"
+        and selected.get("provider") == "pg_duckdb"
+        and all(selected.get(field) == "pass" for field in ("eligible", "safe", "beneficial"))
+        and selected.get("reason") == "selected"
+        and scans >= 1 and sequence > 0 and concurrent == clients
+        and len(workload) == len(profile["lower"]) == len(profile["upper"])
+        and all(low <= measured <= high for low, measured, high in zip(profile["lower"], workload, profile["upper"]))
+    )
+    return True, not proved
+
+
+def cancellation_status(controls):
+    jobs = controls.get("cancellations", [])
+    if any(job["status"] not in ("PASS", "FAIL", "NOT_RUN") for job in jobs):
+        raise ValueError("invalid cancellation control status")
+    if any(job["status"] == "FAIL" for job in jobs):
+        return "FAIL"
+    if len(jobs) != 12 or any(job["status"] == "NOT_RUN" for job in jobs):
+        return "NOT_RUN"
+    times = sorted(job["elapsed_ms"] for job in jobs)
+    return status(all(job["delegated_scan"] is True and job["sent"] is True and job["session_recovered"] is True
+                      and job["sqlstate"] == "57014" for job in jobs)
+                  and all(math.isfinite(value) for value in times)
+                  and 0 <= times[0] and times[-1] <= 1000 and times[math.ceil(.95 * len(times)) - 1] <= 250)
+
+
+def stop_status(controls):
+    observation = controls.get("stop", {})
+    outcome = observation.get("status", "NOT_RUN")
+    if outcome in ("FAIL", "NOT_RUN"):
+        return outcome
+    if outcome != "PASS":
+        raise ValueError("invalid STOP control status")
+    restored = observation["restored"]
+    return status(0 <= observation["elapsed_seconds"] <= 60
+                  and all(observation[flag] is True for flag in (
+                      "accepted_portal", "portal_closed", "awaiting_bind", "stack_identity_matches"))
+                  and observation["native_restore"]["engine"] == "postgresql"
+                  and restored["engine"] == "duckdb" and int(restored["provider_scans"]) >= 1)
+
+
+def summarize(corpus, observed, calibration, controls, identity=None):
+    visits = contract.validate_visits(corpus, observed, identity)
+
+    effects = collections.defaultdict(list)
+    errors = collections.Counter()
+    refusals = collections.Counter()
+    engagements = collections.Counter()
+    false_accepts = parity_failures = delegates = warm_controls = missing_receipts = 0
+    postgres_with_scans = 0
+    memory_peak = max_rss = max_wchar = 0
+    largest_spill_grant = 0
+    warm_ratios = []
+    for block in corpus["blocks"]:
+        clients, cache, index = (block[field] for field in ("clients", "cache", "index"))
+        baseline = visits.get((clients, cache, index, "postgresql"))
+        control = baseline["requests"] if baseline else None
+        for mode in MODES:
+            visit = visits.get((clients, cache, index, mode))
+            if visit is None:
+                continue
+            residency = visit["cache_prepared_ppm"]
+            if not (residency >= 900000 if cache == "warm" else 500000 <= residency < 900000):
+                raise ValueError(f"wrong cache cohort in {clients}/{cache}/{index}/{mode}")
+            memory_peak = max(memory_peak, visit["memory_peak_bytes"])
+            max_rss = max([max_rss, *(p["rss_hwm_kib"] for p in visit["backend_observations"])])
+            max_wchar = max([max_wchar, *(p["wchar"] for p in visit["backend_observations"])])
+            rows = visit["requests"]
+            if len(visit["backend_observations"]) != clients:
+                raise ValueError(f"wrong backend count in {clients}/{cache}/{index}/{mode}")
+            effects[clients, cache, mode].append(rows)
+            sequences = {}
+            for i, row in enumerate(rows):
+                if row["completion_ns"] != row["end_ns"] - row["start_ns"] or row["completion_ns"] <= 0:
+                    raise ValueError(f"invalid request timestamps in {clients}/{cache}/{index}/{mode}/{i}")
+                if row["sqlstate"] != "00000":
+                    errors[mode, row["sqlstate"]] += 1
+                if control is not None and mode != "postgresql":
+                    fields = ("row_count", "rows_sha256", "types", "sqlstate", "transaction")
+                    if any(row[field] != control[i][field] for field in fields):
+                        parity_failures += 1
+                evidence = receipt_fields(row.get("receipt", ""))
+                if "sequence" in evidence:
+                    sequence = int(evidence["sequence"])
+                    if sequence <= sequences.get(row["worker"], 0):
+                        raise ValueError(f"stale execution receipt in {clients}/{cache}/{index}/{mode}/{i}")
+                    sequences[row["worker"]] = sequence
+                if mode == "qualified" and evidence.get("engine") not in ("postgresql", "duckdb"):
+                    missing_receipts += 1
+                delegated, false = check_receipt(mode, clients, row, evidence, calibration)
+                false_accepts += false
+                if delegated:
+                    engagements[clients, cache, row["kind"]] += 1
+                    if not false:
+                        workload = evidence["workload"].split(",")
+                        largest_spill_grant = max(largest_spill_grant, int(workload[calibration["axes"].index("spill_bytes")]))
+                elif evidence.get("provider_scans", "0") != "0":
+                    postgres_with_scans += 1
+                if mode == "qualified" and not delegated:
+                    refusals[clients, cache, row["kind"], evidence.get("reason", "unknown")] += 1
+                if mode == "qualified" and clients == 1 and cache == "warm" and row["kind"] in ANALYTIC:
+                    warm_controls += 1
+                    delegates += delegated
+            if mode == "qualified" and clients == 1 and cache == "warm" and control is not None:
+                selected = median(row["completion_ns"] for row in rows if row["kind"] in ANALYTIC)
+                native = median(row["completion_ns"] for row in control if row["kind"] in ANALYTIC)
+                warm_ratios.append(selected / native)
+
+    cells = {}
+    exceeded = False
+    for (clients, cache, mode), blocks in sorted(effects.items()):
+        rows = [row for block in blocks for row in block]
+        short = [row for row in rows if row["kind"] not in ANALYTIC]
+        p95 = percentile(short, "completion_ns", .95)
+        p99 = percentile(short, "completion_ns", .99)
+        duration_ns = sum(max(row["end_ns"] for row in block) - min(row["start_ns"] for row in block)
+                          for block in blocks)
+        cell = {
+            "blocks": len(blocks), "requests": len(rows),
+            "successful_per_second": sum(row["sqlstate"] == "00000" for row in rows) * 1e9 / duration_ns,
+            "short_p95_ns": p95, "short_p99_ns": p99,
+            "per_shape": {
+                kind: {
+                    "first_row_p50_ns": percentile(group, "first_row_ns", .5),
+                    "completion_p95_ns": percentile(group, "completion_ns", .95),
+                    "completion_p99_ns": percentile(group, "completion_ns", .99),
+                }
+                for kind in sorted({row["kind"] for row in rows})
+                for group in [[row for row in rows if row["kind"] == kind]]
+            },
+        }
+        native_blocks = effects.get((clients, cache, "postgresql"), [])
+        if mode != "postgresql":
+            native_short = [row for block in native_blocks for row in block if row["kind"] not in ANALYTIC]
+            for name, actual, fraction, percent, absolute in (
+                ("p95", p95, .95, 15, 25000), ("p99", p99, .99, 20, 50000),
+            ):
+                reference = percentile(native_short, "completion_ns", fraction)
+                delta = actual - reference
+                passed = within_overhead(reference, actual, percent, absolute)
+                cell[name + "_overhead"] = {"reference_ns": reference, "delta_ns": delta, "status": status(passed)}
+                exceeded |= not passed
+        cells[f"{clients}/{cache}/{mode}"] = cell
+
+    ratio_bound = pair_bound(warm_ratios)
+    spill_max = contract.SPILL_MAX_MIB * 1024 ** 2
+    # PostgreSQL itself may spill on a native fallback. In that case the
+    # backend total cannot identify DuckDB's writes, so require a separate bound.
+    isolated_spill = controls.get("spill_isolation_verified") is True
+    if isolated_spill:
+        source = controls["spill_source"]
+        writes = controls["stop"].get("all_writes_during_isolated_qualified_read", {})
+        isolated_spill = (source["provider_tree_matches"] and source["verified"]
+                          and set(writes) == {"literal", "bind"}
+                          and all(0 <= count <= spill_max for count in writes.values())
+                          and largest_spill_grant == 0
+                          and not (postgres_with_scans or false_accepts))
+    gates = {
+        "matrix": "PASS", "result_type_sqlstate_parity": status(parity_failures == 0),
+        "read_outcomes": status(not errors),
+        "routing_receipt_coverage": status(missing_receipts == 0),
+        "false_accepts": status(false_accepts == 0),
+        "native_short_read_latency": status(not exceeded),
+        "postgresql_memory": status(memory_peak <= contract.MEMORY_MAX),
+        "duckdb_resident_upper_bound": status(True, max_rss <= contract.DUCKDB_MAX_MIB * 1024),
+        "duckdb_spill_write_observation": (
+            status(largest_spill_grant <= spill_max, largest_spill_grant > spill_max
+                   or isolated_spill or max_wchar <= spill_max)
+        ),
+        "analytic_delegation_rate": status(2 * delegates >= warm_controls, warm_controls == 120),
+        "analytic_paired_completion": status(ratio_bound is not None and ratio_bound < 1, ratio_bound is not None),
+        "cancellation": cancellation_status(controls), "stop_restore": stop_status(controls),
+    }
+    overall = "FAIL" if "FAIL" in gates.values() else "NOT_RUN" if "NOT_RUN" in gates.values() else "PASS"
+    return {
+        "status": overall, "gates": gates, "completed_visits": len(visits), "expected_visits": len(visits),
+        "cells": cells, "warm_analytic_selected": delegates, "warm_analytic_controls_observed": warm_controls,
+        "upper_95pct_paired_ratio": ratio_bound, "parity_failures": parity_failures, "unexpected_delegations": false_accepts,
+        "errors": {f"{mode}/{state}": count for (mode, state), count in errors.items()},
+        "refusals": {f"{clients}/{cache}/{kind}/{reason}": count for (clients, cache, kind, reason), count in refusals.items()},
+        "duckdb_selections": {f"{clients}/{cache}/{kind}": count for (clients, cache, kind), count in engagements.items()},
+        "postgresql_results_after_provider_scan": postgres_with_scans, "missing_qualified_receipts": missing_receipts,
+        "duckdb_maximum_declared_spill_bytes": largest_spill_grant,
+        "memory_peak_bytes": memory_peak, "maximum_backend_rss_kib": max_rss, "maximum_backend_wchar": max_wchar,
+    }
+
+
+def archive_report(path, expected_sha256):
+    if contract.file_sha256(path) != expected_sha256:
+        raise ValueError("archived evidence checksum does not match")
+    with tarfile.open(path, "r:gz") as archive:
+        def read(suffix):
+            members = [member for member in archive.getmembers()
+                       if member.name.endswith(suffix) and member.isfile()]
+            if len(members) != 1:
+                raise ValueError(f"missing or duplicate archived member: {suffix}")
+            with archive.extractfile(members[0]) as stream:
+                return stream.read()
+
+        corpus = json.loads(read("frozen/corpus.json"))
+        first = read("confirmation.jsonl")
+        resume = read("/resume/suffix.jsonl")
+        if first.count(b"\n") != 101 or resume.count(b"\n") != 91:
+            raise ValueError("unexpected archived confirmation split")
+        if first + resume != read("/resume/combined.jsonl"):
+            raise ValueError("combined observations differ from the original and the resumed suffix")
+        observed = contract.load_jsonl(first) + contract.load_jsonl(resume)
+        calibration = json.loads(read("/calibration-used.json"))
+        controls = json.loads(read("/controls.json"))
+    return summarize(corpus, observed, calibration, controls)
+
+
+def sealed_report(directory, expected_sha256):
+    seal = directory / "seal.json"
+    if contract.file_sha256(seal) != expected_sha256:
+        raise ValueError("run seal checksum does not match")
+    files = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl", "controls.json")
+    contract.check_seal(directory, json.loads(seal.read_text()), files)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if (manifest["schema"] != contract.RUN_SCHEMA or manifest["purpose"] != "confirmation"
+            or contract.file_sha256(directory / "corpus.json") != manifest["corpus"]
+            or contract.file_sha256(directory / "calibration.json") != manifest["calibration"]):
+        raise ValueError("sealed inputs differ from the run manifest")
+    report = summarize(
+        json.loads((directory / "corpus.json").read_text()),
+        contract.load_jsonl((directory / "visits.jsonl").read_bytes()),
+        json.loads((directory / "calibration.json").read_text()),
+        json.loads((directory / "controls.json").read_text()),
+        contract.object_sha256(manifest),
+    )
+    report["run_manifest"] = manifest
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command, desc in (("archive", "replay historical pinned evidence"), ("run", "verify a sealed run")):
+        input_parser = sub.add_parser(command, help=desc)
+        input_parser.add_argument("input", type=Path)
+        input_parser.add_argument("sha256", help="previously recorded archive or seal digest")
+    args = parser.parse_args()
+    operation = archive_report if args.command == "archive" else sealed_report
+    try:
+        result = operation(args.input, args.sha256)
+    except (KeyError, OSError, TypeError, ValueError, tarfile.TarError) as error:
+        parser.exit(2, f"{parser.prog}: {error}\n")
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0 if result["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
