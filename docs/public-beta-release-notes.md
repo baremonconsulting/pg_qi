@@ -1,11 +1,11 @@
 # Public technical beta release notes
 
-The proposed source release is `v0.1.0-beta.1`. Its target is isolated
+The source release `v0.1.0-beta.1` was published on 3 December 2026. Its target is isolated
 evaluation on Linux x86_64 with PostgreSQL 18.7, the pinned patched
 pg_duckdb 1.2.2 provider and DuckDB 2.0.1. The source commit and checksums
 in the release evidence identify the build. PostgreSQL reports SQL
 extension version `0.0.1`.
-[Build and operate the beta](public-beta.md) · [Source and notices](public-beta-distribution.md)
+[Release](https://github.com/baremonconsulting/pg_qi/releases/tag/v0.1.0-beta.1) · [Verify and build the source archive](public-beta.md) · [Qualification evidence](public-beta-evidence.md) · [Source and notices](public-beta-distribution.md)
 
 ## What to evaluate
 
@@ -15,7 +15,8 @@ extension version `0.0.1`.
 - The qualified receipt records the engine, reason and provider scan count.
   PostgreSQL keeps the read when capability, snapshot, capacity or
   calibrated benefit is unproved. Use receipt version 1 for automated
-  interpretation alongside the documented fields and reasons.
+  interpretation alongside the documented fields and reasons. The
+  observational `decision_snapshot` record uses V3.
 - The measured reference site covers one fully cached, read-only workload
   with a literal and a custom typed Bind, materialised results and text
   output. Use the paired timings and uncertainty bound from the report

@@ -9,7 +9,10 @@
 - [Upgrade, STOP and restore](public-beta-rollback.md) covers configuration
   preflight, prepared plans, open portals and full-stack recovery.
 - [Source distribution](public-beta-distribution.md), [release notes](public-beta-release-notes.md)
-  and [support](public-beta-support.md) cover the proposed beta and reporting.
+  and [support](public-beta-support.md) cover the released beta and reporting.
+- [Public beta evidence](public-beta-evidence.md) links the released archive,
+  checksums and run results. The [release procedure](releasing-public-beta.md)
+  describes qualification and independent review for the next prerelease.
 - [Known issues](../README.md#known-issues) describes current provider
   limitations, including disk spill.
 - [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) records the

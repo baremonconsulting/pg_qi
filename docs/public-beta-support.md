@@ -27,4 +27,4 @@ and any outstanding findings. Check the private reporting route from a
 tester's perspective and confirm that the intended maintainers can receive
 and review it. Review the final text and attachments before any public
 disclosure.
-[STOP and restore](public-beta-rollback.md) · [Distribution](public-beta-distribution.md)
+[STOP and restore](public-beta-rollback.md) · [Distribution](public-beta-distribution.md) · [Qualification checklist](releasing-public-beta.md#review-the-operator-path)

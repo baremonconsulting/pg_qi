@@ -6,11 +6,11 @@
 `pg_qi` is a PostgreSQL execution-policy extension for safe and explainable query-engine selection, initially targeting [`pg_duckdb`](https://github.com/duckdb/pg_duckdb).
 
 > [!IMPORTANT]
-> The **public technical beta candidate** targets isolated evaluation on
+> The **public technical beta `v0.1.0-beta.1`** targets isolated evaluation on
 > Linux x86_64 with PostgreSQL 18.7 and the pinned patched pg_duckdb provider.
 > Routing defaults to `off`. The beta uses `qualified` routing, which checks
 > provider capabilities, correctness and measured benefit for each execution.
-> [Build, qualify and operate the beta](docs/public-beta.md)
+> [Release](https://github.com/baremonconsulting/pg_qi/releases/tag/v0.1.0-beta.1) · [Verify and build the source archive](docs/public-beta.md) · [Qualification evidence](docs/public-beta-evidence.md)
 
 Find installation, operations, design and evidence in the
 [documentation index](docs/README.md).
