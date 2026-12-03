@@ -53,6 +53,12 @@ uses separate inputs outside confirmation and requires matched rows,
 metadata and SQLSTATE plus a real DuckDB receipt. It cannot satisfy the
 confirmation gate.
 
+For stage attribution run the smoke again in a separate output directory
+with `--smoke --stage-timings`. Its sealed evidence joins client first-row
+and completion times to the same backend's V1 execution sequence. It
+reports the residual between the client clock and the observed planner and
+executor intervals. The individual provider intervals can overlap.
+
 ## Final candidate and resume
 
 Run confirmation only against a frozen final candidate with a fresh

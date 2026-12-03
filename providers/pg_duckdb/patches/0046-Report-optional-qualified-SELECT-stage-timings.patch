@@ -1,0 +1,180 @@
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Thu, 03 Dec 2026 09:44:07 +0000
+Subject: [PATCH] Report optional qualified SELECT stage timings
+
+Use a separate diagnostic rendezvous for phase durations. The timing
+boundaries leave plan attestation and delivery decisions unchanged.
+
+---
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index a68bea1..9a45ce5 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -118,6 +118,23 @@ typedef struct QiSelectRequest
+     bool formats_can_change;
+ } QiSelectRequest;
+ 
++/* Optional diagnostic callbacks, independent of the provider/witness ABI. */
++#define QI_SELECT_STAGE_RENDEZVOUS "pg_qi.select_stage_timing.v1"
++
++typedef enum QiSelectStage
++{
++    QI_SELECT_STAGE_TRANSPORT,
++    QI_SELECT_STAGE_PROVIDER,
++    QI_SELECT_STAGE_MATERIALISE,
++    QI_SELECT_STAGE_COUNT
++} QiSelectStage;
++
++typedef struct QiSelectStageHooks
++{
++    uint64 (*clock_ns)(void);
++    void (*observe)(QiSelectStage stage, uint64 elapsed_ns);
++} QiSelectStageHooks;
++
+ typedef struct QiSelectColumn
+ {
+     Oid type;
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 1377b59..778de38 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -123,6 +123,35 @@ namespace pgduckdb {
+ 
+ bool LocalReadNativePlanner(planner_hook_type downstream);
+ 
++static void **local_stage_timing_slot = nullptr;
++
++static const QiSelectStageHooks *
++LocalReadStageHooks() {
++	return local_stage_timing_slot ? static_cast<const QiSelectStageHooks *>(*local_stage_timing_slot) : nullptr;
++}
++
++class LocalReadStageTimer {
++public:
++	explicit LocalReadStageTimer(QiSelectStage stage, bool qualified = true)
++	    : hooks(qualified ? LocalReadStageHooks() : nullptr), stage(stage),
++	      started(hooks ? hooks->clock_ns() : 0) {}
++
++	~LocalReadStageTimer() {
++		if (hooks) {
++			const uint64 elapsed = hooks->clock_ns() - started;
++			hooks->observe(stage, elapsed);
++			if (stage == QI_SELECT_STAGE_MATERIALISE) {
++				hooks->observe(QI_SELECT_STAGE_PROVIDER, elapsed);
++			}
++		}
++	}
++
++private:
++	const QiSelectStageHooks *hooks;
++	QiSelectStage stage;
++	uint64 started;
++};
++
+ struct LocalReadTransportProof {
+ 	duckdb::vector<QiSelectTransportRecord> records {};
+ 	unsigned int value_count = 0;
+@@ -1133,6 +1162,7 @@ public:
+ 	PgDuckdbLocalReadProbeResult receipt {};
+ 	duckdb::vector<duckdb::LogicalType> types {};
+ 	const void *plan_token = nullptr;
++	uint64 execution_started_ns = 0;
+ 
+ private:
+ 	[[noreturn]] void Decline() {
+@@ -1558,7 +1588,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		return nullptr;
+ 	}
+ 	duckdb::vector<duckdb::Value> bound_slots;
+-	auto statement = ParseLocalRead(query, values, *output, bound_slots);
++	auto statement = [&] {
++		LocalReadStageTimer timing(QI_SELECT_STAGE_TRANSPORT, qualified);
++		return ParseLocalRead(query, values, *output, bound_slots);
++	}();
+ 	if (!statement) {
+ 		return nullptr;
+ 	}
+@@ -1589,9 +1622,15 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	                                                       std::move(native_proof), qualified, startup);
+ 	context.registered_state->Insert(LOCAL_READ_PREVIEW_CONTEXT, choice);
+ 	auto &config = duckdb::ClientConfig::GetConfig(context);
+-	config.get_result_collector = [choice, vote, argument](duckdb::ClientContext &ctx,
+-	                                                      duckdb::PreparedStatementData &candidate) {
+-		return choice->Choose(ctx, candidate, vote, argument);
++	const auto *stage_hooks = qualified ? LocalReadStageHooks() : nullptr;
++	config.get_result_collector = [choice, vote, argument, stage_hooks](
++	    duckdb::ClientContext &ctx, duckdb::PreparedStatementData &candidate) {
++		auto collector = choice->Choose(ctx, candidate, vote, argument);
++		if (stage_hooks) {
++			// The approved collector is the boundary between plan proof and execution.
++			choice->execution_started_ns = stage_hooks->clock_ns();
++		}
++		return collector;
+ 	};
+ 	const auto copy_receipt = [&] {
+ 		*output = choice->receipt;
+@@ -1620,6 +1659,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	local_read_spill_blocked = false;
+ 	try {
+ 		cursor->result = connection->Submit(std::move(statement));
++		if (stage_hooks && choice->execution_started_ns != 0) {
++			const uint64 elapsed = stage_hooks->clock_ns() - choice->execution_started_ns;
++			stage_hooks->observe(QI_SELECT_STAGE_PROVIDER, elapsed);
++		}
+ 		config.get_result_collector = nullptr;
+ 		copy_receipt();
+ 		if (LocalReadInterruptPending()) {
+@@ -1648,6 +1691,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			cursor->scan_owner = CurrentResourceOwner;
+ 			cursor->decision = choice;
+ 		} else {
++			LocalReadStageTimer timing(QI_SELECT_STAGE_MATERIALISE, qualified);
+ 			cursor->result->Materialize();
+ 			bool finished = false;
+ 			while (!LocalReadInterruptPending()) {
+@@ -1790,6 +1834,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 			LocalReadScanScope scope(*cursor);
+ 			try {
+ 				LocalReadDuckdbCall call;
++				LocalReadStageTimer timing(QI_SELECT_STAGE_PROVIDER);
+ 				cursor->chunk = cursor->stream->Fetch();
+ 			} catch (const duckdb::InterruptException &) {
+ 				if (!LocalReadInterruptPending()) {
+@@ -1805,6 +1850,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 			}
+ 			cursor->decision->CheckScanCleanup();
+ 		} else {
++			LocalReadStageTimer timing(QI_SELECT_STAGE_TRANSPORT);
+ 			cursor->chunk = cursor->result->Fetch();
+ 		}
+ 		cursor->row = 0;
+@@ -1815,6 +1861,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 	if (cursor->chunk->ColumnCount() != static_cast<duckdb::idx_t>(slot->tts_tupleDescriptor->natts)) {
+ 		throw duckdb::InvalidInputException("pg_duckdb local read cursor and slot have different widths");
+ 	}
++	LocalReadStageTimer timing(QI_SELECT_STAGE_TRANSPORT);
+ 	for (duckdb::idx_t column = 0; column < cursor->chunk->ColumnCount(); column++) {
+ 		const auto *attribute = TupleDescAttr(slot->tts_tupleDescriptor, column);
+ 		const auto &destination = cursor->destination[column];
+@@ -2564,8 +2611,11 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	receipt->refusal = QI_SELECT_REFUSAL_BINDING;
+ 	auto &provider = QualifiedReadProvider();
+ 	LocalReadBindings bindings = {request->executor->params, QualifiedOperationModules(provider)};
+-	auto *query = reinterpret_cast<Query *>(BindLocalReadQuery(
+-	    reinterpret_cast<Node *>(const_cast<Query *>(original)), &bindings));
++	auto *query = [&] {
++		LocalReadStageTimer timing(QI_SELECT_STAGE_TRANSPORT);
++		return reinterpret_cast<Query *>(BindLocalReadQuery(
++		    reinterpret_cast<Node *>(const_cast<Query *>(original)), &bindings));
++	}();
+ 	if (bindings.refused) {
+ 		return nullptr;
+ 	}
+@@ -2684,6 +2734,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
+ 	    sizeof(PgDuckdbLocalReadProbeResult),
+ 	    &catalog,
+ 	};
++	pgduckdb::local_stage_timing_slot = find_rendezvous_variable(QI_SELECT_STAGE_RENDEZVOUS);
+ 	*find_rendezvous_variable(PGDUCKDB_LOCAL_READ_PROBE_SLOT) = &probe;
+ 	*find_rendezvous_variable(PGDUCKDB_LOCAL_TYPES_SLOT) = &catalog;
+ 	auto **providers = find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);

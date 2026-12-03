@@ -2331,6 +2331,12 @@ qi_select_route_active(void)
     return qi_select_running;
 }
 
+uint64
+qi_select_route_receipt_sequence(void)
+{
+    return qi_select_route_sequence;
+}
+
 bool
 qi_select_route_client_started(const QueryDesc *desc)
 {

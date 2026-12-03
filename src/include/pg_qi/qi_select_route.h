@@ -93,6 +93,7 @@ extern void qi_select_route_release_native(QueryDesc *desc);
 extern void qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int flags);
 extern void qi_select_route_start_failed(QueryDesc *desc, bool outermost, int sqlstate);
 extern QiSelectExecution *qi_select_route_active(void);
+extern uint64 qi_select_route_receipt_sequence(void);
 extern bool qi_select_route_client_started(const QueryDesc *desc);
 extern void qi_select_route_run(QueryDesc *desc, ScanDirection direction, uint64 count,
                                 bool outermost, NodeTag utility, Portal output_portal);

@@ -118,6 +118,23 @@ typedef struct QiSelectRequest
     bool formats_can_change;
 } QiSelectRequest;
 
+/* Optional diagnostic callbacks, independent of the provider/witness ABI. */
+#define QI_SELECT_STAGE_RENDEZVOUS "pg_qi.select_stage_timing.v1"
+
+typedef enum QiSelectStage
+{
+    QI_SELECT_STAGE_TRANSPORT,
+    QI_SELECT_STAGE_PROVIDER,
+    QI_SELECT_STAGE_MATERIALISE,
+    QI_SELECT_STAGE_COUNT
+} QiSelectStage;
+
+typedef struct QiSelectStageHooks
+{
+    uint64 (*clock_ns)(void);
+    void (*observe)(QiSelectStage stage, uint64 elapsed_ns);
+} QiSelectStageHooks;
+
 typedef struct QiSelectColumn
 {
     Oid type;

@@ -15,6 +15,7 @@
 #include "pg_qi/qi_explain_guard.h"
 #include "pg_qi/qi_lifecycle.h"
 #include "pg_qi/qi_select_route.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "pg_qi/qi_snapshot.h"
 #include "tcop/pquery.h"
 #include "tcop/tcopprot.h"
@@ -207,6 +208,8 @@ qi_executor_start(QueryDesc *query_desc, int eflags)
 #if !PG_QI_TESTING
     MemoryContext error_memory = CurrentMemoryContext;
     bool client = qi_select_executor_is_client(query_desc, true);
+    uint64 plan_ns = qi_stage_measure && client && query_desc->operation == CMD_SELECT
+        ? qi_stage_take_plan(query_desc->plannedstmt, ActivePortal) : 0;
     List *qualified_query = qi_select_route_start(query_desc);
 #endif
     qi_executor_call_depth++;
@@ -221,6 +224,8 @@ qi_executor_start(QueryDesc *query_desc, int eflags)
         qi_explain_guard_executor_started(query_desc);
 #if !PG_QI_TESTING
         qi_select_route_started(query_desc, qualified_query, client, eflags);
+        if (plan_ns != 0)
+            qi_stage_bind_plan(query_desc, plan_ns);
 #endif
     }
     PG_CATCH();
@@ -261,6 +266,14 @@ QI_EXECUTOR_RUN_PROTO(qi_executor_run)
     MemoryContext error_memory = CurrentMemoryContext;
     bool client = qi_select_executor_is_client(query_desc, false);
     volatile bool engine_run = false;
+    QiStageRun *prior_stage = qi_stage_current;
+    QiStageRun *stage = NULL;
+
+    if (qi_stage_measure && client && query_desc->operation == CMD_SELECT &&
+        !ScanDirectionIsNoMovement(direction))
+        stage = qi_stage_begin(query_desc);
+    if (prior_stage != NULL || stage != NULL)
+        qi_stage_current = stage;
 #endif
 
     qi_executor_call_depth++;
@@ -277,12 +290,15 @@ QI_EXECUTOR_RUN_PROTO(qi_executor_run)
         if (QI_QUERY_INSTRUMENTATION(query_desc) != NULL)
             QI_QUERY_INSTRUMENTATION_STOP(QI_QUERY_INSTRUMENTATION(query_desc));
         engine_run = qi_select_route_engine_enter(query_desc);
+        if (stage != NULL)
+            qi_stage_routed(stage);
 #endif
         if (previous_executor_run_hook != NULL)
             QI_EXECUTOR_RUN_CALL(previous_executor_run_hook);
         else
             QI_EXECUTOR_RUN_CALL(standard_ExecutorRun);
 #if !PG_QI_TESTING
+        qi_stage_unwrap(stage);
         if (engine_run)
         {
             engine_run = false;
@@ -298,6 +314,9 @@ QI_EXECUTOR_RUN_PROTO(qi_executor_run)
 
         qi_executor_call_depth--;
 #if !PG_QI_TESTING
+        qi_stage_unwrap(stage);
+        if (prior_stage != NULL || stage != NULL)
+            qi_stage_current = prior_stage;
         if (engine_run)
             qi_select_route_engine_leave();
 #endif
@@ -316,6 +335,8 @@ QI_EXECUTOR_RUN_PROTO(qi_executor_run)
             FlushErrorState();
         }
         PG_END_TRY(_provider_cleanup);
+        if (stage != NULL)
+            qi_stage_finish(stage, error->sqlerrcode);
         qi_rethrow_error(error);
 #else
         PG_RE_THROW();
@@ -324,7 +345,28 @@ QI_EXECUTOR_RUN_PROTO(qi_executor_run)
     PG_END_TRY();
     qi_executor_call_depth--;
 #if !PG_QI_TESTING
-    qi_select_route_restore(query_desc, previous, client, 0);
+    if (prior_stage != NULL || stage != NULL)
+        qi_stage_current = prior_stage;
+    if (stage == NULL)
+        qi_select_route_restore(query_desc, previous, client, 0);
+    else
+    {
+        volatile bool restored = false;
+
+        PG_TRY(_stage_cleanup);
+        {
+            qi_select_route_restore(query_desc, previous, client, 0);
+            restored = true;
+        }
+        PG_FINALLY(_stage_cleanup);
+        {
+            if (restored)
+                qi_stage_finish(stage, 0);
+            else
+                pfree(stage);
+        }
+        PG_END_TRY(_stage_cleanup);
+    }
 #endif
 }
 
@@ -461,7 +503,11 @@ qi_process_utility(PlannedStmt *pstmt, const char *query_string,
     qi_snapshot_handle_utility(reset_receipts);
 #if !PG_QI_TESTING
     if (reset_receipts)
+    {
         qi_select_route_reset();
+        if (qi_stage_measure)
+            qi_stage_reset();
+    }
 #endif
 }
 

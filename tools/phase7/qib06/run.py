@@ -169,7 +169,7 @@ def perform(wire, request):
             "rows_sha256": hashlib.sha256(b"".join(message(kind, value) for kind, value in replies)).hexdigest()}
 
 
-def work(socket, mode, requests, worker, workers, synchronize):
+def work(socket, mode, requests, worker, workers, synchronize, stages):
     with connect(socket, timeout=120) as wire:
         for setting in SETTINGS:
             query(wire, "SET " + setting)
@@ -178,6 +178,8 @@ def work(socket, mode, requests, worker, workers, synchronize):
             query(wire, "SET duckdb.force_execution=off")
             if one_value(wire, "SHOW pg_qi.qualified_evidence_version") != b"1":
                 raise ValueError("expected qualified execution receipt V1")
+            if stages:
+                query(wire, "SET pg_qi.measure_select_stages=on")
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
         for name, (statement, oids) in QUERIES.items():
             parameters = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
@@ -190,6 +192,8 @@ def work(socket, mode, requests, worker, workers, synchronize):
             sample.update(index=index, worker=worker, request_sha256=contract.object_sha256(requests[index]))
             if mode != "postgresql":
                 sample["receipt"] = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+                if stages:
+                    sample["stages"] = one_value(wire, "SHOW pg_qi.select_stage_timings").decode()
             rows.append(sample)
         hwm_kib = next(int(line.split()[1]) for line in Path(f"/proc/{pid}/status").read_text().splitlines()
                        if line.startswith("VmHWM:"))
@@ -246,14 +250,15 @@ def server(pilot, prefix, site, mode, clients, log):
             raise RuntimeError(f"{unit} did not stop; leave the fixture in place")
 
 
-def visit(pilot, prefix, site, block, mode, log):
+def visit(pilot, prefix, site, block, mode, log, stages):
     with server(pilot, prefix, site, mode, block["clients"], log) as (socket, group):
         initial, prepared = prepare_cache(relation_paths(pilot), block["cache"])
         requests, workers = block["queries"], block["clients"]
         rows, process_stats = [], []
         synchronize = threading.Barrier(workers, timeout=300)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize) for worker in range(workers)]
+            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize, stages)
+                    for worker in range(workers)]
             try:
                 for job in concurrent.futures.as_completed(jobs):
                     samples, stats = job.result()
@@ -301,14 +306,14 @@ def fixture_inputs(pilot):
     return checksums
 
 
-def run_manifest(pilot, build, site, calibration, smoke):
+def run_manifest(pilot, build, site, calibration, smoke, stages):
     frozen = fixture_inputs(pilot)
     files = [pilot / "relations.tsv", *relation_paths(pilot)]
     driver = {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))}
     driver["protocol.py"] = contract.file_sha256(Path(protocol.__file__))
     return {
         "schema": contract.RUN_SCHEMA,
-        "purpose": "smoke" if smoke else "confirmation",
+        "purpose": "diagnostic-smoke" if stages else "smoke" if smoke else "confirmation",
         "installation": installed_identity(build, site, calibration),
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in files)),
         "corpus": frozen["corpus.json"],
@@ -353,10 +358,42 @@ def check_smoke(visits, calibration):
     return selections
 
 
-def replay(pilot, build, site, output, smoke, resume):
+def stage_comparison(observations):
+    results = {}
+    for visit in observations:
+        mode = visit["mode"]
+        if mode == "postgresql":
+            continue
+        samples = []
+        for row in visit["requests"]:
+            receipt = report.receipt_fields(row["receipt"])
+            stages = report.receipt_fields(row["stages"])
+            if stages["version"] != "1" or stages["receipt_sequence"] != receipt.get("sequence", "0"):
+                raise ValueError("stage record does not match the same execution receipt")
+            values = {key: None if value == "na" else int(value)
+                      for key, value in stages.items() if key.endswith("_ns")}
+            if values["first_row_ns"] is not None and not 0 <= values["first_row_ns"] <= values["run_ns"]:
+                raise ValueError("invalid server first-row and completion times")
+            planner = values["planner_ns"] or 0
+            client_first = row["first_row_ns"]
+            values.update(
+                kind=row["kind"],
+                engine=receipt.get("engine", "postgresql"),
+                client_first_row_ns=client_first,
+                client_completion_ns=row["completion_ns"],
+                completion_residual_ns=row["completion_ns"] - values["run_ns"] - planner,
+                first_row_residual_ns=(client_first - values["first_row_ns"] - planner
+                                       if client_first is not None and values["first_row_ns"] is not None else None),
+            )
+            samples.append(values)
+        results[mode] = samples
+    return results
+
+
+def replay(pilot, build, site, output, smoke, resume, stages):
     source = pilot / "frozen/corpus.json"
     calibration = site.parent / "calibration.json"
-    manifest = run_manifest(pilot, build, site, calibration, smoke)
+    manifest = run_manifest(pilot, build, site, calibration, smoke, stages)
     identity = contract.object_sha256(manifest)
     observed_path = output / "visits.jsonl"
     corpus = json.loads(source.read_text())
@@ -382,14 +419,17 @@ def replay(pilot, build, site, output, smoke, resume):
             block, mode = planned[i]
             print(f"{i + 1}/{len(planned)} clients={block['clients']} cache={block['cache']} mode={mode}", flush=True)
             log = output / "logs" / f"{i:03d}-{mode}-{uuid.uuid4().hex[:8]}.log"
-            evidence = visit(pilot, build / "prefix", site, block, mode, log)
+            evidence = visit(pilot, build / "prefix", site, block, mode, log, stages)
             evidence.update(index=block["index"], clients=block["clients"], cache=block["cache"], ordinal=i, run=identity)
             stream.write(json.dumps(evidence, allow_nan=False) + "\n")
             os.fsync(stream.fileno())
             visits.append(evidence)
     if smoke:
         selections = check_smoke(visits, json.loads((output / "calibration.json").read_text()))
-        contract.write_json(output / "smoke.json", {"status": "PASS", "run": identity, "duckdb": selections})
+        result = {"status": "PASS", "run": identity, "duckdb": selections}
+        if stages:
+            result["phase_comparison"] = stage_comparison(visits)
+        contract.write_json(output / "smoke.json", result)
         print(f"Smoke DuckDB selections: {selections}", flush=True)
     else:
         from .controls import collect
@@ -397,7 +437,7 @@ def replay(pilot, build, site, output, smoke, resume):
         if not controls.exists():
             contract.write_json(controls, collect(pilot, build / "prefix", site, output / "logs"))
         contract.validate_visits(corpus, visits, identity)
-    if run_manifest(pilot, build, site, calibration, smoke) != manifest:
+    if run_manifest(pilot, build, site, calibration, smoke, stages) != manifest:
         raise ValueError("the pilot fixture or installation changed during measurement")
     artifacts = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl",
                  "smoke.json" if smoke else "controls.json")
@@ -413,11 +453,15 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--smoke", action="store_true", help="use independent probe inputs outside confirmation")
     parser.add_argument("--resume", action="store_true", help="resume a verified stopped confirmation prefix")
+    parser.add_argument("--stage-timings", action="store_true", help="collect a separate diagnostic smoke with timings")
     args = parser.parse_args()
+    if args.stage_timings and not args.smoke:
+        parser.error("--stage-timings belongs to a separate --smoke run")
     pilot = args.pilot.resolve()
     with (pilot / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        replay(pilot, args.build.resolve(), args.site.resolve(), args.output.resolve(), args.smoke, args.resume)
+        replay(pilot, args.build.resolve(), args.site.resolve(), args.output.resolve(), args.smoke,
+               args.resume, args.stage_timings)
 
 
 if __name__ == "__main__":

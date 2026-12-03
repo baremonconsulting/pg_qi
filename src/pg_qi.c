@@ -29,6 +29,7 @@
 #include "pg_qi/qi_plan_features.h"
 #include "pg_qi/qi_profile.h"
 #include "pg_qi/qi_select_route.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "pg_qi/qi_shadow_p0.h"
 #include "pg_qi/qi_semantic.h"
 #include "pg_qi/qi_snapshot.h"
@@ -40,6 +41,7 @@
 #endif
 #include "portability/instr_time.h"
 #include "storage/ipc.h"
+#include "tcop/tcopprot.h"
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/plancache.h"
@@ -466,6 +468,14 @@ done:
     return (PlannedStmt *) planned_stmt;
 #else
     PlannedStmt *volatile planned_stmt = NULL;
+    uint64 stage_started = 0;
+
+    if (qi_stage_measure && parse->commandType == CMD_SELECT &&
+        pg_qi_shadow_planner_depth == 0 && qi_context_carrier_allowed(query_string))
+    {
+        qi_stage_reset();
+        stage_started = qi_stage_clock_ns();
+    }
 
     pg_qi_shadow_planner_depth++;
     PG_TRY();
@@ -481,6 +491,9 @@ done:
         pg_qi_shadow_planner_depth--;
     }
     PG_END_TRY();
+    if (stage_started != 0 && planned_stmt != NULL)
+        qi_stage_note_plan((PlannedStmt *) planned_stmt, stage_started,
+                           query_string == debug_query_string);
     return (PlannedStmt *) planned_stmt;
 #endif
 }
@@ -528,6 +541,7 @@ _PG_init(void)
     qi_snapshot_init_guc();
 
 #if !PG_QI_TESTING
+    qi_stage_init();
     DefineCustomIntVariable("pg_qi.qualified_plan_id",
                             "Reports completed client plans in qualified mode for this backend.",
                             NULL, &pg_qi_qualified_plan_id, 0, 0, INT_MAX, PGC_INTERNAL,

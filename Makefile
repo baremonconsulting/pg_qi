@@ -24,7 +24,7 @@ OBJS += src/qi_classify.o src/qi_reenter.o src/qi_diag.o
 DATA += sql/pg_qi_spike_test--0.0.1.sql
 REGRESS = pg_qi_basic
 else
-OBJS += src/qi_select_route.o
+OBJS += src/qi_select_route.o src/qi_stage_timing.o
 REGRESS = pg_qi_shadow
 endif
 
@@ -55,6 +55,7 @@ src/qi_profile.bc src/qi_count_certificate.bc src/qi_semantic.bc: pg_qi_build_id
 src/qi_select.o src/qi_select.bc: src/include/pg_qi/pgduckdb_local_types.h
 src/qi_select_route.o src/qi_select_route.bc \
 src/qi_context.o src/qi_context.bc src/pg_qi.o src/pg_qi.bc: \
-    src/include/pg_qi/qi_select_provider.h src/include/pg_qi/qi_select_route.h
+    src/include/pg_qi/qi_select_provider.h src/include/pg_qi/qi_select_route.h src/include/pg_qi/qi_stage_timing.h
 src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_loaded_build_id.h
+src/qi_stage_timing.o src/qi_stage_timing.bc: src/include/pg_qi/qi_stage_timing.h src/include/pg_qi/qi_select_provider.h
 src/qi_benefit_model.o src/qi_benefit_model.bc src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_benefit_model.h
