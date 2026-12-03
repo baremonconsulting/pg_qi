@@ -11,7 +11,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -- "$output"
 output=$(realpath "$output")
 trap 'printf "%s\n" "$?" >"$output/qualification.exit"' EXIT
-printf 'NOT_RUN\n' >"$output/measurement.status"
+for stage in functional measurement sanitizer; do
+    printf 'NOT_RUN\n' >"$output/$stage.status"
+done
 
 export PG_CONFIG="$build/prefix/bin/pg_config"
 export PG_DUCKDB_SOURCE="$build/upstream/pg_duckdb-18"
@@ -46,6 +48,10 @@ esac
 if [ "$sanitizer" != none ]; then
     mkdir "$output/sanitizer-logs"
     cp "$build/sanitizer-coverage.txt" "$output/sanitizer-coverage.txt"
+    case "$sanitizer" in
+        address) printf 'ASAN_OPTIONS=%s\n' "$ASAN_OPTIONS" ;;
+        undefined) printf 'UBSAN_OPTIONS=%s\n' "$UBSAN_OPTIONS" ;;
+    esac >"$output/sanitizer-options.txt"
 fi
 
 # Check the version after applying options for the instrumented pg_config.
@@ -55,6 +61,10 @@ fi
 cp "$build/manifest.txt" "$output/manifest.txt"
 
 pgbin=$("$PG_CONFIG" --bindir)
+printf 'FAIL\n' >"$output/functional.status"
+if [ "$sanitizer" != none ]; then
+    printf 'FAIL\n' >"$output/sanitizer.status"
+fi
 (
     "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$output/install-data"
     mkdir -m 700 "$output/install-socket"
@@ -84,7 +94,9 @@ if [ "$sanitizer" != none ]; then
         printf 'Sanitizer report %s\n' "$report" >&2
         exit 1
     fi
+    printf 'PASS\n' >"$output/sanitizer.status"
 fi
+printf 'PASS\n' >"$output/functional.status"
 
 if [ "${BETA_MEASURE:-0}" = 1 ]; then
     printf 'FAIL\n' >"$output/measurement.status"

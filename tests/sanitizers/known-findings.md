@@ -88,8 +88,14 @@ once the pinned pg_duckdb keeps the scan query text alive for the whole scan.
 
 ## Patched provider qualification
 
-On 2 December 2026, the Azure qualification passed in both sanitiser modes
-on PostgreSQL 18.7 and Clang 18.1.3. The source export was pg_qi
+The public beta source `de2a4628af066f1880003db83f8fe27b88680c88`
+passed both patched sanitiser modes on Azure on PostgreSQL 18.7 and Clang
+18.1.3. Its provider tree was `5337861dfac2c41db9d84de65d3abb982b34405a`.
+The runs rebuilt pg_qi for the release and verified the reused dependency
+pins, component checksums and effective instrumentation.
+[Beta.1 qualification evidence](../../docs/public-beta-evidence.md)
+
+An earlier qualification on 2 December also passed both modes. Its source export was pg_qi
 `ce20fe1949332d92883067e6746f907222363291` with provider tree
 `01ae617e26635345c06687f9406b41a3877a5e4a` and DuckDB source
 `8d78114e90a53823803660bf821f6073ac87da8c`. Both runs recorded component

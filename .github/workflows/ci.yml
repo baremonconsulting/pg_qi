@@ -277,6 +277,7 @@ jobs:
           python3 -m unittest tests/phase7/test_decision_snapshot.py
           python3 -m unittest tests/phase7/test_composite_snapshot.py
           python3 -m unittest tests/phase7/test_confirmation_plan.py
+          python3 -m unittest tests/phase7/test_beta_evidence.py
           python3 -m unittest tests/phase7/test_pq42_ci.py
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_noninterference.sh "$major" \
             "ci-artifacts/production-shadow-pg$major/pq42-noninterference"
