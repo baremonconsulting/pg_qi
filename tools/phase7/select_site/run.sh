@@ -22,7 +22,7 @@ trap '"$pgbin/pg_ctl" -D "$DATA" -m fast -w stop >> "$dir/$phase-cleanup.log"' E
 if [[ "$phase" == training ]]; then
     "$pgbin/psql" -X -h "$dir/socket" -v ON_ERROR_STOP=1 -c 'ANALYZE comparison_heap' postgres > "$dir/$phase-analyze.log"
 fi
-PGQI_BENCH_DATA="$DATA" PYTHONPATH="$QI_SRC/tests/phase7/select_carrier" python3 "$dir/measure.py" "$dir" triple | tee "$dir/$phase-timings.txt"
+PGQI_BENCH_DATA="$DATA" PYTHONPATH="$QI_SRC/tests/phase7/select_carrier" python3 "$dir/measure.py" "$dir" triple "$phase" | tee "$dir/$phase-timings.txt"
 mv "$dir/samples.json" "$dir/$phase-samples.json"
 mv "$dir/native-witness.json" "$dir/$phase-native-witness.json"
 mv "$dir/measurement-progress.jsonl" "$dir/$phase-progress.jsonl"
