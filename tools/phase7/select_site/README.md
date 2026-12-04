@@ -23,6 +23,11 @@ windows instead. Their latencies are not measurements.
   reuse and reinitialisation of the private instance for each SQL form. No window
   holds the class of pg_duckdb's shared instance, so a read on it keeps the native
   plan (`profile_unknown`).
+  Each window also carries its held-out pairs for first row and completion:
+  how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign
+  test shows at 95 percent confidence that more than half of them did. `margin_evidence.py` holds that rule and the
+  stage checks. Fewer pairs or a lower confidence give `margin_unvalidated`, and a near tie or a noisy holdout gives
+  `within_margin`.
 - `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a new measurement directory for the binaries installed in
   `PG_PREFIX`. Each attempt has its own benchmark database, provider variant and logs. A phase checks the prepared
   checksums before it runs and saves its own evidence. Start a new attempt with `prepare.sh` after a failure or after
@@ -32,6 +37,11 @@ windows instead. Their latencies are not measurements.
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
   The beta verifier reads the pair from the installed build manifest and checks
   their versions before preparing the site.
+- Every measured lane records the stage report of its run (`pg_qi.select_stage_timings`). The fit and the
+  confirmation check that each report belongs to its run and lies inside the client's completion time, and they
+  report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema
+  `pg_qi.select_site.v3`) lists the training and validation inputs, and `report.py` refuses a confirmation that
+  reuses one of them.
 - `run-all.sh` runs the chain that `fit-protocol.txt` describes: the instance lifecycle controls in
   `check-lifecycle.sh`, training and validation under `fixture-windows.h`, `fit.py`, confirmation at held-out
   thresholds with the fitted windows, `report.py`, the instance class check in `check-instances.sh`, the A/B/A

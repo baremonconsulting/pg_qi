@@ -29,8 +29,19 @@ check-lifecycle.sh runs the instance lifecycle controls with the fixture windows
 an instance, replace it within the session, and run the replacement sequence with routing off, which must stay native
 and leave no instance. Every backend must exit cleanly.
 
+Revision for PQ-87 (2026-12-04), fixed before the first measurement under it: margin_evidence.py states the rule.
+For each latency measure, the independent validation pairs of a group must show the saving that the intervals claim.
+A pair wins when provider + 30 ms < native x 0.95. More than half of the 18 pairs must win, by a one-sided exact sign
+test at 95 percent confidence (13 wins or more). The windows carry the pairs and wins, and pg_qi repeats the test
+before it delegates. Every lane also records the stage report of its run (pg_qi.measure_select_stages): planning,
+proposal, transport, provider startup and execution, conversion and delivery. The fit and the confirmation check
+that each report belongs to its run and lies inside the client's completion time, and they report the medians.
+calibration.json (schema pg_qi.select_site.v3) lists the training and validation inputs, and the confirmation must
+use none of them.
+
 A group passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
-binomial) and both latency envelopes keep provider upper + 30 ms below native lower x 0.95.
+binomial), both latency envelopes keep provider upper + 30 ms below native lower x 0.95, and its held-out pairs confirm
+that saving for first row and completion.
 
 Confirmation then takes 12 untouched pairs per group at the held-out thresholds with the compiled windows. Every routed
 confirmation run must select DuckDB under the fitted profile, every pair must fall inside its intervals, and the

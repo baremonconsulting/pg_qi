@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from statistics import median
 
+from margin_evidence import stage_summary
 from measurement_plan import FORMS, INSTANCES, LANES, PROFILE_SCHEMA, confirmation_plan, instance_confirmation_plan
 
 
@@ -73,6 +74,11 @@ def confirm(calibration, rows):
         raise ValueError("unsupported calibration schema")
     per_instance = schema == PROFILE_SCHEMA
     samples = pair_samples(rows, per_instance)
+    if per_instance:
+        # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
+        reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
+        if reused:
+            raise ValueError(f"confirmation reuses calibration inputs {reused}")
     report = {}
     for group, (profile_id, form, profile) in profiles(calibration, per_instance).items():
         pairs = samples[group]
@@ -128,6 +134,9 @@ def confirm(calibration, rows):
             "completion_with_parse_ms": None if form == "literal" else {
                 lane: median(row["completion_ms"] + row["parse_ms"] for row in observations)
                 for lane, observations in latency.items()},
+            # Proposal, provider startup and execution, conversion and delivery inside each compared latency.
+            "stages_ms": stage_summary([row for pair in pairs.values() for row in pair.values()])
+            if per_instance else None,
         }
     return report
 

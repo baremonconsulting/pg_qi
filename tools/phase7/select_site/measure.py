@@ -58,6 +58,8 @@ def run(wire, form, lane, value, allow_native=False):
             assert payload == b"I"
             break
     assert rows is not None
+    # The stage report of this run, read before any other statement replaces it.
+    stages = one_value(wire, "SHOW pg_qi.select_stage_timings").decode()
     cache_ppm = None
     witness = "PostgreSQL with routing disabled"
     if lane == "adopt":
@@ -76,6 +78,7 @@ def run(wire, form, lane, value, allow_native=False):
         "first_row_ms": (first - start) / 1e6,
         "completion_ms": (finish - start) / 1e6,
         "witness": witness,
+        "stages": stages,
     }
 
 
@@ -109,7 +112,9 @@ else:
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
-    "default_transaction_read_only=on", "duckdb.force_execution=off"
+    "default_transaction_read_only=on", "duckdb.force_execution=off",
+    # Each lane reports the stages of its run (PQ-84), so the compared latency shows what it contains.
+    "pg_qi.measure_select_stages=on"
 )
 name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
 

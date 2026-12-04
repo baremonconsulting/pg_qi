@@ -6,7 +6,7 @@ FORMS = ("literal", "bind")
 LANES = ("native", "adopt")
 CONFIRMATION_VALUES = (385001, 710001)
 INSTANCES = ("fresh", "reused", "reinitialized")
-PROFILE_SCHEMA = "pg_qi.select_site.v2"
+PROFILE_SCHEMA = "pg_qi.select_site.v3"
 
 
 def plan_pairs(values, repeats, randomizer):

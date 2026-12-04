@@ -5,6 +5,7 @@ import sys
 from math import comb
 from pathlib import Path
 
+from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
 from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA
 
 
@@ -36,12 +37,18 @@ scope = tuple(f"#define {name} " for name in
 caps = tuple(line for line in (root / "fixture-windows.h").read_text().splitlines() if line.startswith(scope))
 assert len(caps) == len(scope), caps
 windows = []
+# Every latency the fit uses must carry the stage report of its own run.
+for row in rows + validation_rows:
+    stage_times(row)
 report = {
     "schema": PROFILE_SCHEMA,
     "sample_sha256": evidence,
     "training_sha256": hashlib.sha256(training_source).hexdigest(),
     "validation_sha256": hashlib.sha256(validation_source).hexdigest(),
     "axes": features,
+    # Confirmation must use other inputs than these.
+    "calibration_inputs": sorted({row["input"] for row in rows + validation_rows}),
+    "margin_confidence": MARGIN_CONFIDENCE,
     "windows": {},
 }
 classes = {instance: set() for instance in INSTANCES}
@@ -93,12 +100,19 @@ for instance in INSTANCES:
         absolute = 30_000_000
         ppm = 50_000
         assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
+        # The independent pairs must show the same saving that the intervals claim.
+        heldout = {}
+        for row in validate:
+            heldout.setdefault(row["block"], {})[row["lane"]] = row
+        margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
+        assert all(confirmed(margin) for margin in margins.values()), (instance, form, margins)
         name = f"{form}-{instance}-{evidence[:16]}"
         report["windows"][name] = {
             "form": form, "instance": instance,
             "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
             "heldout_blocks": sorted(validation_ids), "coverage_test_p": heldout_p, "lower": lower, "upper": upper, "latency": profile,
-            "absolute_margin_ns": absolute, "margin_ppm": ppm
+            "absolute_margin_ns": absolute, "margin_ppm": ppm, "heldout_margin": margins,
+            "stages_ms": {"training": stage_summary(fit), "validation": stage_summary(validate)},
         }
 
         windows.append(f"""
@@ -118,6 +132,9 @@ for instance in INSTANCES:
                 .absolute_margin_ns = {absolute},
                 .margin_ppm = {ppm},
             }},
+            .margin_confidence_ppm = {round(MARGIN_CONFIDENCE * 1e6)},
+            .first_row_margin = {{{margins["first_row_ms"]["pairs"]}, {margins["first_row_ms"]["wins"]}}},
+            .completion_margin = {{{margins["completion_ms"]["pairs"]}, {margins["completion_ms"]["wins"]}}},
         }}""")
 assert all(len(values) == 1 for values in classes.values()), classes
 assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes

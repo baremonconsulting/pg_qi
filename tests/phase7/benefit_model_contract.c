@@ -59,6 +59,9 @@ check_calibrated_windows(void)
             .absolute_margin_ns = 100,
             .margin_ppm = 100000
         },
+        .margin_confidence_ppm = 950000,
+        .first_row_margin = {64, 64},
+        .completion_margin = {64, 64},
     }};
     QiBenefitWorkload workload = {.stats_confident = true, .limits_verified = true};
     const QiBenefitWindow *evidence = NULL;
@@ -217,10 +220,219 @@ check_calibrated_envelope(void)
     return result.state == QI_BENEFIT_UNKNOWN && result.reason == QI_BENEFIT_INPUT_INVALID;
 }
 
+/* A calibrated region whose intervals meet the margin, with held-out pairs for every measure. */
+static QiBenefitWindow
+margin_window(const char *name)
+{
+    QiBenefitWindow window = {
+        .version = QI_BENEFIT_WORKLOAD_VERSION,
+        .evidence_id = name,
+        .training_samples = 12,
+        .validation_samples = 18,
+        .minimum_coverage_ppm = 800000,
+        .confidence_ppm = 900000,
+        .intervals = {
+            .first_row = {3000, 4000, 900, 1200},
+            .completion = {8000, 9000, 2000, 5000},
+            .partial = {4500, 5000, 1300, 2000},
+            .absolute_margin_ns = 100,
+            .margin_ppm = 100000,
+        },
+        .margin_confidence_ppm = 950000,
+        .first_row_margin = {18, 18},
+        .completion_margin = {18, 18},
+        .partial_margin = {18, 18},
+    };
+
+    for (size_t axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
+    {
+        window.upper[axis] = UINT64_MAX;
+        if (qi_benefit_axis_is_categorical(axis))
+            window.lower[axis] = window.upper[axis] = 1;
+    }
+    window.upper[QI_BENEFIT_CONCURRENT_QUERIES] = 1;
+    window.lower[QI_BENEFIT_CACHE_RESIDENT_PPM] = 900000;
+    window.upper[QI_BENEFIT_CACHE_RESIDENT_PPM] = 1000000;
+    window.upper[QI_BENEFIT_SPILL_BYTES] = 0;
+    return window;
+}
+
+static QiBenefitWorkload
+margin_workload(void)
+{
+    QiBenefitWorkload workload = {.stats_confident = true, .limits_verified = true};
+
+    for (size_t axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
+        if (qi_benefit_axis_is_categorical(axis))
+            workload.axis[axis] = 1;
+    workload.axis[QI_BENEFIT_CONCURRENT_QUERIES] = 1;
+    workload.axis[QI_BENEFIT_CACHE_RESIDENT_PPM] = 990000;
+    return workload;
+}
+
+typedef struct MarginCase
+{
+    const char *name;
+    QiBenefitHeldOut first_row;
+    QiBenefitHeldOut completion;
+    QiBenefitHeldOut partial;
+    uint32_t confidence_ppm;
+    bool has_partial;
+    uint64_t fetch_rows;
+    QiBenefitState state;
+    QiBenefitReason reason;
+} MarginCase;
+
+/*
+ * Exact one-sided sign test: whether more than half of the held-out pairs meet
+ * the saving, with the confidence the window declares. Integer arithmetic keeps
+ * the reference independent of the model's own computation.
+ */
+static bool
+reference_majority_confirmed(uint64_t pairs, uint64_t wins, uint32_t confidence_ppm)
+{
+    uint64_t tail = 0;
+    uint64_t choose = 1;
+
+    if (pairs == 0 || wins > pairs)
+        return false;
+    for (uint64_t k = 0; k <= pairs; k++)
+    {
+        if (k >= wins)
+            tail += choose;
+        choose = choose * (pairs - k) / (k + 1);
+    }
+    return tail * QI_BENEFIT_PPM < (QI_BENEFIT_PPM - confidence_ppm) * (UINT64_C(1) << pairs);
+}
+
+/*
+ * PQ-87: the benefit gate passes only when independent held-out pairs confirm
+ * the saving for every latency measure the read needs. Returns 0, or the
+ * number of the first case that failed.
+ */
+static int
+check_validated_margin(void)
+{
+    static const MarginCase cases[] = {
+        {"clear gain", {18, 18}, {18, 18}, {0, 0}, 950000, false, 0, QI_BENEFIT_PASS, QI_BENEFIT_FAVOURABLE},
+        {"smallest confirmed majority", {18, 18}, {18, 13}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_PASS, QI_BENEFIT_FAVOURABLE},
+        {"near tie", {18, 18}, {18, 12}, {0, 0}, 950000, false, 0, QI_BENEFIT_UNKNOWN, QI_BENEFIT_WITHIN_MARGIN},
+        {"noisy holdout", {18, 18}, {18, 9}, {0, 0}, 950000, false, 0, QI_BENEFIT_UNKNOWN, QI_BENEFIT_WITHIN_MARGIN},
+        {"no held-out pairs", {18, 18}, {0, 0}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_MARGIN_UNVALIDATED},
+        {"too few pairs to confirm", {4, 4}, {4, 4}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_MARGIN_UNVALIDATED},
+        {"fewest pairs that can confirm", {5, 5}, {5, 5}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_PASS, QI_BENEFIT_FAVOURABLE},
+        {"more wins than pairs", {18, 18}, {18, 19}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_INPUT_INVALID},
+        {"confidence below the product minimum", {18, 18}, {18, 18}, {0, 0}, 900000, false, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_MARGIN_UNVALIDATED},
+        {"first-row demand near tie", {18, 12}, {18, 18}, {0, 0}, 950000, false, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_WITHIN_MARGIN},
+        {"partial demand without held-out pairs", {18, 18}, {18, 18}, {0, 0}, 950000, true, 10,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_MARGIN_UNVALIDATED},
+        {"partial demand near tie", {18, 18}, {18, 18}, {18, 12}, 950000, true, 10,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_WITHIN_MARGIN},
+        {"partial demand confirmed", {18, 18}, {18, 18}, {18, 18}, 950000, true, 10,
+         QI_BENEFIT_PASS, QI_BENEFIT_FAVOURABLE},
+        {"partial measure calibrated, complete demand", {18, 18}, {18, 18}, {0, 0}, 950000, true, 0,
+         QI_BENEFIT_UNKNOWN, QI_BENEFIT_MARGIN_UNVALIDATED},
+    };
+    QiBenefitWindow windows[2];
+    QiBenefitWorkload workload;
+    const QiBenefitWindow *evidence;
+    QiBenefitResult result;
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        const MarginCase *test = &cases[i];
+
+        windows[0] = margin_window(test->name);
+        windows[0].first_row_margin = test->first_row;
+        windows[0].completion_margin = test->completion;
+        windows[0].partial_margin = test->partial;
+        windows[0].margin_confidence_ppm = test->confidence_ppm;
+        windows[0].intervals.has_partial = test->has_partial;
+        workload = margin_workload();
+        workload.axis[QI_BENEFIT_FETCH_ROWS] = test->fetch_rows;
+        result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+        if (result.state != test->state || result.reason != test->reason || evidence != &windows[0])
+        {
+            printf("margin case %zu (%s): state %d reason %s\n", i + 1, test->name, (int) result.state,
+                   qi_benefit_reason_name(result.reason));
+            return (int) i + 1;
+        }
+    }
+
+    /* Statistics, capacity and spill keep their vetoes whatever the held-out pairs show. */
+    windows[0] = margin_window("vetoes");
+    workload = margin_workload();
+    workload.stats_confident = false;
+    result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+    if (result.state != QI_BENEFIT_UNKNOWN || result.reason != QI_BENEFIT_STATS_UNCONFIDENT)
+        return 101;
+    workload = margin_workload();
+    workload.limits_verified = false;
+    result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+    if (result.state != QI_BENEFIT_UNKNOWN || result.reason != QI_BENEFIT_LIMITS_UNVERIFIED)
+        return 102;
+    workload = margin_workload();
+    workload.axis[QI_BENEFIT_SPILL_BYTES] = 1;
+    result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+    if (result.reason != QI_BENEFIT_PROFILE_UNKNOWN || evidence != NULL)
+        return 103;
+
+    /* Confirmed pairs do not override intervals that only the optimistic comparison meets. */
+    workload = margin_workload();
+    windows[0].intervals.completion.duckdb_high_ns = 7200;
+    result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+    if (result.state != QI_BENEFIT_UNKNOWN || result.reason != QI_BENEFIT_WITHIN_MARGIN)
+        return 104;
+    windows[0].intervals.completion.duckdb_low_ns = 8200;
+    windows[0].intervals.completion.duckdb_high_ns = 9100;
+    result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+    if (result.state != QI_BENEFIT_VETO || result.reason != QI_BENEFIT_UNFAVOURABLE)
+        return 105;
+
+    /* Two regions holding the same workload are reported as ambiguous, with no evidence. */
+    windows[0] = margin_window("first");
+    windows[1] = margin_window("second");
+    result = qi_benefit_model_evaluate_windows(windows, 2, &workload, &evidence);
+    if (result.state != QI_BENEFIT_UNKNOWN || result.reason != QI_BENEFIT_PROFILE_AMBIGUOUS || evidence != NULL)
+        return 106;
+
+    /* Every small held-out sample agrees with the exact sign test, at the minimum and a stricter confidence. */
+    for (uint32_t confidence = 950000; confidence <= 990000; confidence += 40000)
+        for (uint32_t pairs = 0; pairs <= 40; pairs++)
+            for (uint32_t wins = 0; wins <= pairs; wins++)
+            {
+                bool expected = reference_majority_confirmed(pairs, wins, confidence);
+
+                windows[0] = margin_window("sign test");
+                windows[0].margin_confidence_ppm = confidence;
+                windows[0].completion_margin = (QiBenefitHeldOut) {pairs, wins};
+                result = qi_benefit_model_evaluate_windows(windows, 1, &workload, &evidence);
+                if ((result.state == QI_BENEFIT_PASS) != expected)
+                {
+                    printf("sign test: confidence %u pairs %u wins %u state %d reason %s\n", confidence, pairs,
+                           wins, (int) result.state, qi_benefit_reason_name(result.reason));
+                    return 107;
+                }
+                if (!expected && result.reason != QI_BENEFIT_WITHIN_MARGIN &&
+                    result.reason != QI_BENEFIT_MARGIN_UNVALIDATED)
+                    return 108;
+            }
+    return 0;
+}
+
 int
 main(void)
 {
     QiBenefitModelInput input = base_input();
+    int margin_failure;
     QiBenefitResult result = qi_benefit_model_evaluate(&input);
     uint64_t two_threads;
     unsigned int iteration;
@@ -289,6 +501,12 @@ main(void)
         return 11;
     if (!check_calibrated_envelope() || !check_calibrated_windows())
         return 15;
+    margin_failure = check_validated_margin();
+    if (margin_failure != 0)
+    {
+        printf("validated margin check failed: %d\n", margin_failure);
+        return 16;
+    }
     for (iteration = 0; iteration < 100000U; iteration++)
     {
         QiBenefitModelInput random_input = base_input();

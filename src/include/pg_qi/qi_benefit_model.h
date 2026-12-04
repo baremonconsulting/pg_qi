@@ -32,7 +32,9 @@ typedef enum QiBenefitReason
     QI_BENEFIT_FAVOURABLE,
     QI_BENEFIT_UNFAVOURABLE,
     QI_BENEFIT_SPILL_ESTIMATE_UNKNOWN,
-    QI_BENEFIT_SPILL_RESOURCES_UNVERIFIED
+    QI_BENEFIT_SPILL_RESOURCES_UNVERIFIED,
+    QI_BENEFIT_MARGIN_UNVALIDATED,
+    QI_BENEFIT_PROFILE_AMBIGUOUS
 } QiBenefitReason;
 
 typedef struct QiBenefitModelInput
@@ -97,6 +99,19 @@ typedef struct QiBenefitEnvelope
 #define QI_BENEFIT_WORKLOAD_VERSION 5U
 #define QI_BENEFIT_MIN_COVERAGE_PPM 800000U
 #define QI_BENEFIT_MIN_CONFIDENCE_PPM 900000U
+#define QI_BENEFIT_MIN_MARGIN_CONFIDENCE_PPM 950000U
+
+/*
+ * Independent paired evidence for one latency measure. Each pair ran the native
+ * plan and the provider on the same input, outside the fitting sample. A win is
+ * a pair whose provider latency plus the absolute margin is below the native
+ * latency less the relative margin, with the margins of the window's intervals.
+ */
+typedef struct QiBenefitHeldOut
+{
+    uint32_t pairs;
+    uint32_t wins;
+} QiBenefitHeldOut;
 
 typedef enum QiBenefitWorkloadAxis
 {
@@ -141,7 +156,12 @@ typedef struct QiBenefitWorkload
 
 /*
  * Latency intervals cover the whole measured workload region, including
- * proposal and transport. Validation uses independent held-out observations.
+ * proposal and transport. Validation uses independent held-out observations:
+ * their coverage of the intervals and, for every measure that the envelope
+ * compares (first row, completion and, when calibrated, the partial fetch),
+ * how many held-out pairs met the intervals' saving. A pass needs more than
+ * half of the pairs of each measure to win, by a one-sided exact sign test at
+ * the margin confidence.
  * The enclosing site registration binds this evidence to deployed binaries.
  */
 typedef struct QiBenefitWindow
@@ -156,6 +176,10 @@ typedef struct QiBenefitWindow
     uint32_t minimum_coverage_ppm;
     uint32_t confidence_ppm;
     QiBenefitEnvelope intervals;
+    uint32_t margin_confidence_ppm;
+    QiBenefitHeldOut first_row_margin;
+    QiBenefitHeldOut completion_margin;
+    QiBenefitHeldOut partial_margin;
 } QiBenefitWindow;
 
 extern QiBenefitResult qi_benefit_model_evaluate(

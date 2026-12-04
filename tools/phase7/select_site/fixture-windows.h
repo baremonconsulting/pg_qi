@@ -20,4 +20,8 @@ static QiBenefitWindow site_windows[] = {{
         .absolute_margin_ns = 50000000,
         .margin_ppm = 200000,
     },
+    /* Synthetic held-out pairs; fit.py replaces them with the measured ones. */
+    .margin_confidence_ppm = 950000,
+    .first_row_margin = {64, 64},
+    .completion_margin = {64, 64},
 }};
