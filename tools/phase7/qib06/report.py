@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path
 from statistics import median
 
-from ..select_site.measurement_plan import PROFILE_SCHEMA
+from ..select_site.measurement_plan import PROFILE_SCHEMA, group_name
 from . import contract
 from .contract import ANALYTIC, MODES
 
@@ -62,7 +62,8 @@ def check_receipt(mode, clients, request, selected, calibration):
             profile = calibration["windows"][profile_id]
             if profile["form"] != form:
                 return True, True
-            expected_profile = f"{form}-{profile['instance']}-{calibration['sample_sha256'][:16]}"
+            expected_profile = (f"{group_name(form, profile['instance'], profile['sessions'])}-"
+                                f"{calibration['sample_sha256'][:16]}")
         elif schema is None:
             profile = calibration["profiles"][form]
             expected_profile = f"{form}-{calibration['sample_sha256'][:16]}"

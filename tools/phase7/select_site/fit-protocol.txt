@@ -36,8 +36,25 @@ test at 95 percent confidence (13 wins or more). The windows carry the pairs and
 before it delegates. Every lane also records the stage report of its run (pg_qi.measure_select_stages): planning,
 proposal, transport, provider startup and execution, conversion and delivery. The fit and the confirmation check
 that each report belongs to its run and lies inside the client's completion time, and they report the medians.
-calibration.json (schema pg_qi.select_site.v3) lists the training and validation inputs, and the confirmation must
-use none of them.
+calibration.json (schema pg_qi.select_site.v3; v4 from PQ-88) lists the training and validation inputs, and the
+confirmation must use none of them.
+
+Revision for PQ-88 (2026-12-04), fixed before the first measurement under it: the groups also carry the session load.
+Every instance class and SQL form keeps a one-session group. The fresh and reused classes of each form also have a
+four-session group: three other sessions stay connected for the whole block and run the native analytic read (id >=
+190001, routing off, so they never take the capacity slot) in a loop. A long-lived client of a four-session server
+creates its instance once and then reuses it, so the reinitialised class has no four-session group. The site counts
+the client connections of the whole server for each request. Each lane starts once that count, read from SHOW
+qi_select_test.connections, equals the group's number of sessions, and the attested concurrency of every routed
+sample must equal it, so each window holds one session count. The measured servers allow five connections (the
+QIB-06 pilot's limit for four clients), which replaces the two-connection server above; the site treats the limit as
+an upper bound. calibration.json has schema pg_qi.select_site.v4, and windows are named
+form-instance-<sessions>s-<sample hash>. The coverage, envelope and margin rules below are unchanged and apply to
+every group, with 12 fitting, 18 validation and 12 confirmation pairs each. The gates add, besides the one-session
+control: the same control in the pilot's cooler cohort (native), a session connected to another database (two
+connections, native), the fresh and reused four-session reads (DuckDB, with first-row and completion times, declared
+memory and spill, each backend's peak resident memory and the delegated backend's writes), two reads that ask for the
+slot at once (one DuckDB, one `capacity`) and three connected sessions (native).
 
 A group passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
 binomial), both latency envelopes keep provider upper + 30 ms below native lower x 0.95, and its held-out pairs confirm

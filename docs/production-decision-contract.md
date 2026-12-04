@@ -183,6 +183,15 @@ The site reserves capacity before the provider prepares its candidate.
 A refused reservation names its cause: `capacity` when no lease is free,
 `site_scope` when the request is outside the configuration the site was
 calibrated for, and `site_storage` when the site cannot measure a relation.
+The reference site has one cluster-wide lease, and for each request it
+attests the client connections of the whole server, whatever database they
+use. A server that allows more connections than the measured one is out of
+scope, but the number of connections it allows grants nothing. A delegated
+read needs a confirmed window for the attested connection count, and while
+one read holds the lease every other read that the site would admit gets
+`capacity`. A lease is returned when the provider
+declines, when the read fails or is cancelled, and when its portal closes or
+its transaction ends.
 PostgreSQL and the provider supply plan estimates. The site observes cache
 residency and concurrency and reports whether the planner statistics are
 current. Unconfident statistics leave the benefit unknown, with the reason

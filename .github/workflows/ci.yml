@@ -274,10 +274,12 @@ jobs:
           PGHOST="$pghost" PGUSER="$USER" PG_QI_BUILD_ID="$PG_QI_BUILD_ID" PG_QI_POSTGRES_BUILD_ID="$PG_QI_POSTGRES_BUILD_ID" PG_QI_SITE_BUILD_ID="$PG_QI_SITE_BUILD_ID" bash tests/phase7/verify_profile.sh "$major"
           bash tests/phase7/verify_profile_parser.sh
           bash tests/phase7/verify_benefit_model.sh
+          bash tests/phase7/verify_site_scope.sh
           python3 -m unittest tests/phase7/test_decision_snapshot.py
           python3 -m unittest tests/phase7/test_composite_snapshot.py
           python3 -m unittest tests/phase7/test_confirmation_plan.py
           python3 -m unittest tests/phase7/test_select_site_fit.py
+          python3 -m unittest tests/phase7/test_select_site_sessions.py
           python3 -m unittest tests/phase7/test_beta_evidence.py
           python3 -m unittest tests/phase7/test_pq42_ci.py
           PGHOST="$pghost" PGUSER="$USER" bash tests/phase7/verify_noninterference.sh "$major" \

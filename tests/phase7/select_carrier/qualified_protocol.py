@@ -3,6 +3,8 @@
 
 import struct
 import sys
+import time
+from contextlib import ExitStack
 
 from protocol import assert_error, checked, connect, data_rows, message, one_value, query, send, typed_read
 
@@ -187,6 +189,74 @@ def check_shared_reservation(wire, socket_dir, reference):
     query(wire, "COMMIT")
 
 
+def check_shared_release(wire, socket_dir, reference):
+    """A reservation that holds the cluster-wide slot frees it for another backend after a refusal, an error, a
+    cancellation and the end of a transaction that still has its portal open (PQ-88)."""
+    sync = message(b"S")
+
+    def read(session, engine, reason, scans):
+        before = receipt(session)
+        replies = checked(typed_read(session, SUBJECT, INPUT, 1), b"I")
+        assert data_rows(replies) == reference, replies
+        evidence = receipt(session)
+        assert evidence != before and evidence.startswith(b"sequence="), evidence
+        facts = dict(item.split(b"=", 1) for item in evidence.split(b";"))
+        assert (facts[b"engine"], facts[b"reason"], facts[b"provider_scans"]) == (engine, reason, scans), evidence
+
+    def failed(fault, sqlstate):
+        query(wire, f"SET qi_select_test.{fault}=on")
+        assert_error(typed_read(wire, SUBJECT, INPUT, 1), sqlstate)
+        expect_failure(wire, sqlstate, reason=b"selected", provider=b"pg_duckdb")
+        query(wire, f"SET qi_select_test.{fault}=off")
+
+    query(wire, "SET qi_select_test.shared_capacity=on")
+    with ExitStack() as stack:
+        # The server allows two connections, and the backend of check_shared_reservation's session may still hold
+        # its slot while it exits.
+        for _ in range(500):
+            try:
+                other = stack.enter_context(connect(socket_dir))
+                break
+            except EOFError:
+                time.sleep(0.01)
+        else:
+            raise RuntimeError("no connection slot became free")
+        for setting in ("default_transaction_read_only=on", "work_mem='4MB'",
+                        "pg_qi.routing_mode=qualified", "qi_select_test.shared_capacity=on"):
+            query(other, "SET " + setting)
+        # The provider declines the grant. PostgreSQL runs the read in a portal that stays suspended, and the slot is
+        # free for the other backend before that portal ends.
+        query(wire, "SET qi_select_test.resource_veto=on")
+        query(wire, "BEGIN READ ONLY")
+        before = receipt(wire)
+        declined = checked(send(wire, bind_named(b"declined"), execute_named(b"declined", 1), sync), b"T")
+        assert data_rows(declined) == reference and [kind for kind, _ in declined] == [b"2", b"D", b"s", b"Z"], declined
+        facts = dict(item.split(b"=", 1) for item in receipt(wire).split(b";"))
+        assert receipt(wire) != before and (facts[b"engine"], facts[b"reason"], facts[b"provider_scans"]) == (
+            b"postgresql", b"resource", b"0"), facts
+        read(other, b"duckdb", b"selected", b"1")
+        query(wire, "COMMIT")
+        query(wire, "SET qi_select_test.resource_veto=off")
+        # The delegated run fails, and a cancellation stops the provider's scan.
+        failed("fail_run", b"XX001")
+        read(other, b"duckdb", b"selected", b"1")
+        failed("cancel_scan", b"57014")
+        read(other, b"duckdb", b"selected", b"1")
+        # A suspended portal keeps the slot until its transaction ends, without a Close.
+        for end in ("COMMIT", "ROLLBACK"):
+            query(wire, "BEGIN READ ONLY")
+            before = receipt(wire)
+            held = checked(send(wire, bind_named(b"held"), execute_named(b"held", 1), sync), b"T")
+            assert data_rows(held) == reference and [kind for kind, _ in held] == [b"2", b"D", b"s", b"Z"], held
+            expect_engine(wire, before, "duckdb")
+            read(other, b"postgresql", b"capacity", b"0")
+            query(wire, end)
+            read(other, b"duckdb", b"selected", b"1")
+    query(wire, "SET qi_select_test.shared_capacity=off")
+    print("The shared slot was free for another backend after a refusal, an error, a cancellation, COMMIT and"
+          " ROLLBACK with an open portal")
+
+
 def check_positioned_update(wire):
     query(wire, "SET default_transaction_read_only=off")
     query(wire, "BEGIN READ WRITE")
@@ -271,6 +341,7 @@ if __name__ == "__main__":
         check_stop(wire, data_rows(native))
         check_savepoint_release(wire, data_rows(native))
         check_shared_reservation(wire, sys.argv[1], data_rows(native))
+        check_shared_release(wire, sys.argv[1], data_rows(native))
 
         too_wide = b"123456789012345678901234567890123456789"
         before = receipt(wire)

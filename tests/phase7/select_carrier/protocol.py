@@ -81,10 +81,10 @@ def data_rows(replies):
 
 
 @contextmanager
-def connect(directory, user=None, timeout=10):
+def connect(directory, user=None, timeout=10, database=b"postgres"):
     address = str(Path(directory) / ".s.PGSQL.5432")
     user = user or pwd.getpwuid(os.getuid()).pw_name.encode()
-    startup = struct.pack("!I", 196608) + b"user\0" + user + b"\0database\0postgres\0\0"
+    startup = struct.pack("!I", 196608) + b"user\0" + user + b"\0database\0" + database + b"\0\0"
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
         sock.connect(address)

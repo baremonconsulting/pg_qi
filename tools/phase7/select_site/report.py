@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import median
 
 from margin_evidence import stage_summary
-from measurement_plan import FORMS, INSTANCES, LANES, PROFILE_SCHEMA, confirmation_plan, instance_confirmation_plan
+from measurement_plan import FORMS, GROUPS, LANES, PROFILE_SCHEMA, confirmation_plan, group_name, instance_confirmation_plan
 
 
 class ConfirmationFailed(Exception):
@@ -17,10 +17,13 @@ class ConfirmationFailed(Exception):
 def pair_samples(rows, per_instance=False):
     if not isinstance(rows, list):
         raise ValueError("confirmation samples must be an array")
-    plan = instance_confirmation_plan() if per_instance else ((None, *item) for item in confirmation_plan())
+    if per_instance:
+        plan = instance_confirmation_plan()
+    else:
+        plan = ((None, form, None, value, lanes) for form, value, lanes in confirmation_plan())
     expected = {
-        (block, instance, form, lane): value
-        for block, (instance, form, value, lanes) in enumerate(plan)
+        (block, instance, form, sessions, lane): value
+        for block, (instance, form, sessions, value, lanes) in enumerate(plan)
         for lane in lanes
     }
     pairs = {}
@@ -29,8 +32,8 @@ def pair_samples(rows, per_instance=False):
         if not isinstance(row, dict):
             raise ValueError("confirmation sample must be an object")
         block, form, lane = row["block"], row["form"], row["lane"]
-        instance = row.get("instance")
-        key = (block, instance, form, lane)
+        instance, sessions = row.get("instance"), row.get("sessions")
+        key = (block, instance, form, sessions, lane)
         if type(block) is not int or key not in expected:
             raise ValueError(f"unplanned confirmation sample {key!r}")
         if key in seen:
@@ -38,7 +41,7 @@ def pair_samples(rows, per_instance=False):
         if type(row["input"]) is not int or row["input"] != expected[key]:
             raise ValueError(f"wrong input for confirmation sample {key!r}")
         seen.add(key)
-        group = f"{form}-{instance}" if per_instance else form
+        group = group_name(form, instance, sessions) if per_instance else form
         pairs.setdefault(group, {}).setdefault(block, {})[lane] = row
     missing = expected.keys() - seen
     if missing:
@@ -51,14 +54,13 @@ def profiles(calibration, per_instance):
     if per_instance:
         groups = {}
         windows = calibration["windows"]
-        for form in FORMS:
-            for instance in INSTANCES:
-                group = f"{form}-{instance}"
-                name = f"{group}-{suffix}"
-                profile = windows[name]
-                if (profile["form"], profile["instance"]) != (form, instance):
-                    raise ValueError(f"{name} has a different calibrated instance or SQL form")
-                groups[group] = name, form, profile
+        for instance, form, sessions in GROUPS:
+            group = group_name(form, instance, sessions)
+            name = f"{group}-{suffix}"
+            profile = windows[name]
+            if (profile["form"], profile["instance"], profile["sessions"]) != (form, instance, sessions):
+                raise ValueError(f"{name} has a different calibrated instance, SQL form or session load")
+            groups[group] = name, form, profile
         if len(groups) != len(windows):
             raise ValueError("unexpected calibration profiles")
         return groups

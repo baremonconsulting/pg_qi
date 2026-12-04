@@ -7,8 +7,13 @@ windows instead. Their latencies are not measurements.
 
 - `qi_measured_site.c` registers the calibration through `src/include/pg_qi/qi_select_route.h`. It reserves one
   cluster-wide capacity slot and refuses requests outside the configuration it was calibrated for: a read-only
-  transaction, a server that allows two connections, 4 MB work_mem and the 3 GiB RLIMIT_AS. It counts the sessions
-  connected to the database as concurrent queries and samples OS cache residency with `mincore` for the heap, TOAST
+  transaction, a server that allows at most five connections, 4 MB work_mem and the 3 GiB RLIMIT_AS
+  (`site_scope.h`, checked by `tests/phase7/verify_site_scope.sh`). The connection limit is only an upper bound. For
+  each request the site counts the client connections of the whole server, whatever database they use, and reports
+  them as concurrent queries, and a confirmed window must hold that count. `SHOW qi_select_test.connections` gives
+  the same count, and `SHOW qi_select_test.capacity` shows whether a read holds the slot. Four connected sessions
+  therefore never mean four delegations: the one slot lets one read delegate at a time, and any other read that the
+  site would admit gets `capacity`. It samples OS cache residency with `mincore` for the heap, TOAST
   and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
   foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
   makes it refuse with `site_storage`. It reports whether planner statistics are current, and it digests the
@@ -40,8 +45,9 @@ windows instead. Their latencies are not measurements.
 - Every measured lane records the stage report of its run (`pg_qi.select_stage_timings`). The fit and the
   confirmation check that each report belongs to its run and lies inside the client's completion time, and they
   report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema
-  `pg_qi.select_site.v3`) lists the training and validation inputs, and `report.py` refuses a confirmation that
-  reuses one of them.
+  `pg_qi.select_site.v4`) lists the training and validation inputs, and `report.py` refuses a confirmation that
+  reuses one of them. Its windows are named after the SQL form, instance class and session count
+  (`literal-reused-4s-<hash>`).
 - `run-all.sh` runs the chain that `fit-protocol.txt` describes: the instance lifecycle controls in
   `check-lifecycle.sh`, training and validation under `fixture-windows.h`, `fit.py`, confirmation at held-out
   thresholds with the fitted windows, `report.py`, the instance class check in `check-instances.sh`, the A/B/A
@@ -56,6 +62,12 @@ windows instead. Their latencies are not measurements.
   class. It reports the Bind form's Parse on its own and added to completion, because that form parses its prepared
   statement once per backend, before the measured interval. The gate checks also record, for the literal and the
   Bind, the PostgreSQL scan that pg_duckdb runs for DuckDB (`duckdb.log_pg_explain`), in `gates-report.json`.
+  With four connected sessions, `gates.py` checks a fresh and a reused instance under the four-session windows,
+  records their first-row and completion times, the declared memory and spill, every backend's peak resident memory
+  and the delegated backend's writes. Two reads that ask at once get one delegation and one `capacity` refusal.
+  The cooler cohort of the QIB-06 pilot (the first quarter of each relation file evicted), three connected sessions
+  and a second session connected to another database keep the read native with `profile_unknown`.
+  `session_load.py` holds the other sessions of a block.
 - `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`
   with this directory's site: object gets, association ranges and association counts by key, through literals and
   typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
@@ -78,6 +90,9 @@ a generic plan, that plan estimates its rows without the bound value, its native
 attaches no carrier (`uncalibrated`). The windows admit only the cache residency that the fitting samples measured,
 and every one of them was fully cached. The results show that a calibrated region selects DuckDB where it is faster
 for that workload, including between the fitted thresholds, and falls back when the provider build changes, when a
-second session connects (`profile_unknown`, after the provider planned its candidate), and for partial reads and the
-generic plan. They also report what a declined proposal costs. Other workloads, streaming delivery, partial reads,
-several concurrent sessions, other cache residencies and default settings need their own calibration.
+second or third session connects (`profile_unknown`, after the provider planned its candidate), when the cache is
+cooler than in every fitting sample, when another read holds the capacity slot (`capacity`), and for partial reads
+and the generic plan. They also report what a declined proposal costs. With four connected sessions, the fresh and
+reused instance groups have their own windows, fitted while three other sessions run the native analytic read in a
+loop. Other workloads, streaming delivery, partial reads, other session counts, other cache residencies and default
+settings need their own calibration.

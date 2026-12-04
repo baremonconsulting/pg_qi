@@ -36,6 +36,7 @@
 
 #include "build_ids.h"
 #include "windows.h"
+#include "site_scope.h"
 
 PG_MODULE_MAGIC;
 
@@ -59,6 +60,9 @@ static shmem_request_hook_type previous_request;
 static shmem_startup_hook_type previous_startup;
 static char *cache_guc;
 static char cache_text[16];
+static char *connections_guc;
+static char connections_text[16];
+static char *capacity_guc;
 
 static uint64
 identity_word(uint64 hash, uint64 value)
@@ -281,7 +285,8 @@ calibrated_shape(const QiSelectRequest *request)
 static void *
 reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRefusal *refusal)
 {
-    struct rlimit limit;
+    struct rlimit limit = {0};
+    bool limit_known;
     CacheSample cache = {.identity = UINT64CONST(14695981039346656037), .minimum_residency = 1000000};
     ListCell *cell;
     int connected;
@@ -296,16 +301,19 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     if (capacity.held)
         return NULL;
     *refusal = QI_SELECT_SITE_SCOPE;
-    if (!XactReadOnly || MaxConnections != SITE_MAX_CONNECTIONS ||
-        work_mem != SITE_WORK_MEM || getrlimit(RLIMIT_AS, &limit) != 0 ||
-        limit.rlim_cur != SITE_RLIMIT_AS)
+    limit_known = getrlimit(RLIMIT_AS, &limit) == 0;
+    if (!site_configuration_in_scope(XactReadOnly, MaxConnections, work_mem, limit_known, limit.rlim_cur))
         return NULL;
 #ifndef SITE_COLLECTING
     if (!calibrated_shape(request))
         return NULL;
 #endif
 
-    connected = CountDBBackends(request->database);
+    /*
+     * The load is every client connection of the server, whichever database
+     * it uses: the connection limit bounds them all, and they share the host.
+     */
+    connected = CountDBConnections(InvalidOid);
     if (connected < 1)
         return NULL;
     *refusal = QI_SELECT_SITE_STORAGE;
@@ -383,6 +391,21 @@ show_cache(void)
     return cache_text;
 }
 
+/* The load the site would attest now, so a measurement can wait for the intended one. */
+static const char *
+show_connections(void)
+{
+    snprintf(connections_text, sizeof(connections_text), "%d", CountDBConnections(InvalidOid));
+    return connections_text;
+}
+
+/* Whether a read holds the cluster-wide slot. */
+static const char *
+show_capacity(void)
+{
+    return cluster_capacity != NULL && pg_atomic_read_u32(cluster_capacity) != 0 ? "held" : "free";
+}
+
 void
 _PG_init(void)
 {
@@ -415,4 +438,8 @@ _PG_init(void)
     *registry = &site;
     DefineCustomStringVariable("qi_select_test.cache_ppm", NULL, NULL, &cache_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_cache);
+    DefineCustomStringVariable("qi_select_test.connections", NULL, NULL, &connections_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_connections);
+    DefineCustomStringVariable("qi_select_test.capacity", NULL, NULL, &capacity_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_capacity);
 }

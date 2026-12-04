@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.phase7.select_site.measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, confirmation_plan, instance_confirmation_plan
+from tools.phase7.select_site.measurement_plan import (FORMS, GROUPS, PROFILE_SCHEMA, confirmation_plan, group_name,
+                                                       instance_confirmation_plan)
 
 
 REPORT = Path(__file__).resolve().parents[2] / "tools/phase7/select_site/report.py"
@@ -115,14 +116,14 @@ class ConfirmationPlanTest(unittest.TestCase):
     def instance_confirmation():
         windows = {}
         rows = []
-        for block, (instance, form, value, lanes) in enumerate(instance_confirmation_plan()):
-            identity = INSTANCES.index(instance) + 1
-            name = f"{form}-{instance}-{HASH[:16]}"
-            windows[name] = {"form": form, "instance": instance, "lower": [identity], "upper": [identity],
-                             "latency": {"completion_ms": [0, 8000000, 0, 8000000]}}
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan()):
+            identity = GROUPS.index((instance, form, sessions)) + 1
+            name = f"{group_name(form, instance, sessions)}-{HASH[:16]}"
+            windows[name] = {"form": form, "instance": instance, "sessions": sessions, "lower": [identity],
+                             "upper": [identity], "latency": {"completion_ms": [0, 8000000, 0, 8000000]}}
             for lane in lanes:
                 sequence = 2 * block + 1
-                rows.append(dict(block=block, instance=instance, form=form, lane=lane, input=value,
+                rows.append(dict(block=block, instance=instance, form=form, sessions=sessions, lane=lane, input=value,
                                  result=["1"], cache_ppm=1000000, parse_ms=0.1,
                                  completion_ms=4.0 if lane == "native" else 2.0,
                                  witness=f"sequence={sequence};engine=duckdb;provider_scans=1;profile={name};"
@@ -136,7 +137,7 @@ class ConfirmationPlanTest(unittest.TestCase):
         rows, calibration = self.instance_confirmation()
         result, report = self.run_report(rows, calibration)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(report), 6)
+        self.assertEqual(len(report), len(GROUPS))
         self.assertTrue(all(case["confirmed_pairs"] == 12 for case in report.values()))
         for case in report.values():
             self.assertEqual(case["stages_ms"]["adopt"]["qualification_ms"], 0.2)

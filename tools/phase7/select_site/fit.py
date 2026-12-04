@@ -6,7 +6,7 @@ from math import comb
 from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
-from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA
+from measurement_plan import FORMS, GROUPS, INSTANCES, PROFILE_SCHEMA, group_name
 
 
 def workload(row):
@@ -53,89 +53,93 @@ report = {
 }
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
-for instance in INSTANCES:
-    for form in FORMS:
-        fit = [row for row in rows if (row["instance"], row["form"]) == (instance, form)]
-        validate = [row for row in validation_rows if (row["instance"], row["form"]) == (instance, form)]
-        validation_ids = {row["block"] for row in validate}
-        assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24
+concurrency_axis = features.index("concurrent_queries")
+for instance, form, sessions in GROUPS:
+    fit = [row for row in rows if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
+    validate = [row for row in validation_rows
+                if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
+    validation_ids = {row["block"] for row in validate}
+    assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24, (instance, form, sessions)
+    # The site attests the connected sessions of each request; every sample must carry its group's load.
+    assert all(workload(row)[concurrency_axis] == sessions
+               for row in fit + validate if row["lane"] == "adopt"), (instance, form, sessions)
 
-        axes = [workload(row) for row in fit if row["lane"] == "adopt"]
-        assert len(axes[0]) == len(features)
-        lower = list(map(min, zip(*axes)))
-        upper = list(map(max, zip(*axes)))
-        # Proposal cost enters elapsed time directly. Give it a 100ms live range
-        # beyond fitting observations and add the same allowance to the upper time.
-        proposal_padding_ns = 100_000_000
-        proposal_axis = features.index("proposal_ns")
-        lower[proposal_axis] = 0
-        upper[proposal_axis] += proposal_padding_ns
-        profile = {}
-        for metric in metrics:
-            native = [row[metric] * 1e6 for row in fit if row["lane"] == "native"]
-            provider = [row[metric] * 1e6 for row in fit if row["lane"] == "adopt"]
-            profile[metric] = [int(min(native) * .90),
-                               int(max(native) * 1.3),
-                               0,
-                               int(max(provider) * 1.08 + proposal_padding_ns)]
-        misses = set()
-        for row in validate:
-            index = 0 if row["lane"] == "native" else 2
-            if any(not (profile[metric][index] <= row[metric] * 1e6 <= profile[metric][index + 1])
-                   for metric in metrics):
-                misses.add(row["block"])
-            if row["lane"] == "adopt" and any(not lo <= val <= hi for lo, val, hi in zip(lower, workload(row), upper)):
-                misses.add(row["block"])
-        coverage = .8
-        confidence = .9
-        heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
-                        (1 - coverage) ** miss for miss in range(len(misses) + 1))
-        assert heldout_p < 1 - confidence, (form, misses, heldout_p)
-        for axis in ("delivery", "invocation", "native_structure", "provider_structure",
-                     "runtime_identity", "output_formats", "provider_execution_class"):
-            at = features.index(axis)
-            assert lower[at] == upper[at], (instance, form, axis)
-        classes[instance].add(lower[features.index("provider_execution_class")])
-        structures[form].add(lower[features.index("provider_structure")])
-        absolute = 30_000_000
-        ppm = 50_000
-        assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
-        # The independent pairs must show the same saving that the intervals claim.
-        heldout = {}
-        for row in validate:
-            heldout.setdefault(row["block"], {})[row["lane"]] = row
-        margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
-        assert all(confirmed(margin) for margin in margins.values()), (instance, form, margins)
-        name = f"{form}-{instance}-{evidence[:16]}"
-        report["windows"][name] = {
-            "form": form, "instance": instance,
-            "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
-            "heldout_blocks": sorted(validation_ids), "coverage_test_p": heldout_p, "lower": lower, "upper": upper, "latency": profile,
-            "absolute_margin_ns": absolute, "margin_ppm": ppm, "heldout_margin": margins,
-            "stages_ms": {"training": stage_summary(fit), "validation": stage_summary(validate)},
-        }
+    axes = [workload(row) for row in fit if row["lane"] == "adopt"]
+    assert len(axes[0]) == len(features)
+    lower = list(map(min, zip(*axes)))
+    upper = list(map(max, zip(*axes)))
+    # Proposal cost enters elapsed time directly. Give it a 100ms live range
+    # beyond fitting observations and add the same allowance to the upper time.
+    proposal_padding_ns = 100_000_000
+    proposal_axis = features.index("proposal_ns")
+    lower[proposal_axis] = 0
+    upper[proposal_axis] += proposal_padding_ns
+    profile = {}
+    for metric in metrics:
+        native = [row[metric] * 1e6 for row in fit if row["lane"] == "native"]
+        provider = [row[metric] * 1e6 for row in fit if row["lane"] == "adopt"]
+        profile[metric] = [int(min(native) * .90),
+                           int(max(native) * 1.3),
+                           0,
+                           int(max(provider) * 1.08 + proposal_padding_ns)]
+    misses = set()
+    for row in validate:
+        index = 0 if row["lane"] == "native" else 2
+        if any(not (profile[metric][index] <= row[metric] * 1e6 <= profile[metric][index + 1])
+               for metric in metrics):
+            misses.add(row["block"])
+        if row["lane"] == "adopt" and any(not lo <= val <= hi for lo, val, hi in zip(lower, workload(row), upper)):
+            misses.add(row["block"])
+    coverage = .8
+    confidence = .9
+    heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
+                    (1 - coverage) ** miss for miss in range(len(misses) + 1))
+    assert heldout_p < 1 - confidence, (instance, form, sessions, misses, heldout_p)
+    for axis in ("delivery", "invocation", "native_structure", "provider_structure",
+                 "runtime_identity", "output_formats", "provider_execution_class"):
+        at = features.index(axis)
+        assert lower[at] == upper[at], (instance, form, sessions, axis)
+    classes[instance].add(lower[features.index("provider_execution_class")])
+    structures[form].add(lower[features.index("provider_structure")])
+    absolute = 30_000_000
+    ppm = 50_000
+    assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
+    # The independent pairs must show the same saving that the intervals claim.
+    heldout = {}
+    for row in validate:
+        heldout.setdefault(row["block"], {})[row["lane"]] = row
+    margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
+    assert all(confirmed(margin) for margin in margins.values()), (instance, form, sessions, margins)
+    name = f"{group_name(form, instance, sessions)}-{evidence[:16]}"
+    report["windows"][name] = {
+        "form": form, "instance": instance, "sessions": sessions,
+        "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
+        "heldout_blocks": sorted(validation_ids), "coverage_test_p": heldout_p, "lower": lower, "upper": upper, "latency": profile,
+        "absolute_margin_ns": absolute, "margin_ppm": ppm, "heldout_margin": margins,
+        "stages_ms": {"training": stage_summary(fit), "validation": stage_summary(validate)},
+    }
 
-        windows.append(f"""
-        {{
-            .version = QI_BENEFIT_WORKLOAD_VERSION,
-            .evidence_id = "{name}",
-            .lower = {numbers(lower)},
-            .upper = {numbers(upper)},
-            .training_samples = {len(fit) // 2},
-            .validation_samples = {len(validation_ids)},
-            .validation_misses = {len(misses)},
-            .minimum_coverage_ppm = {int(coverage * 1e6)},
-            .confidence_ppm = {int(confidence * 1e6)},
-            .intervals = {{
-                .first_row = {numbers(profile["first_row_ms"])},
-                .completion = {numbers(profile["completion_ms"])},
-                .absolute_margin_ns = {absolute},
-                .margin_ppm = {ppm},
-            }},
-            .margin_confidence_ppm = {round(MARGIN_CONFIDENCE * 1e6)},
-            .first_row_margin = {{{margins["first_row_ms"]["pairs"]}, {margins["first_row_ms"]["wins"]}}},
-            .completion_margin = {{{margins["completion_ms"]["pairs"]}, {margins["completion_ms"]["wins"]}}},
-        }}""")
+    windows.append(f"""
+    {{
+        .version = QI_BENEFIT_WORKLOAD_VERSION,
+        .evidence_id = "{name}",
+        .lower = {numbers(lower)},
+        .upper = {numbers(upper)},
+        .training_samples = {len(fit) // 2},
+        .validation_samples = {len(validation_ids)},
+        .validation_misses = {len(misses)},
+        .minimum_coverage_ppm = {int(coverage * 1e6)},
+        .confidence_ppm = {int(confidence * 1e6)},
+        .intervals = {{
+            .first_row = {numbers(profile["first_row_ms"])},
+            .completion = {numbers(profile["completion_ms"])},
+            .absolute_margin_ns = {absolute},
+            .margin_ppm = {ppm},
+        }},
+        .margin_confidence_ppm = {round(MARGIN_CONFIDENCE * 1e6)},
+        .first_row_margin = {{{margins["first_row_ms"]["pairs"]}, {margins["first_row_ms"]["wins"]}}},
+        .completion_margin = {{{margins["completion_ms"]["pairs"]}, {margins["completion_ms"]["wins"]}}},
+    }}""")
 assert all(len(values) == 1 for values in classes.values()), classes
 assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes
 assert all(len(values) == 1 for values in structures.values()), structures

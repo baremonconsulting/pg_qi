@@ -11,12 +11,13 @@ from pathlib import Path
 
 from tools.phase7.select_site.margin_evidence import (MARGIN_CONFIDENCE, confirmed, heldout_margin, saving_met,
                                                       sign_test_p)
-from tools.phase7.select_site.measurement_plan import FORMS, INSTANCES
+from tools.phase7.select_site.measurement_plan import FORMS, GROUPS, INSTANCES
 
 SITE = Path(__file__).resolve().parents[2] / "tools/phase7/select_site"
 AXES = 22
 CLASS_AXIS = 21
 STRUCTURE_AXIS = 18
+CONCURRENT_AXIS = 9
 
 
 class MarginEvidenceTest(unittest.TestCase):
@@ -54,21 +55,22 @@ def stage_report(lane, sequence, completion_ms):
 def samples(pairs, first_block, native_ms=2000.0, provider_ms=600.0):
     rows = []
     block = first_block
-    for instance in INSTANCES:
-        for form in FORMS:
-            axes = [1] * AXES
-            axes[CLASS_AXIS] = INSTANCES.index(instance) + 2
-            axes[STRUCTURE_AXIS] = FORMS.index(form) + 11
-            for index in range(pairs):
-                for lane, completion in (("native", native_ms), ("adopt", provider_ms)):
-                    sequence = 2 * block + 1
-                    witness = ("PostgreSQL with routing disabled" if lane == "native" else
-                               f"sequence={sequence};engine=duckdb;workload={','.join(map(str, axes))}")
-                    rows.append({"block": block, "instance": instance, "form": form, "lane": lane,
-                                 "input": (190001, 580001, 840001)[index % 3], "result": ["1"],
-                                 "first_row_ms": completion - .5, "completion_ms": completion,
-                                 "witness": witness, "stages": stage_report(lane, sequence, completion)})
-                block += 1
+    for instance, form, sessions in GROUPS:
+        axes = [1] * AXES
+        axes[CLASS_AXIS] = INSTANCES.index(instance) + 2
+        axes[STRUCTURE_AXIS] = FORMS.index(form) + 11
+        axes[CONCURRENT_AXIS] = sessions
+        for index in range(pairs):
+            for lane, completion in (("native", native_ms), ("adopt", provider_ms)):
+                sequence = 2 * block + 1
+                witness = ("PostgreSQL with routing disabled" if lane == "native" else
+                           f"sequence={sequence};engine=duckdb;workload={','.join(map(str, axes))}")
+                rows.append({"block": block, "instance": instance, "form": form, "sessions": sessions,
+                             "lane": lane,
+                             "input": (190001, 580001, 840001)[index % 3], "result": ["1"],
+                             "first_row_ms": completion - .5, "completion_ms": completion,
+                             "witness": witness, "stages": stage_report(lane, sequence, completion)})
+            block += 1
     return rows
 
 
@@ -91,15 +93,15 @@ class FitTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calibration["calibration_inputs"], [190001, 580001, 840001])
         self.assertEqual(calibration["margin_confidence"], MARGIN_CONFIDENCE)
-        self.assertEqual(len(calibration["windows"]), len(INSTANCES) * len(FORMS))
+        self.assertEqual(len(calibration["windows"]), len(GROUPS))
         for window in calibration["windows"].values():
             for metric in ("first_row_ms", "completion_ms"):
                 self.assertEqual((window["heldout_margin"][metric]["pairs"], window["heldout_margin"][metric]["wins"]),
                                  (18, 18))
             self.assertEqual(window["stages_ms"]["validation"]["adopt"]["qualification_ms"], 2.0)
-        self.assertEqual(len(re.findall(r"\.margin_confidence_ppm = 950000,", windows)), 6)
-        self.assertEqual(len(re.findall(r"\.completion_margin = \{18, 18\},", windows)), 6)
-        self.assertEqual(len(re.findall(r"\.first_row_margin = \{18, 18\},", windows)), 6)
+        self.assertEqual(len(re.findall(r"\.margin_confidence_ppm = 950000,", windows)), len(GROUPS))
+        self.assertEqual(len(re.findall(r"\.completion_margin = \{18, 18\},", windows)), len(GROUPS))
+        self.assertEqual(len(re.findall(r"\.first_row_margin = \{18, 18\},", windows)), len(GROUPS))
 
     def test_every_sample_needs_its_stage_report(self):
         validation = samples(18, 1000)

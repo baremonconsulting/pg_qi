@@ -9,7 +9,8 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import CONFIRMATION_VALUES, FORMS, INSTANCES, LANES, instance_confirmation_plan, instance_plan
+from measurement_plan import CONFIRMATION_VALUES, GROUPS, LANES, instance_confirmation_plan, instance_plan
+from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
 AGGREGATES = {
@@ -96,6 +97,12 @@ def condition_instance(wire, instance, form, lane, value):
     return staged["witness"]
 
 
+# Position of the concurrency axis in a receipt's workload, as in QiBenefitWorkloadAxis.
+CONCURRENT_QUERIES = 9
+# The native analytic read that the other sessions of a multi-session block run in a loop.
+BACKGROUND_INPUT = 190001
+
+
 directory = Path(sys.argv[1])
 data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
@@ -127,30 +134,36 @@ with connect(directory / "socket") as wire:
     reference = {value: native_plan(wire, value) for value in values}
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
-for block, (instance, form, value, lanes) in enumerate(plan):
+for block, (instance, form, sessions, value, lanes) in enumerate(plan):
     measurements = []
-    for lane in lanes:
-        # Hold the OS cache cohort constant while initialising a fresh backend.
-        for path in files:
-            with path.open("rb", buffering=0) as source:
-                while source.readinto(page_buffer):
-                    pass
-        with connect(directory / "socket") as wire:
-            for setting in settings:
-                query(wire, "SET " + setting)
-            parse_ms = None
-            if form == "bind":
-                # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
-                choose_lane(wire, lane)
-                start = perf_counter_ns()
-                checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
-                parse_ms = (perf_counter_ns() - start) / 1e6
-            conditioning = condition_instance(wire, instance, form, lane, value)
-            sample = run(wire, form, lane, value)
-            sample["parse_ms"] = parse_ms
-            sample["instance"] = instance
-            sample["conditioning"] = conditioning
-            measurements.append(sample)
+    with Background(directory / "socket", settings, SUBJECT + str(BACKGROUND_INPUT), sessions - 1):
+        for lane in lanes:
+            # Hold the OS cache cohort constant while initialising a fresh backend.
+            for path in files:
+                with path.open("rb", buffering=0) as source:
+                    while source.readinto(page_buffer):
+                        pass
+            with connect(directory / "socket") as wire:
+                for setting in settings:
+                    query(wire, "SET " + setting)
+                parse_ms = None
+                if form == "bind":
+                    # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
+                    choose_lane(wire, lane)
+                    start = perf_counter_ns()
+                    checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
+                    parse_ms = (perf_counter_ns() - start) / 1e6
+                await_sessions(wire, sessions)
+                conditioning = condition_instance(wire, instance, form, lane, value)
+                sample = run(wire, form, lane, value)
+                sample["parse_ms"] = parse_ms
+                sample["instance"] = instance
+                sample["sessions"] = sessions
+                sample["conditioning"] = conditioning
+                if lane == "adopt":
+                    observed = dict(field.split("=", 1) for field in sample["witness"].split(";"))
+                    assert int(observed["workload"].split(",")[CONCURRENT_QUERIES]) == sessions, sample["witness"]
+                measurements.append(sample)
     assert len({tuple(sample["result"]) for sample in measurements}) == 1, measurements
     for sample in measurements:
         sample["block"] = block
@@ -159,10 +172,10 @@ for block, (instance, form, value, lanes) in enumerate(plan):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for instance in INSTANCES:
-    for form in FORMS:
-        for lane in LANES:
-            subset = [row for row in samples if (row["instance"], row["form"], row["lane"]) == (instance, form, lane)]
-            print(instance, form, lane, len(subset),
-                  f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
-                  f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)
+for instance, form, sessions in GROUPS:
+    for lane in LANES:
+        subset = [row for row in samples
+                  if (row["instance"], row["form"], row["sessions"], row["lane"]) == (instance, form, sessions, lane)]
+        print(instance, form, f"{sessions}s", lane, len(subset),
+              f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
+              f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)
