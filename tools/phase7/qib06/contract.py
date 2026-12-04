@@ -85,12 +85,20 @@ def schedule(corpus):
     return visits
 
 
+def focused_schedule(corpus, cells):
+    """The confirmation's visits of the chosen (clients, cache) cells, in their frozen order and mode rotation."""
+    cells = tuple(tuple(cell) for cell in cells)
+    if not cells or len(set(cells)) != len(cells) or not set(cells) <= set(CELLS):
+        raise ValueError(f"unknown, duplicate or empty cell selection {cells}")
+    return [(block, mode) for block, mode in schedule(corpus) if (block["clients"], block["cache"]) in cells]
+
+
 def visit_key(visit):
     return tuple(visit[field] for field in ("clients", "cache", "index", "mode"))
 
 
-def validate_visits(corpus, visits, identity=None, *, allow_prefix=False):
-    expected = schedule(corpus)
+def validate_visits(corpus, visits, identity=None, *, allow_prefix=False, cells=None):
+    expected = schedule(corpus) if cells is None else focused_schedule(corpus, cells)
     observed = {}
     for ordinal, visit in enumerate(visits):
         key = visit_key(visit)

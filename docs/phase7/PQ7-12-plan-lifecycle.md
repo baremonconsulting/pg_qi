@@ -10,8 +10,8 @@ their executions.
 ## Publication boundary
 
 The planner prepares an unpublished candidate. The lifecycle layer records a
-bounded SHA-256 digest of plan topology, planner estimates and statement
-metadata. It visits at most 8192 plan nodes and never serialises expression
+bounded digest of plan topology, planner estimates and statement
+metadata (SHA-256 until PQ-89; see the revision below). It visits at most 8192 plan nodes and never serialises expression
 values, SQL text or parameter contents. The fixed eight-entry backend-local
 registry retains only the digest. Each newly planned candidate retires older
 unbound candidates, preventing
@@ -27,6 +27,12 @@ all unbound alternatives, including a generic plan built for cost comparison
 but rejected in favour of a custom plan. The first
 `ExecutorRun` publishes the candidate and immediately removes the pending
 entry. Execution-only metadata is not part of the digest.
+
+Revision for PQ-89 (2026-12-04): the digest is now 128 bits from two independently seeded lanes of PostgreSQL's
+`hash_bytes_extended` over the same bounded token stream, not SHA-256. It only links a copied plan to the observation
+armed for it in this backend; it is no security boundary, and the exact count certificate keeps its own guard. On the
+read path each SHA-256 digest through OpenSSL cost about 1.8 microseconds, and `off` and `shadow` fingerprint a
+cached plan twice (when it is armed and when PostgreSQL executes its copy). The matching rules above are unchanged.
 
 Failure to fingerprint, registry exhaustion, an oversized plan, a mismatched
 plan, or a missing execution hook leaves the snapshot unchanged. A direct

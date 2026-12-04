@@ -14,6 +14,10 @@ from . import contract
 from .contract import ANALYTIC, MODES
 
 
+# The pilot's short-read latency limits: name, percentile, relative limit (percent) and absolute limit (ns).
+OVERHEAD_LIMITS = (("p95", .95, 15, 25000), ("p99", .99, 20, 50000))
+
+
 def percentile(rows, metric, fraction):
     values = sorted(row[metric] for row in rows if row[metric] is not None)
     if not values:
@@ -85,6 +89,73 @@ def check_receipt(mode, clients, request, selected, calibration):
         and all(low <= measured <= high for low, measured, high in zip(profile["lower"], workload, profile["upper"]))
     )
     return True, not proved
+
+
+def focused(corpus, visits, cells, identity=None):
+    """PQ-89: the pilot's short-read overhead rule on a focused run of the chosen cells.
+
+    Every visit must be one the confirmation plans for these cells, in its frozen order and cache cohort. Each cell
+    keeps the confirmation report's p95 and p99 rule against the same cell's native visits. Each block also pairs its
+    own visits: the median short read of a mode minus the native median, with a one-sided sign test over the blocks.
+    The run is valid only without read errors, without a result that differs from the block's native visit and
+    without a DuckDB execution other than a qualified analytic read; an invalid run's latencies are no evidence.
+    """
+    observed = contract.validate_visits(corpus, visits, identity, cells=cells)
+    short_rows = collections.defaultdict(list)
+    block_medians = {}
+    errors = collections.Counter()
+    parity_failures = unexpected_delegations = 0
+    fields = ("row_count", "rows_sha256", "types", "sqlstate", "transaction")
+    for (clients, cache, index, mode), visit in observed.items():
+        native = observed.get((clients, cache, index, "postgresql"))
+        if native is not None and mode != "postgresql":
+            for row, reference in zip(visit["requests"], native["requests"], strict=True):
+                parity_failures += any(row.get(field) != reference.get(field) for field in fields)
+        for row in visit["requests"]:
+            # As in the confirmation: DuckDB may run only qualified analytic reads, and no other engine may appear.
+            engine = receipt_fields(row.get("receipt", "")).get("engine")
+            unexpected_delegations += (engine not in (None, "postgresql", "duckdb") or engine == "duckdb"
+                                       and (mode != "qualified" or row["kind"] not in ANALYTIC))
+        residency = visit["cache_prepared_ppm"]
+        if not (residency >= 900000 if cache == "warm" else 500000 <= residency < 900000):
+            raise ValueError(f"wrong cache cohort in {clients}/{cache}/{index}/{mode}")
+        for row in visit["requests"]:
+            if row["completion_ns"] != row["end_ns"] - row["start_ns"] or row["completion_ns"] <= 0:
+                raise ValueError(f"invalid request timestamps in {clients}/{cache}/{index}/{mode}")
+            if row["sqlstate"] != "00000":
+                errors[f"{clients}/{cache}/{mode}/{row['sqlstate']}"] += 1
+        short = [row for row in visit["requests"] if row["kind"] not in ANALYTIC]
+        short_rows[clients, cache, mode].extend(short)
+        block_medians[clients, cache, index, mode] = median(row["completion_ns"] for row in short)
+    cells_report, paired = {}, {}
+    for (clients, cache, mode), short in sorted(short_rows.items()):
+        name = f"{clients}/{cache}/{mode}"
+        cell = {"requests": len(short), "short_p95_ns": percentile(short, "completion_ns", .95),
+                "short_p99_ns": percentile(short, "completion_ns", .99)}
+        if mode != "postgresql":
+            native = short_rows[clients, cache, "postgresql"]
+            for limit, fraction, percent, absolute in OVERHEAD_LIMITS:
+                actual = percentile(short, "completion_ns", fraction)
+                reference = percentile(native, "completion_ns", fraction)
+                cell[limit + "_overhead"] = {
+                    "reference_ns": reference, "delta_ns": actual - reference,
+                    "relative_pct": 100 * (actual - reference) / reference,
+                    "status": status(within_overhead(reference, actual, percent, absolute)),
+                }
+            deltas = [block_medians[clients, cache, index, mode] - block_medians[clients, cache, index, "postgresql"]
+                      for index in range(contract.BLOCKS_PER_CELL)
+                      if (clients, cache, index, mode) in block_medians
+                      and (clients, cache, index, "postgresql") in block_medians]
+            slower = sum(delta > 0 for delta in deltas)
+            paired[name] = {
+                "blocks": len(deltas), "slower_blocks": slower,
+                "median_block_delta_ns": median(deltas) if deltas else None,
+                "sign_test_p": sum(math.comb(len(deltas), k) for k in range(slower, len(deltas) + 1)) / 2 ** len(deltas),
+            }
+        cells_report[name] = cell
+    return {"valid": not errors and not parity_failures and not unexpected_delegations,
+            "cells": cells_report, "paired": paired, "errors": dict(errors),
+            "parity_failures": parity_failures, "unexpected_delegations": unexpected_delegations}
 
 
 def cancellation_status(controls):
@@ -210,9 +281,8 @@ def summarize(corpus, observed, calibration, controls, identity=None):
         native_blocks = effects.get((clients, cache, "postgresql"), [])
         if mode != "postgresql":
             native_short = [row for block in native_blocks for row in block if row["kind"] not in ANALYTIC]
-            for name, actual, fraction, percent, absolute in (
-                ("p95", p95, .95, 15, 25000), ("p99", p99, .99, 20, 50000),
-            ):
+            for name, fraction, percent, absolute in OVERHEAD_LIMITS:
+                actual = percentile(short, "completion_ns", fraction)
                 reference = percentile(native_short, "completion_ns", fraction)
                 delta = actual - reference
                 passed = within_overhead(reference, actual, percent, absolute)

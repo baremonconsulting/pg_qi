@@ -326,6 +326,7 @@ PG_FUNCTION_INFO_V1(qi_test_profile_contract);
 PG_FUNCTION_INFO_V1(qi_test_profile_parse);
 PG_FUNCTION_INFO_V1(qi_test_benefit_contract);
 PG_FUNCTION_INFO_V1(qi_test_lifecycle_contract);
+PG_FUNCTION_INFO_V1(qi_test_lifecycle_fingerprint_permille);
 PG_FUNCTION_INFO_V1(qi_test_shadow_p0_observer_contract);
 PG_FUNCTION_INFO_V1(qi_test_semantic_contract);
 PG_FUNCTION_INFO_V1(qi_test_semantic_probe);

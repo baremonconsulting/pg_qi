@@ -207,14 +207,15 @@ def work(socket, mode, requests, worker, workers, synchronize, stages):
 
 
 @contextmanager
-def server(pilot, prefix, site, mode, clients, log):
+def server(pilot, prefix, site, mode, clients, log, preload=None):
     unit = f"qib06-{uuid.uuid4().hex}.service"
     bin_dir = prefix / "bin"
     lib = command(bin_dir / "pg_config", "--pkglibdir")
     socket = pilot / "socket"
     if (pilot / "data/postmaster.pid").exists():
         raise ValueError("the pilot fixture already has a postmaster")
-    preload = "" if mode == "postgresql" else f"pg_duckdb,{site},pg_qi"
+    if preload is None:
+        preload = "" if mode == "postgresql" else f"pg_duckdb,{site},pg_qi"
     settings = ("listen_addresses=", f"max_connections={clients + 1}", "superuser_reserved_connections=0",
                 f"shared_preload_libraries={preload}", "autovacuum=off", "max_wal_size=64MB", "min_wal_size=32MB",
                 "log_line_prefix=%m [%p] ")
@@ -306,14 +307,21 @@ def fixture_inputs(pilot):
     return checksums
 
 
-def run_manifest(pilot, build, site, calibration, smoke, stages):
+def run_purpose(smoke, stages, cells):
+    if cells:
+        return "diagnostic-focused" if stages else "focused"
+    return "diagnostic-smoke" if stages else "smoke" if smoke else "confirmation"
+
+
+def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None):
     frozen = fixture_inputs(pilot)
     files = [pilot / "relations.tsv", *relation_paths(pilot)]
     driver = {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))}
     driver["protocol.py"] = contract.file_sha256(Path(protocol.__file__))
     return {
         "schema": contract.RUN_SCHEMA,
-        "purpose": "diagnostic-smoke" if stages else "smoke" if smoke else "confirmation",
+        "purpose": run_purpose(smoke, stages, cells),
+        **({"cells": [list(cell) for cell in cells]} if cells else {}),
         "installation": installed_identity(build, site, calibration),
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in files)),
         "corpus": frozen["corpus.json"],
@@ -377,6 +385,7 @@ def stage_comparison(observations):
             planner = values["planner_ns"] or 0
             client_first = row["first_row_ns"]
             values.update(
+                clients=visit.get("clients"), cache=visit.get("cache"), index=visit.get("index"),
                 kind=row["kind"],
                 engine=receipt.get("engine", "postgresql"),
                 client_first_row_ns=client_first,
@@ -386,21 +395,24 @@ def stage_comparison(observations):
                                        if client_first is not None and values["first_row_ns"] is not None else None),
             )
             samples.append(values)
-        results[mode] = samples
+        results.setdefault(mode, []).extend(samples)
     return results
 
 
-def replay(pilot, build, site, output, smoke, resume, stages):
+def replay(pilot, build, site, output, smoke, resume, stages, cells=None):
     source = pilot / "frozen/corpus.json"
     calibration = site.parent / "calibration.json"
-    manifest = run_manifest(pilot, build, site, calibration, smoke, stages)
+    manifest = run_manifest(pilot, build, site, calibration, smoke, stages, cells)
     identity = contract.object_sha256(manifest)
     observed_path = output / "visits.jsonl"
     corpus = json.loads(source.read_text())
-    planned = smoke_schedule() if smoke else contract.schedule(corpus)
+    if cells:
+        planned = contract.focused_schedule(corpus, cells)
+    else:
+        planned = smoke_schedule() if smoke else contract.schedule(corpus)
     visits = []
     if resume:
-        if smoke or (output / "seal.json").exists():
+        if smoke or cells or (output / "seal.json").exists():
             raise ValueError("only a stopped unsealed confirmation can be resumed")
         if json.loads((output / "manifest.json").read_text()) != manifest:
             raise ValueError("the resumed run has a different input or build identity")
@@ -424,7 +436,19 @@ def replay(pilot, build, site, output, smoke, resume, stages):
             stream.write(json.dumps(evidence, allow_nan=False) + "\n")
             os.fsync(stream.fileno())
             visits.append(evidence)
-    if smoke:
+    if cells:
+        result = report.focused(corpus, visits, cells, identity)
+        if stages:
+            result["phase_comparison"] = stage_comparison(visits)
+        contract.write_json(output / "focused.json", result)
+        if not result["valid"]:
+            print(f"INVALID focused run: errors {result['errors']}, parity failures {result['parity_failures']}, "
+                  f"unexpected delegations {result['unexpected_delegations']}", flush=True)
+        for name, cell in result["cells"].items():
+            if "p95_overhead" in cell:
+                print(name, *(f"{limit}={cell[limit + '_overhead']['delta_ns'] / 1e3:+.1f}us "
+                              f"{cell[limit + '_overhead']['status']}" for limit in ("p95", "p99")), flush=True)
+    elif smoke:
         selections = check_smoke(visits, json.loads((output / "calibration.json").read_text()))
         result = {"status": "PASS", "run": identity, "duckdb": selections}
         if stages:
@@ -437,10 +461,10 @@ def replay(pilot, build, site, output, smoke, resume, stages):
         if not controls.exists():
             contract.write_json(controls, collect(pilot, build / "prefix", site, output / "logs"))
         contract.validate_visits(corpus, visits, identity)
-    if run_manifest(pilot, build, site, calibration, smoke, stages) != manifest:
+    if run_manifest(pilot, build, site, calibration, smoke, stages, cells) != manifest:
         raise ValueError("the pilot fixture or installation changed during measurement")
     artifacts = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl",
-                 "smoke.json" if smoke else "controls.json")
+                 "focused.json" if cells else "smoke.json" if smoke else "controls.json")
     contract.write_json(output / "seal.json", contract.seal(output, artifacts))
     print(f"Seal SHA-256 {contract.file_sha256(output / 'seal.json')}", flush=True)
 
@@ -453,15 +477,26 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--smoke", action="store_true", help="use independent probe inputs outside confirmation")
     parser.add_argument("--resume", action="store_true", help="resume a verified stopped confirmation prefix")
-    parser.add_argument("--stage-timings", action="store_true", help="collect a separate diagnostic smoke with timings")
+    parser.add_argument("--stage-timings", action="store_true",
+                        help="collect a separate diagnostic smoke or focused run with timings")
+    parser.add_argument("--cells", help="replay only the confirmation visits of these cells, such as 1/cool,4/cool")
     args = parser.parse_args()
-    if args.stage_timings and not args.smoke:
-        parser.error("--stage-timings belongs to a separate --smoke run")
+    cells = None
+    if args.cells:
+        if args.smoke or args.resume:
+            parser.error("--cells is a separate focused run")
+        try:
+            cells = tuple((int(clients), cache) for clients, cache in
+                          (cell.split("/") for cell in args.cells.split(",")))
+        except ValueError:
+            parser.error("--cells takes clients/cache pairs, such as 1/cool,4/cool")
+    if args.stage_timings and not (args.smoke or cells):
+        parser.error("--stage-timings belongs to a separate --smoke or --cells run")
     pilot = args.pilot.resolve()
     with (pilot / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         replay(pilot, args.build.resolve(), args.site.resolve(), args.output.resolve(), args.smoke,
-               args.resume, args.stage_timings)
+               args.resume, args.stage_timings, cells)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ extern void qi_lifecycle_reset(void);
 
 #if PG_QI_TESTING
 extern PGDLLEXPORT Datum qi_test_lifecycle_contract(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum qi_test_lifecycle_fingerprint_permille(PG_FUNCTION_ARGS);
 #endif
 
 #endif /* PG_QI_QI_LIFECYCLE_H */

@@ -59,6 +59,27 @@ and completion times to the same backend's V1 execution sequence. It
 reports the residual between the client clock and the observed planner and
 executor intervals. The individual provider intervals can overlap.
 
+## Focused overhead runs and layer attribution
+
+To recheck the short-read overhead of chosen cells without a full confirmation, replay only their confirmation visits
+with `--cells`, for example `--cells 1/cool,4/cool`. The visits, their frozen mode order, cache cohorts and workload
+are the confirmation's. The sealed `focused.json` applies the confirmation's p95 and p99 rule to each cell and pairs
+every block's visits (median short read of a mode minus the native median, with a one-sided sign test). Add
+`--stage-timings` for a separate diagnostic run with stage reports. A focused run is never a confirmation.
+
+```sh
+python3 -m tools.phase7.qib06.run "$fixture" "$build" "$site" "$focused" --cells 1/cool,4/cool
+python3 -m tools.phase7.qib06.attribution "$fixture" "$build" "$site" "$attribution" --cycles 12
+```
+
+`attribution.py` measures the per-read cost of each loaded layer on the same fixture with a warm cache and one
+session: stock PostgreSQL, pg_duckdb only, pg_qi `off`, `off` with the runner's receipt query after each read,
+`shadow`, and `shadow` with that query. The order rotates, so the cycle count is a multiple of six and in every six
+cycles each configuration takes every position once. `attribution.json` reports each layer's median and p95 delta and
+the cycles in which it was higher. A run is valid only without read errors; `focused.json` also records parity
+failures against the block's native visit and DuckDB executions other than qualified analytic reads, and marks
+such a run invalid.
+
 ## Final candidate and resume
 
 Run confirmation only against a frozen final candidate with a fresh
