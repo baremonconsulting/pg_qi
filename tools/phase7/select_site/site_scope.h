@@ -26,4 +26,17 @@ site_configuration_in_scope(bool read_only, int max_connections, int work_mem_kb
         address_limit_known && address_limit == SITE_RLIMIT_AS;
 }
 
+/*
+ * PQ-91: a delegated read runs as one long in-memory CPU burst. When the client
+ * sessions already occupy every CPU the server may use, that burst holds a CPU
+ * that the other sessions' short reads need, so the site keeps the native plan.
+ * Delegation stays possible while at least one CPU is left over. An unknown CPU
+ * count or a server without a client session never has a spare CPU.
+ */
+static inline bool
+site_has_spare_cpu(int connected, int available_cpus)
+{
+    return connected >= 1 && available_cpus >= 1 && connected < available_cpus;
+}
+
 #endif /* PG_QI_SITE_SCOPE_H */

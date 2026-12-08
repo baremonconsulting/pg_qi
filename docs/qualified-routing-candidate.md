@@ -32,6 +32,8 @@ receipt records the reason.
   - With four connections, it covers fresh and reused instances.
   - Any other count keeps reads native. An extra monitoring, pooler or idle `psql` connection is enough to do that.
   - Delegated reads share one capacity lease. A read that finds the lease taken stays native with reason `capacity`.
+  - When the connections occupy every CPU the server may run on, reads stay native with reason `capacity` (PQ-91).
+    On the four-vCPU qualification host this applies to four connections, so only the one-connection windows delegate there.
 - **Server scope.**
   - The server allows at most five connections.
   - Transactions are read-only and the process address-space limit is 3 GiB.

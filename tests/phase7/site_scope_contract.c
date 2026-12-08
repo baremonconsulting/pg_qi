@@ -46,6 +46,34 @@ main(void)
             return (int) i + 1;
         }
     }
+    /* PQ-91: no delegation while the client sessions occupy every CPU the server may use. */
+    static const struct
+    {
+        const char *name;
+        int connected;
+        int available_cpus;
+        bool spare;
+    } loads[] = {
+        {"one session on four CPUs", 1, 4, true},
+        {"three sessions on four CPUs", 3, 4, true},
+        {"four sessions on four CPUs", 4, 4, false},
+        {"five sessions on four CPUs", 5, 4, false},
+        {"four sessions on six CPUs", 4, 6, true},
+        {"one session on one CPU", 1, 1, false},
+        {"unknown CPU count", 1, 0, false},
+        {"no client session", 0, 4, false},
+    };
+
+    for (size_t i = 0; i < sizeof(loads) / sizeof(loads[0]); i++)
+    {
+        bool spare = site_has_spare_cpu(loads[i].connected, loads[i].available_cpus);
+
+        if (spare != loads[i].spare)
+        {
+            printf("load case %zu (%s): spare=%d, expected %d\n", i + 1, loads[i].name, spare, loads[i].spare);
+            return 100 + (int) i + 1;
+        }
+    }
     puts("PQ-88 site scope contract PASS");
     return 0;
 }
