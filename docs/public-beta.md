@@ -71,7 +71,9 @@ selected = report["control"]
 refused = report["concurrency"]
 assert selected["engine"] == "duckdb" and selected["reason"] == "selected"
 assert int(selected["provider_scans"]) > 0
-assert refused["engine"] == "postgresql" and refused["reason"] == "profile_unknown"
+affinity = report.get("cpu_affinity")
+expected_reason = "capacity" if affinity and len(affinity) == 2 else "profile_unknown"
+assert refused["engine"] == "postgresql" and refused["reason"] == expected_reason
 assert int(refused["provider_scans"]) == 0
 print("Selected DuckDB:", selected["reason"], selected["provider_scans"])
 print("Kept PostgreSQL:", refused["reason"], refused["provider_scans"])
@@ -80,11 +82,12 @@ PY
 
 The control verifies actual DuckDB scans. The concurrency case verifies
 that PostgreSQL runs the saved plan when a second session moves the read
-outside the fitted workload. Keep `gates-report.json`, the build
+outside the fitted workload or occupies the remaining CPU. Keep `gates-report.json`, the build
 manifest, `confirmation-report.json` for paired timings, and
 `replacement-report.json` for the provider replacement check. The
 confirmation report covers seven distinct aggregates on one fully cached
-workload, with one active read-only session, a two-connection cluster,
+workload, with one read-only session, additional four-session pairs where
+the recorded backend affinity allows them, a five-connection cluster,
 `work_mem = 4MB`, `duckdb.max_memory = 768` and a 3 GiB process
 address-space limit. It measures the simple-protocol literal and custom-plan
 Bind with text results and materialised delivery. Generic plans, binary

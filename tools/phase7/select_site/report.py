@@ -7,19 +7,20 @@ from pathlib import Path
 from statistics import median
 
 from margin_evidence import stage_summary
-from measurement_plan import GROUPS, LANES, PROFILE_SCHEMA, group_name, instance_confirmation_plan
+from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, group_name,
+                              instance_confirmation_plan, measurement_groups, sample_affinity)
 
 
 class ConfirmationFailed(Exception):
     """A complete confirmation did not reproduce a qualified benefit."""
 
 
-def pair_samples(rows):
+def pair_samples(rows, affinity=None):
     if not isinstance(rows, list):
         raise ValueError("confirmation samples must be an array")
     expected = {
         (block, instance, form, sessions, lane): value
-        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan())
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan(affinity))
         for lane in lanes
     }
     pairs = {}
@@ -42,6 +43,8 @@ def pair_samples(rows):
     missing = expected.keys() - seen
     if missing:
         raise ValueError(f"missing {len(missing)} confirmation samples, starting with {min(missing)!r}")
+    if sample_affinity(rows) != affinity:
+        raise ValueError("confirmation samples use a different backend CPU affinity than calibration")
     return pairs
 
 
@@ -49,7 +52,7 @@ def profiles(calibration):
     suffix = calibration["sample_sha256"][:16]
     groups = {}
     windows = calibration["windows"]
-    for instance, form, sessions in GROUPS:
+    for instance, form, sessions in measurement_groups(calibration_affinity(calibration)):
         group = group_name(form, instance, sessions)
         name = f"{group}-{suffix}"
         profile = windows[name]
@@ -65,7 +68,7 @@ def confirm(calibration, rows):
     # Calibrations are per instance class, SQL form and session load (PQ-86); the per-form ones before it have no schema.
     if calibration.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unsupported calibration schema")
-    samples = pair_samples(rows)
+    samples = pair_samples(rows, calibration_affinity(calibration))
     # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
     reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
     if reused:

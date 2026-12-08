@@ -9,7 +9,8 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import CONFIRMATION_VALUES, GROUPS, LANES, instance_confirmation_plan, instance_plan
+from measurement_plan import (CONFIRMATION_VALUES, LANES, backend_affinity, calibration_affinity,
+                              instance_confirmation_plan, instance_plan, measurement_groups)
 from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
@@ -106,9 +107,9 @@ data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
 page_buffer = bytearray(4 * 1024 * 1024)
 
-if len(sys.argv) > 3 and sys.argv[3] == "confirmation":
+confirmation = len(sys.argv) > 3 and sys.argv[3] == "confirmation"
+if confirmation:
     values = CONFIRMATION_VALUES
-    plan = instance_confirmation_plan()
 else:
     # Training and validation share these thresholds.
     values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
@@ -116,8 +117,8 @@ else:
     for required in ("PGQI_MEASURE_REPEATS", "PGQI_MEASURE_SEED"):
         if required not in os.environ:
             sys.exit(f"{required} is required: run-all.sh sets it for each phase")
-    plan = instance_plan(values, int(os.environ["PGQI_MEASURE_REPEATS"]),
-                         random.Random(int(os.environ["PGQI_MEASURE_SEED"])))
+    repeats = int(os.environ["PGQI_MEASURE_REPEATS"])
+    randomizer = random.Random(int(os.environ["PGQI_MEASURE_SEED"]))
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
@@ -128,6 +129,11 @@ settings = (
 name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
 
 with connect(directory / "socket") as wire:
+    affinity = backend_affinity(wire)
+    if confirmation:
+        calibration = json.loads((directory / "calibration.json").read_text())
+        if calibration_affinity(calibration) != affinity:
+            raise RuntimeError("confirmation backend CPU affinity differs from calibration")
     for setting in settings:
         query(wire, "SET " + setting)
     paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
@@ -136,9 +142,13 @@ with connect(directory / "socket") as wire:
     reference = {value: native_plan(wire, value) for value in values}
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
+affinity_set = set(affinity)
+plan = instance_confirmation_plan(affinity) if confirmation else instance_plan(values, repeats, randomizer, affinity)
 for block, (instance, form, sessions, value, lanes) in enumerate(plan):
     measurements = []
-    with Background(directory / "socket", settings, SUBJECT + str(BACKGROUND_INPUT), sessions - 1):
+    with Background(directory / "socket", settings, SUBJECT + str(BACKGROUND_INPUT), sessions - 1) as load:
+        if any(os.sched_getaffinity(pid) != affinity_set for pid in load.pids):
+            raise RuntimeError("background PostgreSQL backend CPU affinity differs from the measurement plan")
         for lane in lanes:
             # Hold the OS cache cohort constant while initialising a fresh backend.
             for path in files:
@@ -146,6 +156,9 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                     while source.readinto(page_buffer):
                         pass
             with connect(directory / "socket") as wire:
+                observed_affinity = backend_affinity(wire)
+                if observed_affinity != affinity:
+                    raise RuntimeError("measured PostgreSQL backend CPU affinity differs from the measurement plan")
                 for setting in settings:
                     query(wire, "SET " + setting)
                 parse_ms = None
@@ -162,6 +175,7 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                 sample["instance"] = instance
                 sample["sessions"] = sessions
                 sample["conditioning"] = conditioning
+                sample["cpu_affinity"] = list(observed_affinity)
                 if lane == "adopt":
                     observed = dict(field.split("=", 1) for field in sample["witness"].split(";"))
                     assert int(observed["workload"].split(",")[CONCURRENT_QUERIES]) == sessions, sample["witness"]
@@ -174,7 +188,7 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for instance, form, sessions in GROUPS:
+for instance, form, sessions in measurement_groups(affinity):
     for lane in LANES:
         subset = [row for row in samples
                   if (row["instance"], row["form"], row["sessions"], row["lane"]) == (instance, form, sessions, lane)]

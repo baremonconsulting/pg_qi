@@ -18,6 +18,8 @@ AXES = 22
 CONCURRENT_AXIS = 9
 STRUCTURE_AXIS = 18
 CLASS_AXIS = 21
+FOUR_CPUS = (1, 3, 5, 7)
+FIVE_CPUS = FOUR_CPUS + (9,)
 
 
 def stage_report(lane, sequence, completion_ms):
@@ -31,11 +33,11 @@ def stage_report(lane, sequence, completion_ms):
             f"delivery_ns=50000;first_row_ns={run_ns - 1000};run_ns={run_ns}")
 
 
-def samples(pairs, first_block, attested=None):
-    """Paired rows for every group; `attested` overrides the concurrency the site reports."""
+def samples(pairs, first_block, attested=None, *, affinity=None):
+    """Paired rows for eligible groups; `attested` overrides the concurrency the site reports."""
     rows = []
     block = first_block
-    for instance, form, sessions in plan.GROUPS:
+    for instance, form, sessions in plan.measurement_groups(affinity):
         axes = [1] * AXES
         axes[CLASS_AXIS] = plan.INSTANCES.index(instance) + 2
         axes[STRUCTURE_AXIS] = plan.FORMS.index(form) + 11
@@ -45,10 +47,13 @@ def samples(pairs, first_block, attested=None):
                 sequence = 2 * block + 1
                 witness = ("PostgreSQL with routing disabled" if lane == "native" else
                            f"sequence={sequence};engine=duckdb;workload={','.join(map(str, axes))}")
-                rows.append({"block": block, "instance": instance, "form": form, "sessions": sessions,
-                             "lane": lane, "input": (190001, 580001, 840001)[index % 3], "result": ["1"],
-                             "first_row_ms": completion - .5, "completion_ms": completion,
-                             "witness": witness, "stages": stage_report(lane, sequence, completion)})
+                row = {"block": block, "instance": instance, "form": form, "sessions": sessions,
+                       "lane": lane, "input": (190001, 580001, 840001)[index % 3], "result": ["1"],
+                       "first_row_ms": completion - .5, "completion_ms": completion,
+                       "witness": witness, "stages": stage_report(lane, sequence, completion)}
+                if affinity is not None:
+                    row["cpu_affinity"] = list(affinity)
+                rows.append(row)
             block += 1
     return rows
 
@@ -70,6 +75,20 @@ class SessionPlanTest(unittest.TestCase):
         self.assertTrue(all(count == 12 for count in counts.values()))
         self.assertEqual(plan.group_name("bind", "reused", 4), "bind-reused-4s")
 
+    def test_cpu_affinity_filters_the_randomized_pair_and_lane_order(self):
+        single_session = tuple(group for group in plan.GROUPS if group[2] == 1)
+        self.assertEqual(len(single_session), 6)
+        self.assertEqual(tuple(plan.measurement_groups(FOUR_CPUS)), single_session)
+        self.assertEqual(tuple(plan.measurement_groups(FIVE_CPUS)), plan.GROUPS)
+        self.assertEqual(tuple(plan.measurement_groups(tuple(range(8)))), plan.GROUPS)
+
+        values, repeats, seed = (1, 2, 3), 4, 7
+        full = list(plan.instance_plan(values, repeats, random.Random(seed)))
+        selected = list(plan.instance_plan(values, repeats, random.Random(seed), affinity=FOUR_CPUS))
+        self.assertEqual(selected, [row for row in full if row[2] == 1])
+        self.assertEqual(Counter(row[:3] for row in selected), {group: 12 for group in single_session})
+        self.assertEqual(list(plan.instance_plan(values, repeats, random.Random(seed), affinity=FIVE_CPUS)), full)
+
 
 class SessionFitTest(unittest.TestCase):
     def run_fit(self, training, validation):
@@ -88,6 +107,7 @@ class SessionFitTest(unittest.TestCase):
     def test_each_group_gets_a_window_for_its_attested_load(self):
         result, calibration, windows = self.run_fit(samples(12, 0), samples(18, 1000))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("cpu_affinity", calibration)
         self.assertEqual(len(calibration["windows"]), len(plan.GROUPS))
         suffix = calibration["sample_sha256"][:16]
         for instance, form, sessions in plan.GROUPS:
@@ -101,6 +121,56 @@ class SessionFitTest(unittest.TestCase):
         result, calibration, windows = self.run_fit(samples(12, 0, attested=2), samples(18, 1000))
         self.assertNotEqual(result.returncode, 0)
         self.assertIsNone(windows)
+
+    def test_fit_freezes_the_measured_affinity_and_fits_only_eligible_groups(self):
+        for affinity, session_counts in ((FOUR_CPUS, {1}), (FIVE_CPUS, {1, 4})):
+            with self.subTest(cpu_count=len(affinity)):
+                result, calibration, windows = self.run_fit(samples(12, 0, affinity=affinity),
+                                                             samples(18, 1000, affinity=affinity))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calibration["cpu_affinity"], list(affinity))
+                expected = {group for group in plan.GROUPS if group[2] in session_counts}
+                observed = {(row["instance"], row["form"], row["sessions"])
+                            for row in calibration["windows"].values()}
+                self.assertEqual(observed, expected)
+                self.assertEqual(len(calibration["windows"]), len(expected))
+                self.assertIn("#define SITE_MAX_CONNECTIONS 5", windows)
+
+    def test_fit_rejects_lost_mixed_or_different_affinity(self):
+        for error in ("untagged training", "untagged validation", "partly untagged", "mixed CPU IDs",
+                      "different CPU IDs"):
+            with self.subTest(error=error):
+                # All ten groups remain eligible in both sets. A count check alone would miss these errors.
+                training_affinity = None if error == "untagged training" else FIVE_CPUS
+                validation_affinity = None if error == "untagged validation" else FIVE_CPUS
+                if error == "different CPU IDs":
+                    validation_affinity = FOUR_CPUS + (11,)
+                training = samples(12, 0, affinity=training_affinity)
+                validation = samples(18, 1000, affinity=validation_affinity)
+                if error == "partly untagged":
+                    del training[0]["cpu_affinity"]
+                elif error == "mixed CPU IDs":
+                    training[0]["cpu_affinity"] = list(FOUR_CPUS + (11,))
+                result, calibration, windows = self.run_fit(training, validation)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("affinity", result.stderr.lower())
+                self.assertIsNone(calibration)
+                self.assertIsNone(windows)
+
+    def test_fit_rejects_samples_from_ineligible_groups(self):
+        training = samples(12, 0, affinity=FOUR_CPUS)
+        validation = samples(18, 1000, affinity=FOUR_CPUS)
+        extra = [{**row, "cpu_affinity": list(FOUR_CPUS)} for row in samples(1, 2000, affinity=FIVE_CPUS)
+                 if row["sessions"] == 4]
+        invalid_submissions = (("training", training + extra, validation),
+                               ("validation", training, validation + extra))
+        for phase, supplied_training, supplied_validation in invalid_submissions:
+            with self.subTest(phase=phase):
+                result, calibration, windows = self.run_fit(supplied_training, supplied_validation)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{phase} sample groups do not match", result.stderr)
+                self.assertIsNone(calibration)
+                self.assertIsNone(windows)
 
 
 class SessionReceiptTest(unittest.TestCase):

@@ -6,7 +6,7 @@ from math import comb
 from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
-from measurement_plan import FORMS, GROUPS, INSTANCES, PROFILE_SCHEMA, group_name
+from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
 
 
 def workload(row):
@@ -23,6 +23,14 @@ training_source = (root / "training-samples.json").read_bytes()
 validation_source = (root / "validation-samples.json").read_bytes()
 rows = json.loads(training_source)
 validation_rows = json.loads(validation_source)
+affinity = sample_affinity(rows)
+if sample_affinity(validation_rows) != affinity:
+    raise ValueError("training and validation samples use different backend CPU affinity")
+groups = measurement_groups(affinity)
+expected_groups = set(groups)
+for phase, samples in (("training", rows), ("validation", validation_rows)):
+    if {(row["instance"], row["form"], row["sessions"]) for row in samples} != expected_groups:
+        raise ValueError(f"{phase} sample groups do not match the backend CPU affinity")
 evidence = hashlib.sha256(training_source + validation_source).hexdigest()
 metrics = ("first_row_ms", "completion_ms")
 features = ("native_startup_cost", "native_total_cost", "native_rows", "provider_rows",
@@ -51,10 +59,12 @@ report = {
     "margin_confidence": MARGIN_CONFIDENCE,
     "windows": {},
 }
+if affinity is not None:
+    report["cpu_affinity"] = list(affinity)
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
 concurrency_axis = features.index("concurrent_queries")
-for instance, form, sessions in GROUPS:
+for instance, form, sessions in groups:
     fit = [row for row in rows if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
     validate = [row for row in validation_rows
                 if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]

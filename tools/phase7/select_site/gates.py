@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
+from measurement_plan import backend_affinity, calibration_affinity
 from protocol import batch, checked, connect, data_rows, message, one_value, query, send, sql
 from session_load import Background, await_sessions
 
@@ -39,10 +40,18 @@ MEMORY_MAX_KIB = 8 * 1024 * 1024
 SPILL_MAX_BYTES = 512 * 1024 * 1024
 PAGE = os.sysconf("SC_PAGE_SIZE")
 PAIRS = int(os.getenv("PGQI_GATE_PAIRS", "8"))
+AMOUNT = b"0.99999999999999999999999999999999999999"
+STATEMENT = (b"bench\0" + SUBJECT.replace(AMOUNT.decode() + "::numeric", "$2")
+             .replace("id >= 580001", "id >= $1").encode() + b"\0" + struct.pack("!HII", 2, 20, 1700))
+BOUND = (b"\0bench\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, 580001, len(AMOUNT)) + AMOUNT + struct.pack("!H", 0))
 
 directory = Path(sys.argv[1])
 data = Path(os.environ["PGQI_BENCH_DATA"])
 page_buffer = bytearray(4 * 1024 * 1024)
+cpu_affinity = calibration_affinity(json.loads((directory / "calibration.json").read_text()))
+if cpu_affinity is None:
+    raise ValueError("live gates need the calibration's backend CPU affinity")
+cpu_count = len(cpu_affinity)
 
 
 def warm(files):
@@ -53,6 +62,9 @@ def warm(files):
 
 
 def prepare(wire, routing):
+    observed_affinity = backend_affinity(wire)
+    if observed_affinity != cpu_affinity:
+        raise ValueError(f"backend affinity {observed_affinity} differs from calibration {cpu_affinity}")
     for setting in SETTINGS:
         query(wire, "SET " + setting)
     query(wire, "SET pg_qi.routing_mode=" + routing)
@@ -63,10 +75,34 @@ def decision(wire):
     return facts, [int(value) for value in facts.get("workload", "").split(",") if value]
 
 
+def check_capacity(facts):
+    assert (facts["engine"], facts["reason"], facts["proposals"], facts["provider_scans"]) == (
+        "postgresql", "capacity", "0", "0"), facts
+    assert "workload" not in facts, facts
+
+
 def timed(wire, statement):
     start = perf_counter_ns()
     rows = data_rows(query(wire, statement))
     return rows, (perf_counter_ns() - start) / 1e6
+
+
+def timed_exchange(wire, *messages):
+    payload = b"".join(messages)
+    start = perf_counter_ns()
+    wire.write(payload)
+    wire.flush()
+    replies, first = [], None
+    while True:
+        kind, size = struct.unpack("!cI", wire.read(5))
+        replies.append((kind, wire.read(size - 4)))
+        if kind == b"D" and first is None:
+            first = perf_counter_ns()
+        if kind == b"Z":
+            break
+    finish = perf_counter_ns()
+    assert first is not None, replies
+    return data_rows(checked(replies, b"I")), (first - start) / 1e6, (finish - start) / 1e6
 
 
 def resident_ppm(files):
@@ -121,13 +157,14 @@ def wait_alone(observer):
 
 with connect(directory / "socket") as wire:
     files = [data / name.decode() for (name,) in data_rows(query(wire, (directory / "cache-files.sql").read_text()))]
-report = {}
+report = {"cpu_affinity": cpu_affinity}
 
 # Control: with one connected session the calibrated region selects DuckDB.
 time.sleep(0.2)
 warm(files)
 with connect(directory / "socket") as wire:
     prepare(wire, "qualified")
+    await_sessions(wire, 1)
     reference, _ = timed(wire, SUBJECT)
     facts, workload = decision(wire)
     assert (facts["engine"], facts["reason"]) == ("duckdb", "selected"), facts
@@ -148,8 +185,8 @@ with connect(directory / "socket") as wire:
     assert workload[CONCURRENT_QUERIES] == 1 and workload[CACHE_RESIDENT_PPM] < 900000, facts
     report["cool_control"] = {"prepared_ppm": prepared, "receipt": facts}
 
-# A second connected session takes the site outside the concurrency it was calibrated for. The provider
-# still plans its candidate, so each declined run pays the proposal before PostgreSQL executes it.
+# A second connected session reaches CPU capacity on a two-CPU backend. With spare CPUs the provider still
+# plans a candidate for this load before the calibration refuses it.
 with connect(directory / "socket") as observer:
     native, declined, proposals = [], [], []
     for pair in range(PAIRS):
@@ -158,30 +195,35 @@ with connect(directory / "socket") as observer:
             warm(files)
             with connect(directory / "socket") as wire:
                 prepare(wire, routing)
+                await_sessions(wire, 2)
                 rows, elapsed = timed(wire, SUBJECT)
                 assert rows == reference, rows
                 if routing == "off":
                     native.append(elapsed)
                     continue
                 facts, workload = decision(wire)
-                assert (facts["engine"], facts["reason"], facts["beneficial"]) == (
-                    "postgresql", "profile_unknown", "unknown"), facts
-                assert workload[CONCURRENT_QUERIES] == 2 and facts["provider_scans"] == "0", facts
+                if 2 >= cpu_count:
+                    check_capacity(facts)
+                else:
+                    assert (facts["engine"], facts["reason"], facts["beneficial"]) == (
+                        "postgresql", "profile_unknown", "unknown"), facts
+                    assert workload[CONCURRENT_QUERIES] == 2 and facts["provider_scans"] == "0", facts
+                    proposals.append(workload[PROPOSAL_NS] / 1e6)
                 declined.append(elapsed)
-                proposals.append(workload[PROPOSAL_NS] / 1e6)
     report["concurrency"] = facts
     report["declined_proposal"] = {
         "pairs": PAIRS,
         "native_median_ms": median(native),
         "declined_median_ms": median(declined),
         "median_overhead_ms": median(d - n for d, n in zip(declined, native)),
-        "proposal_median_ms": median(proposals),
-        "proposal_max_ms": max(proposals),
+        "proposal_samples": len(proposals),
+        "proposal_median_ms": median(proposals) if proposals else None,
+        "proposal_max_ms": max(proposals) if proposals else None,
     }
     wait_alone(observer)
 
 # A session connected to another database counts as well (PQ-88): the connection limit bounds the whole server, and
-# its sessions share the host. The read attests two connections and keeps PostgreSQL's plan.
+# its sessions share the host. Two connections keep PostgreSQL's plan.
 with connect(directory / "socket", database=b"template1") as elsewhere:
     warm(files)
     with connect(directory / "socket") as wire:
@@ -190,87 +232,95 @@ with connect(directory / "socket", database=b"template1") as elsewhere:
         rows, _ = timed(wire, SUBJECT)
         facts, workload = decision(wire)
         assert rows == reference, rows
-        assert (facts["engine"], facts["reason"], facts["provider_scans"]) == ("postgresql", "profile_unknown", "0"), facts
-        assert workload[CONCURRENT_QUERIES] == 2, facts
+        if 2 >= cpu_count:
+            check_capacity(facts)
+        else:
+            assert (facts["engine"], facts["reason"], facts["provider_scans"]) == (
+                "postgresql", "profile_unknown", "0"), facts
+            assert workload[CONCURRENT_QUERIES] == 2, facts
         report["other_database"] = facts
 
-# Four connected sessions (PQ-88). Windows fitted under that load hold the read, so DuckDB runs it while three other
-# sessions run the native analytic read: first on a new private instance, then on the reused one. The site attests
-# four sessions for each request. Every backend's peak memory and the provider's declared memory and spill are kept.
+# With spare CPUs, fitted four-session windows select fresh and reused DuckDB instances under native background load.
+# At CPU capacity both the literal and the typed Bind keep the native plan.
 time.sleep(0.2)
 warm(files)
-four = {"reads": []}
+four_saturated = FOUR >= cpu_count
+four = {"mode": "cpu_saturation" if four_saturated else "delegation", "reads": []}
 with Background(directory / "socket", SETTINGS, LOAD, FOUR - 1) as load:
     with connect(directory / "socket") as wire:
         prepare(wire, "qualified")
         await_sessions(wire, FOUR)
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
-        for instance in ("fresh", "reused"):
-            start = perf_counter_ns()
-            wire.write(message(b"Q", SUBJECT.encode() + b"\0"))
-            wire.flush()
-            replies, first = [], None
-            while True:
-                kind, size = struct.unpack("!cI", wire.read(5))
-                replies.append((kind, wire.read(size - 4)))
-                if kind == b"D" and first is None:
-                    first = perf_counter_ns()
-                if kind == b"Z":
-                    break
-            finish = perf_counter_ns()
-            assert data_rows(checked(replies)) == reference, replies
+        for background_pid in load.pids:
+            assert tuple(sorted(os.sched_getaffinity(background_pid))) == cpu_affinity, background_pid
+        assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
+        reads = (("literal", None), ("literal", None), ("bind", None)) if four_saturated else (
+            ("literal", "fresh"), ("literal", "reused"))
+        for sequence, (form, instance) in enumerate(reads, start=1):
+            if form == "bind":
+                checked(send(wire, message(b"P", STATEMENT), message(b"S")), b"I")
+                rows, first_ms, completion_ms = timed_exchange(
+                    wire, message(b"B", BOUND), message(b"E", b"\0" + struct.pack("!I", 0)), message(b"S"))
+            else:
+                rows, first_ms, completion_ms = timed_exchange(wire, sql(SUBJECT))
+            assert rows == reference, (form, rows)
             facts, workload = decision(wire)
-            assert (facts["engine"], facts["reason"], facts["provider_scans"]) == ("duckdb", "selected", "1"), facts
-            assert workload[CONCURRENT_QUERIES] == FOUR and f"-{instance}-{FOUR}s-" in facts["profile"], facts
-            assert workload[SPILL_BYTES] <= SPILL_MAX_BYTES, facts
-            four["reads"].append({"instance": instance, "receipt": facts, "first_row_ms": (first - start) / 1e6,
-                                  "completion_ms": (finish - start) / 1e6, "declared_memory_bytes": workload[MEMORY_BYTES],
-                                  "declared_spill_bytes": workload[SPILL_BYTES]})
-        # Every backend's peak resident memory, which counts the shared buffers it touched, is an upper bound of the
-        # memory the four sessions used together. The delegated backend wrote no more than the spill limit.
+            read = {"form": form, "receipt": facts, "first_row_ms": first_ms, "completion_ms": completion_ms}
+            if four_saturated:
+                check_capacity(facts)
+                assert facts["invocation"] == ("custom_bind" if form == "bind" else "simple"), facts
+                assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
+                read["sequence"] = sequence
+            else:
+                assert (facts["engine"], facts["reason"], facts["provider_scans"]) == ("duckdb", "selected", "1"), facts
+                assert workload[CONCURRENT_QUERIES] == FOUR and f"-{instance}-{FOUR}s-" in facts["profile"], facts
+                assert workload[SPILL_BYTES] <= SPILL_MAX_BYTES, facts
+                read.update(instance=instance, declared_memory_bytes=workload[MEMORY_BYTES],
+                            declared_spill_bytes=workload[SPILL_BYTES])
+            four["reads"].append(read)
+        # Summed peak resident memory also counts shared buffers and bounds the memory of the four sessions.
         backends = {str(backend): process_status(backend) for backend in [pid, *load.pids]}
         four["backends"] = backends
-        four["delegated_backend"] = str(pid)
+        four["delegated_backend"] = None if four_saturated else str(pid)
         four["aggregate_peak_resident_kib"] = sum(value["peak_resident_kib"] for value in backends.values())
         assert four["aggregate_peak_resident_kib"] <= MEMORY_MAX_KIB, four
-        assert backends[str(pid)]["written_bytes"] <= SPILL_MAX_BYTES, four
+        if not four_saturated:
+            assert backends[str(pid)]["written_bytes"] <= SPILL_MAX_BYTES, four
 report["four_sessions"] = four
 
-# Exhausted capacity: two of four connected sessions ask at once. The site has one cluster-wide slot, so the read that
-# asks while the other holds it is refused with `capacity`, and PostgreSQL runs it with the same rows.
-with connect(directory / "socket") as observer:
-    wait_alone(observer)
-time.sleep(0.2)
-warm(files)
+# With spare CPUs the holder can take the one cluster-wide slot. A concurrent contender must keep the native plan.
 report["capacity"] = []
-with Background(directory / "socket", SETTINGS, LOAD, FOUR - 2):
-    with connect(directory / "socket") as holder, connect(directory / "socket") as contender:
-        prepare(holder, "qualified")
-        prepare(contender, "qualified")
-        await_sessions(holder, FOUR)
-        for _ in range(3):
-            holder.write(sql(SUBJECT))
-            holder.flush()
-            # The holder takes the slot in its proposal and keeps it while DuckDB runs. The contender asks once the
-            # site shows the slot held.
-            for _ in range(500):
-                if one_value(contender, "SHOW qi_select_test.capacity") == b"held":
-                    break
-                time.sleep(0.002)
-            else:
-                raise RuntimeError("the holder did not take the capacity slot")
-            refused_rows, _ = timed(contender, SUBJECT)
-            held_rows = data_rows(checked(batch(holder)))
-            held, _ = decision(holder)
-            refused, refused_workload = decision(contender)
-            assert held_rows == refused_rows == reference, (held_rows, refused_rows)
-            assert (held["engine"], held["reason"]) == ("duckdb", "selected"), held
-            assert (refused["engine"], refused["reason"], refused["provider_scans"]) == (
-                "postgresql", "capacity", "0") and not refused_workload, refused
-            report["capacity"].append({"holder": held, "refused": refused})
+report["capacity_mode"] = "cpu_saturation" if four_saturated else "single_slot"
+if not four_saturated:
+    with connect(directory / "socket") as observer:
+        wait_alone(observer)
+    time.sleep(0.2)
+    warm(files)
+    with Background(directory / "socket", SETTINGS, LOAD, FOUR - 2):
+        with connect(directory / "socket") as holder, connect(directory / "socket") as contender:
+            prepare(holder, "qualified")
+            prepare(contender, "qualified")
+            await_sessions(holder, FOUR)
+            for _ in range(3):
+                holder.write(sql(SUBJECT))
+                holder.flush()
+                # The contender asks once the site shows the slot held.
+                for _ in range(500):
+                    if one_value(contender, "SHOW qi_select_test.capacity") == b"held":
+                        break
+                    time.sleep(0.002)
+                else:
+                    raise RuntimeError("the holder did not take the capacity slot")
+                refused_rows, _ = timed(contender, SUBJECT)
+                held_rows = data_rows(checked(batch(holder)))
+                held, _ = decision(holder)
+                refused, _ = decision(contender)
+                assert held_rows == refused_rows == reference, (held_rows, refused_rows)
+                assert (held["engine"], held["reason"]) == ("duckdb", "selected"), held
+                check_capacity(refused)
+                report["capacity"].append({"holder": held, "refused": refused})
 
-# Three connected sessions: no window was fitted for that load, so the read keeps PostgreSQL's plan after the provider
-# planned its candidate.
+# Three connected sessions keep the native plan because of CPU capacity or a missing fitted window.
 with connect(directory / "socket") as observer:
     wait_alone(observer)
 time.sleep(0.2)
@@ -282,8 +332,11 @@ with Background(directory / "socket", SETTINGS, LOAD, 2):
         rows, _ = timed(wire, SUBJECT)
         facts, workload = decision(wire)
         assert rows == reference, rows
-        assert (facts["engine"], facts["reason"]) == ("postgresql", "profile_unknown"), facts
-        assert workload[CONCURRENT_QUERIES] == 3 and facts["provider_scans"] == "0", facts
+        if 3 >= cpu_count:
+            check_capacity(facts)
+        else:
+            assert (facts["engine"], facts["reason"]) == ("postgresql", "profile_unknown"), facts
+            assert workload[CONCURRENT_QUERIES] == 3 and facts["provider_scans"] == "0", facts
 report["three_sessions"] = facts
 with connect(directory / "socket") as observer:
     wait_alone(observer)
@@ -325,10 +378,6 @@ with connect(directory / "socket") as wire:
 
 # Both forms are delegated, and DuckDB really scans the heap: with duckdb.log_pg_explain, pg_duckdb reports the
 # PostgreSQL scan it runs for DuckDB, with that scan's query text and plan, as a notice.
-AMOUNT = b"0.99999999999999999999999999999999999999"
-statement = (b"bench\0" + SUBJECT.replace("0.99999999999999999999999999999999999999::numeric", "$2")
-             .replace("id >= 580001", "id >= $1").encode() + b"\0" + struct.pack("!HII", 2, 20, 1700))
-bound = (b"\0bench\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, 580001, len(AMOUNT)) + AMOUNT + struct.pack("!H", 0))
 report["duckdb_scan"] = {}
 for form in ("literal", "bind"):
     warm(files)
@@ -338,8 +387,8 @@ for form in ("literal", "bind"):
         if form == "literal":
             replies = query(wire, SUBJECT)
         else:
-            checked(send(wire, message(b"P", statement), message(b"S")), b"I")
-            replies = checked(send(wire, message(b"B", bound), message(b"E", b"\0" + struct.pack("!I", 0)),
+            checked(send(wire, message(b"P", STATEMENT), message(b"S")), b"I")
+            replies = checked(send(wire, message(b"B", BOUND), message(b"E", b"\0" + struct.pack("!I", 0)),
                                    message(b"S")), b"I")
         assert data_rows(replies) == reference, (form, data_rows(replies))
         facts, _ = decision(wire)
@@ -359,8 +408,8 @@ for form in ("literal", "bind"):
 warm(files)
 with connect(directory / "socket") as wire:
     prepare(wire, "qualified")
-    checked(send(wire, message(b"P", statement), message(b"S")), b"I")
-    replies = checked(send(wire, message(b"B", bound), message(b"E", b"\0" + struct.pack("!I", 1)),
+    checked(send(wire, message(b"P", STATEMENT), message(b"S")), b"I")
+    replies = checked(send(wire, message(b"B", BOUND), message(b"E", b"\0" + struct.pack("!I", 1)),
                            message(b"S")), b"I")
     assert data_rows(replies) == reference and any(kind == b"s" for kind, _ in replies), replies
     facts, workload = decision(wire)
@@ -376,8 +425,8 @@ warm(files)
 with connect(directory / "socket") as wire:
     prepare(wire, "qualified")
     query(wire, "SET plan_cache_mode=force_generic_plan")
-    checked(send(wire, message(b"P", statement), message(b"S")), b"I")
-    replies = checked(send(wire, message(b"B", bound), message(b"E", b"\0" + struct.pack("!I", 0)),
+    checked(send(wire, message(b"P", STATEMENT), message(b"S")), b"I")
+    replies = checked(send(wire, message(b"B", BOUND), message(b"E", b"\0" + struct.pack("!I", 0)),
                            message(b"S")), b"I")
     assert data_rows(replies) == reference, data_rows(replies)
     generic = one_value(wire, "SHOW pg_qi.qualified_evidence")
@@ -387,7 +436,11 @@ with connect(directory / "socket") as wire:
 (directory / "gates-report.json").write_text(json.dumps(report, indent=2) + "\n")
 print(json.dumps(report["declined_proposal"], indent=2))
 print(json.dumps({"four_sessions": report["four_sessions"]["reads"],
+                  "capacity_mode": report["capacity_mode"],
                   "aggregate_peak_resident_kib": report["four_sessions"]["aggregate_peak_resident_kib"]}, indent=2))
-print("One session (warm cohort) and four sessions selected DuckDB. The cooler cohort, two and three connected"
-      " sessions, a contender for the occupied slot (capacity), a partial cursor read and a partial Bind fell back to"
-      " PostgreSQL, a generic plan was uncalibrated, and an oid constant was not sampled as a relation.")
+print("One session in the warm cohort selected DuckDB. Two and three connections kept PostgreSQL."
+      " Four connections kept PostgreSQL at CPU capacity." if four_saturated else
+      "One session in the warm cohort and four sessions with spare CPUs selected DuckDB."
+      " Two and three connections and a contender for the occupied slot kept PostgreSQL.")
+print("The cooler cohort, a partial cursor read and a partial Bind kept PostgreSQL."
+      " A generic plan was uncalibrated and a relation-like oid constant had its expected receipt.")

@@ -50,7 +50,9 @@ windows instead. Their latencies are not measurements.
   report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema
   `pg_qi.select_site.v4`) lists the training and validation inputs, and `report.py` refuses a confirmation that
   reuses one of them. Its windows are named after the SQL form, instance class and session count
-  (`literal-reused-4s-<hash>`).
+  (`literal-reused-4s-<hash>`). Training records the live backend CPU affinity. Validation, confirmation and the
+  runtime checks require the same mask. A session-count group can fit a window only when that mask leaves a CPU
+  available for delegation. Each included group keeps its full pair counts and limits.
 - `run-all.sh` runs the chain that `fit-protocol.txt` describes: the instance lifecycle controls in
   `check-lifecycle.sh`, training and validation under `fixture-windows.h`, `fit.py`, confirmation at held-out
   thresholds with the fitted windows, `report.py`, the instance class check in `check-instances.sh`, the A/B/A
@@ -65,11 +67,13 @@ windows instead. Their latencies are not measurements.
   class. It reports the Bind form's Parse on its own and added to completion, because that form parses its prepared
   statement once per backend, before the measured interval. The gate checks also record, for the literal and the
   Bind, the PostgreSQL scan that pg_duckdb runs for DuckDB (`duckdb.log_pg_explain`), in `gates-report.json`.
-  With four connected sessions, `gates.py` checks a fresh and a reused instance under the four-session windows,
-  records their first-row and completion times, the declared memory and spill, every backend's peak resident memory
-  and the delegated backend's writes. Two reads that ask at once get one delegation and one `capacity` refusal.
-  The cooler cohort of the QIB-06 pilot (the first quarter of each relation file evicted), three connected sessions
-  and a second session connected to another database keep the read native with `profile_unknown`.
+  With four connected sessions and more than four available CPUs, `gates.py` checks the fresh and reused windows,
+  first-row and completion times, declared memory and spill, each backend's peak resident memory, and the delegated
+  backend's writes. Two reads that ask at once get one delegation and one `capacity` refusal. When four sessions
+  occupy the available CPUs, the gate requires result parity, the `capacity` reason, and zero provider proposals
+  and scans. A cooler QIB-06 cohort, three connected sessions and a second session connected to another database
+  keep the read native. A connected-session control expects `capacity` at saturation and `profile_unknown` with
+  spare CPU capacity.
   `session_load.py` holds the other sessions of a block.
 - `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`
   with this directory's site: object gets, association ranges and association counts by key, through literals and
@@ -95,7 +99,8 @@ and every one of them was fully cached. The results show that a calibrated regio
 for that workload, including between the fitted thresholds, and falls back when the provider build changes, when a
 second or third session connects (`profile_unknown`, after the provider planned its candidate), when the cache is
 cooler than in every fitting sample, when another read holds the capacity slot (`capacity`), and for partial reads
-and the generic plan. They also report what a declined proposal costs. With four connected sessions, the fresh and
-reused instance groups have their own windows, fitted while three other sessions run the native analytic read in a
-loop. Other workloads, streaming delivery, partial reads, other session counts, other cache residencies and default
-settings need their own calibration.
+and the generic plan. They also report what a declined proposal costs when the site can make one. When the backend
+can run on more than four CPUs, the four-session fresh and reused instance groups have their own windows, fitted
+while three other sessions loop on the native analytic read. The separate QIB-06 workload still exercises both
+session counts in both cache cohorts. Other workloads, streaming delivery, partial reads, other session counts,
+other cache residencies and default settings need their own calibration.

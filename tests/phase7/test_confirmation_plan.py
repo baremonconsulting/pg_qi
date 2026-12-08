@@ -14,6 +14,8 @@ REPORT = ROOT / "tools/phase7/select_site/report.py"
 MEASURE = ROOT / "tools/phase7/select_site/measure.py"
 HASH = "0" * 64
 CALIBRATION_INPUTS = [190001, 580001, 840001]
+FOUR_CPUS = (1, 3, 5, 7)
+FIVE_CPUS = FOUR_CPUS + (9,)
 
 
 def stage_report(lane, sequence):
@@ -82,10 +84,10 @@ class ConfirmationPlanTest(unittest.TestCase):
         self.assertIsNone(report)
 
     @staticmethod
-    def instance_confirmation():
+    def instance_confirmation(affinity=None):
         windows = {}
         rows = []
-        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan()):
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan(affinity)):
             identity = GROUPS.index((instance, form, sessions)) + 1
             name = f"{group_name(form, instance, sessions)}-{HASH[:16]}"
             windows[name] = {"form": form, "instance": instance, "sessions": sessions, "lower": [identity],
@@ -100,6 +102,10 @@ class ConfirmationPlanTest(unittest.TestCase):
                                  stages=stage_report(lane, sequence)))
         calibration = {"schema": PROFILE_SCHEMA, "sample_sha256": HASH, "windows": windows,
                        "calibration_inputs": CALIBRATION_INPUTS}
+        if affinity is not None:
+            calibration["cpu_affinity"] = list(affinity)
+            for row in rows:
+                row["cpu_affinity"] = list(affinity)
         return rows, calibration
 
     def test_a_calibration_without_the_instance_schema_is_rejected(self):
@@ -128,6 +134,61 @@ class ConfirmationPlanTest(unittest.TestCase):
         result, report = self.run_report(rows, calibration)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("wrong profile", result.stderr)
+        self.assertIsNone(report)
+
+    def test_affinity_filters_the_randomized_confirmation_plan(self):
+        full = list(instance_confirmation_plan())
+        self.assertEqual(list(instance_confirmation_plan(FOUR_CPUS)), [pair for pair in full if pair[2] == 1])
+        self.assertEqual(list(instance_confirmation_plan(FIVE_CPUS)), full)
+
+    def test_confirmation_covers_every_group_eligible_for_the_calibrated_affinity(self):
+        for affinity, session_counts in ((FOUR_CPUS, {1}), (FIVE_CPUS, {1, 4})):
+            with self.subTest(cpu_count=len(affinity)):
+                rows, calibration = self.instance_confirmation(affinity)
+                result, report = self.run_report(rows, calibration)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = {group_name(form, instance, sessions) for instance, form, sessions in GROUPS
+                            if sessions in session_counts}
+                self.assertEqual(set(report), expected)
+                self.assertTrue(all(case["confirmed_pairs"] == 12 for case in report.values()))
+
+    def test_confirmation_rejects_lost_mixed_or_different_affinity(self):
+        for error in ("untagged calibration", "untagged samples", "partly untagged", "mixed CPU IDs",
+                      "different CPU IDs"):
+            with self.subTest(error=error):
+                # All ten groups remain eligible in both sets. A count check alone would miss these errors.
+                rows, calibration = self.instance_confirmation(FIVE_CPUS)
+                if error == "untagged calibration":
+                    del calibration["cpu_affinity"]
+                elif error == "untagged samples":
+                    for row in rows:
+                        del row["cpu_affinity"]
+                elif error == "partly untagged":
+                    del rows[0]["cpu_affinity"]
+                elif error == "mixed CPU IDs":
+                    rows[0]["cpu_affinity"] = list(FOUR_CPUS + (11,))
+                else:
+                    calibration["cpu_affinity"] = list(FOUR_CPUS + (11,))
+                result, report = self.run_report(rows, calibration)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("affinity", result.stderr.lower())
+                self.assertIsNone(report)
+
+    def test_confirmation_rejects_samples_and_windows_from_ineligible_groups(self):
+        rows, calibration = self.instance_confirmation(FOUR_CPUS)
+        full_rows, full_calibration = self.instance_confirmation(FIVE_CPUS)
+        extra = next(row for row in full_rows if row["sessions"] == 4)
+        result, report = self.run_report(rows + [{**extra, "cpu_affinity": list(FOUR_CPUS)}], calibration)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unplanned confirmation sample", result.stderr)
+        self.assertIsNone(report)
+
+        name, window = next((name, window) for name, window in full_calibration["windows"].items()
+                            if window["sessions"] == 4)
+        calibration["windows"][name] = window
+        result, report = self.run_report(rows, calibration)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unexpected calibration profiles", result.stderr)
         self.assertIsNone(report)
 
     def test_confirmation_must_not_reuse_calibration_inputs(self):

@@ -56,6 +56,15 @@ connections, native), the fresh and reused four-session reads (DuckDB, with firs
 memory and spill, each backend's peak resident memory and the delegated backend's writes), two reads that ask for the
 slot at once (one DuckDB, one `capacity`) and three connected sessions (native).
 
+Revision for PQ-91: measure, fit and confirm a session-count group only if its number of client connections is
+smaller than the number of CPUs in the running PostgreSQL backends' affinity mask. Record the mask in the samples
+and in calibration.json. Training, validation, confirmation and runtime gates agree on the observed mask.
+On a four-CPU host there are six fitted groups, with one session for every instance class and form. On a host
+with five or more available CPUs the four additional groups keep their four-session paired measurements and
+one-slot contention control. The original seed and the surviving groups' relative order, inputs, pair counts
+and limits are unchanged. At saturation the runtime gate requires native result parity with reason capacity and
+zero provider proposals and scans. The full four-session QIB-06 workload keeps its own independent gates.
+
 A group passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
 binomial), both latency envelopes keep provider upper + 30 ms below native lower x 0.95, and its held-out pairs confirm
 that saving for first row and completion.
@@ -72,9 +81,10 @@ types and SQLSTATE and the same plan fingerprint. A read with a changed DuckDB m
 back to PostgreSQL with a reason.
 
 check-gates.sh then runs gates.py on the confirmed binaries. One session must select DuckDB. With a second connected
-session the site reports two concurrent queries, outside every window, so 8 runs must fall back to PostgreSQL with
-reason=profile_unknown after the provider has planned its candidate; their completion time against routing off is
-the cost of a declined proposal. A partial FETCH from a cursor is outside the calibrated fetch demand and invocation,
+session and spare CPU capacity the site reports two concurrent queries, outside every window, so 8 runs must fall back
+to PostgreSQL with reason=profile_unknown after the provider has planned its candidate. Their completion time
+against routing off is the cost of a declined proposal. With two available CPUs the same workload requires native
+fallback with reason=capacity before a provider proposal. A partial FETCH from a cursor is outside the calibrated fetch demand and invocation,
 so the site must refuse it with reason=site_scope before the provider is asked. The calibrated Bind with a row limit
 on Execute is inside the windows except for its fetch demand, and must be refused the same way. The Bind's generic
 plan must have no carrier (not_observed;reason=uncalibrated). The calibrated query with an added oid comparison must
