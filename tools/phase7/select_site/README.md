@@ -72,7 +72,7 @@ windows instead. Their latencies are not measurements.
   with this directory's site: object gets, association ranges and association counts by key, through literals and
   typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
   observing with routing off, and qualified routing. Disabled pg_qi makes no routing decision but, in the production
-  build, still observes each statement (a decision snapshot and a SHA-256 digest of the plan), so the disabled lane is
+  build, still observes each statement (a decision snapshot and a digest of the plan), so the disabled lane is
   the closest to PostgreSQL's own path that one backend can run, not that path; `point-reads.json` gives the estimate
   of the difference. Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
   measurement runs three times. Within each run the overhead of the routed lane over the disabled one is paired by

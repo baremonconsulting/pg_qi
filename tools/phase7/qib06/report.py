@@ -173,6 +173,24 @@ def cancellation_status(controls):
                   and 0 <= times[0] and times[-1] <= 1000 and times[math.ceil(.95 * len(times)) - 1] <= 250)
 
 
+def one_scan(receipt):
+    return receipt.get("engine") == "duckdb" and receipt.get("provider_scans") == "1"
+
+
+def stop_verdict(observation):
+    """The STOP control's one rule, which the collector records and the report applies again. Within 60 s the same
+    stack is restored, a native read follows, and the restored qualified read shows one DuckDB scan; otherwise FAIL.
+    The control proves STOP only when the portal was accepted with one DuckDB scan, awaited its Bind and was closed;
+    a restore without that proof is NOT_RUN."""
+    restored = (0 <= observation["elapsed_seconds"] <= 60 and observation["stack_identity_matches"] is True
+                and observation["native_restore"].get("engine") == "postgresql" and one_scan(observation["restored"]))
+    if not restored:
+        return "FAIL"
+    proved = (one_scan(observation["portal_receipt"]) and observation["awaiting_bind"] is True
+              and observation["portal_closed"] is True)
+    return "PASS" if proved else "NOT_RUN"
+
+
 def stop_status(controls):
     observation = controls.get("stop", {})
     outcome = observation.get("status", "NOT_RUN")
@@ -180,12 +198,7 @@ def stop_status(controls):
         return outcome
     if outcome != "PASS":
         raise ValueError("invalid STOP control status")
-    restored = observation["restored"]
-    return status(0 <= observation["elapsed_seconds"] <= 60
-                  and all(observation[flag] is True for flag in (
-                      "accepted_portal", "portal_closed", "awaiting_bind", "stack_identity_matches"))
-                  and observation["native_restore"]["engine"] == "postgresql"
-                  and restored["engine"] == "duckdb" and int(restored["provider_scans"]) >= 1)
+    return stop_verdict(observation)
 
 
 def summarize(corpus, observed, calibration, controls, identity=None):

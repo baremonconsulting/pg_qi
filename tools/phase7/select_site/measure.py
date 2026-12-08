@@ -13,12 +13,10 @@ from measurement_plan import CONFIRMATION_VALUES, GROUPS, LANES, instance_confir
 from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
-AGGREGATES = {
-    "count": "count(*)",
-    "distinct": "count(DISTINCT metric), count(DISTINCT key_id)",
-    "triple": "count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag)",
-}
-aggregate = AGGREGATES[sys.argv[2]] if len(sys.argv) > 2 else AGGREGATES["distinct"]
+if len(sys.argv) < 3 or sys.argv[2] != "triple":
+    sys.exit("measure.py measures only the triple aggregate over comparison_heap, as run.sh asks")
+aggregate = ("count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), "
+             "count(DISTINCT af), count(DISTINCT ag)")
 AMOUNT = b"0.99999999999999999999999999999999999999"
 SUBJECT = f"SELECT {aggregate}, {AMOUNT.decode()}::numeric AS amount FROM comparison_heap WHERE id >= "
 
@@ -114,8 +112,12 @@ if len(sys.argv) > 3 and sys.argv[3] == "confirmation":
 else:
     # Training and validation share these thresholds.
     values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
-    plan = instance_plan(values, int(os.getenv("PGQI_MEASURE_REPEATS", "11")),
-                         random.Random(int(os.getenv("PGQI_MEASURE_SEED", "451016"))))
+    # run-all.sh sets each phase's repeat count and seed (fit-protocol.txt); there is no default.
+    for required in ("PGQI_MEASURE_REPEATS", "PGQI_MEASURE_SEED"):
+        if required not in os.environ:
+            sys.exit(f"{required} is required: run-all.sh sets it for each phase")
+    plan = instance_plan(values, int(os.environ["PGQI_MEASURE_REPEATS"]),
+                         random.Random(int(os.environ["PGQI_MEASURE_SEED"])))
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",

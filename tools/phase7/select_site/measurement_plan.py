@@ -18,19 +18,6 @@ def group_name(form, instance, sessions):
     return f"{form}-{instance}-{sessions}s"
 
 
-def plan_pairs(values, repeats, randomizer):
-    pairs = [(form, value) for form in FORMS for value in values for _ in range(repeats)]
-    randomizer.shuffle(pairs)
-    for form, value in pairs:
-        lanes = list(LANES)
-        randomizer.shuffle(lanes)
-        yield form, value, lanes
-
-
-def confirmation_plan():
-    return plan_pairs(CONFIRMATION_VALUES, 6, random.Random(97581397))
-
-
 def instance_plan(values, repeats, randomizer):
     pairs = [(instance, form, sessions, value) for instance, form, sessions in GROUPS
              for value in values for _ in range(repeats)]

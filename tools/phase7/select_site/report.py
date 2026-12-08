@@ -7,23 +7,19 @@ from pathlib import Path
 from statistics import median
 
 from margin_evidence import stage_summary
-from measurement_plan import FORMS, GROUPS, LANES, PROFILE_SCHEMA, confirmation_plan, group_name, instance_confirmation_plan
+from measurement_plan import GROUPS, LANES, PROFILE_SCHEMA, group_name, instance_confirmation_plan
 
 
 class ConfirmationFailed(Exception):
     """A complete confirmation did not reproduce a qualified benefit."""
 
 
-def pair_samples(rows, per_instance=False):
+def pair_samples(rows):
     if not isinstance(rows, list):
         raise ValueError("confirmation samples must be an array")
-    if per_instance:
-        plan = instance_confirmation_plan()
-    else:
-        plan = ((None, form, None, value, lanes) for form, value, lanes in confirmation_plan())
     expected = {
         (block, instance, form, sessions, lane): value
-        for block, (instance, form, sessions, value, lanes) in enumerate(plan)
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan())
         for lane in lanes
     }
     pairs = {}
@@ -41,7 +37,7 @@ def pair_samples(rows, per_instance=False):
         if type(row["input"]) is not int or row["input"] != expected[key]:
             raise ValueError(f"wrong input for confirmation sample {key!r}")
         seen.add(key)
-        group = group_name(form, instance, sessions) if per_instance else form
+        group = group_name(form, instance, sessions)
         pairs.setdefault(group, {}).setdefault(block, {})[lane] = row
     missing = expected.keys() - seen
     if missing:
@@ -49,40 +45,33 @@ def pair_samples(rows, per_instance=False):
     return pairs
 
 
-def profiles(calibration, per_instance):
+def profiles(calibration):
     suffix = calibration["sample_sha256"][:16]
-    if per_instance:
-        groups = {}
-        windows = calibration["windows"]
-        for instance, form, sessions in GROUPS:
-            group = group_name(form, instance, sessions)
-            name = f"{group}-{suffix}"
-            profile = windows[name]
-            if (profile["form"], profile["instance"], profile["sessions"]) != (form, instance, sessions):
-                raise ValueError(f"{name} has a different calibrated instance, SQL form or session load")
-            groups[group] = name, form, profile
-        if len(groups) != len(windows):
-            raise ValueError("unexpected calibration profiles")
-        return groups
-    windows = calibration["profiles"]
-    if set(windows) != set(FORMS):
-        raise ValueError("calibration profiles do not match the confirmation forms")
-    return {form: (f"{form}-{suffix}", form, windows[form]) for form in FORMS}
+    groups = {}
+    windows = calibration["windows"]
+    for instance, form, sessions in GROUPS:
+        group = group_name(form, instance, sessions)
+        name = f"{group}-{suffix}"
+        profile = windows[name]
+        if (profile["form"], profile["instance"], profile["sessions"]) != (form, instance, sessions):
+            raise ValueError(f"{name} has a different calibrated instance, SQL form or session load")
+        groups[group] = name, form, profile
+    if len(groups) != len(windows):
+        raise ValueError("unexpected calibration profiles")
+    return groups
 
 
 def confirm(calibration, rows):
-    schema = calibration.get("schema")
-    if schema not in (None, PROFILE_SCHEMA):
+    # Calibrations are per instance class, SQL form and session load (PQ-86); the per-form ones before it have no schema.
+    if calibration.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unsupported calibration schema")
-    per_instance = schema == PROFILE_SCHEMA
-    samples = pair_samples(rows, per_instance)
-    if per_instance:
-        # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
-        reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
-        if reused:
-            raise ValueError(f"confirmation reuses calibration inputs {reused}")
+    samples = pair_samples(rows)
+    # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
+    reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
+    if reused:
+        raise ValueError(f"confirmation reuses calibration inputs {reused}")
     report = {}
-    for group, (profile_id, form, profile) in profiles(calibration, per_instance).items():
+    for group, (profile_id, form, profile) in profiles(calibration).items():
         pairs = samples[group]
         ratios = []
         latency = {lane: [] for lane in LANES}
@@ -137,8 +126,7 @@ def confirm(calibration, rows):
                 lane: median(row["completion_ms"] + row["parse_ms"] for row in observations)
                 for lane, observations in latency.items()},
             # Proposal, provider startup and execution, conversion and delivery inside each compared latency.
-            "stages_ms": stage_summary([row for pair in pairs.values() for row in pair.values()])
-            if per_instance else None,
+            "stages_ms": stage_summary([row for pair in pairs.values() for row in pair.values()]),
         }
     return report
 

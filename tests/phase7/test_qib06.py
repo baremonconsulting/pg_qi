@@ -98,6 +98,21 @@ class PilotContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "STOP control status"):
             report.stop_status({"stop": {"status": "incomplete"}})
 
+    def test_the_stop_control_has_one_rule_for_the_collector_and_the_report(self):
+        """PQ-90: the restored read and the accepted portal each need exactly one DuckDB scan, as the collector records."""
+        from tools.phase7.qib06 import controls as collector
+        receipt = {"engine": "duckdb", "provider_scans": "1"}
+        stop = dict(status="PASS", elapsed_seconds=3.0, portal_closed=True, awaiting_bind=True,
+                    stack_identity_matches=True, accepted_portal=True, native_restore={"engine": "postgresql"},
+                    restored=receipt, portal_receipt=receipt)
+        self.assertEqual(report.stop_status({"stop": stop}), "PASS")
+        two = {**receipt, "provider_scans": "2"}
+        # A restore without one scan fails; a portal without one scan leaves STOP unproved, as the collector records.
+        self.assertEqual(report.stop_status({"stop": {**stop, "restored": two}}), "FAIL")
+        self.assertEqual(report.stop_status({"stop": {**stop, "portal_receipt": two}}), "NOT_RUN")
+        self.assertEqual(report.stop_status({"stop": {**stop, "awaiting_bind": False}}), "NOT_RUN")
+        self.assertIs(collector.stop_verdict, report.stop_verdict)
+
 
 COOL = ((1, "cool"), (4, "cool"))
 

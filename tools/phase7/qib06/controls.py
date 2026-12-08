@@ -13,6 +13,7 @@ from pathlib import Path
 from tests.phase7.select_carrier.protocol import batch, checked, connect, data_rows, message, one_value, query, send, sql
 
 from . import report, run
+from .report import stop_verdict
 
 
 def receipt(wire):
@@ -139,15 +140,12 @@ def stop_and_restore(socket, before, checksums):
         restored = receipt(wire)
     intact = before == run.command("sha256sum", *checksums)
     elapsed = (time.monotonic_ns() - started) / 1e9
-    passed = (elapsed <= 60 and intact and native_restore.get("engine") == "postgresql"
-              and restored.get("engine") == "duckdb" and restored.get("provider_scans") == "1")
-    accepted_portal = portal.get("engine") == "duckdb" and portal.get("provider_scans") == "1"
-    return {"status": "PASS" if passed and accepted_portal and awaiting_bind else "NOT_RUN" if passed else "FAIL",
-            "elapsed_seconds": elapsed, "accepted_portal": accepted_portal, "portal_closed": True,
-            "awaiting_bind": awaiting_bind, "stack_identity_matches": intact,
-            "native_restore": native_restore, "restored": restored,
-            "all_writes_during_isolated_qualified_read": {"literal": literal_writes, "bind": bind_writes},
-            "initial_receipt": initial, "portal_receipt": portal}
+    observation = {"elapsed_seconds": elapsed, "accepted_portal": report.one_scan(portal), "portal_closed": True,
+                   "awaiting_bind": awaiting_bind, "stack_identity_matches": intact,
+                   "native_restore": native_restore, "restored": restored,
+                   "all_writes_during_isolated_qualified_read": {"literal": literal_writes, "bind": bind_writes},
+                   "initial_receipt": initial, "portal_receipt": portal}
+    return {"status": stop_verdict(observation), **observation}
 
 
 def source_spill_evidence(prefix):
