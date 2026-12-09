@@ -4,7 +4,7 @@ set -euo pipefail
 export PG_QI_TESTING=1
 
 repo_dir=$(cd "$(dirname "$0")/../.." && pwd)
-install_root=${PG_INSTALL_ROOT:-/home/adam/.local/pgsql}
+install_root=${PG_INSTALL_ROOT:-"$HOME/.local/pgsql"}
 artifact_root=${WP8_ARTIFACT_DIR:-"$repo_dir/artifacts/spike1/wp8"}
 
 mkdir -p "$artifact_root"

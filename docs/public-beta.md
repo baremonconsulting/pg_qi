@@ -9,12 +9,27 @@ inputs. Its manifest records the revisions, toolchain and installed binaries.
 
 ## Install and preflight
 
-Verify the source archive's SHA-256 against the publisher's record and
-extract it. Set `PG_QI_BETA_REVISION` to the full 40-character commit SHA
-from the same record. Use Bash, Git, Make, GCC, Clang 18, Python 3, curl,
-ripgrep and the PostgreSQL build dependencies listed in the workflow. The
-build writes a separate prefix as your current user.
-[Build dependencies](../.github/workflows/qualified-beta.yml)
+Download and verify the source archive for `v0.1.0-beta.1`. Its Git
+release version identifies the source. `SELECT qi.version()` reports the SQL extension
+version `0.0.1`. Use Bash, Git, Make, GCC, Clang 18, Python 3, curl,
+ripgrep and the PostgreSQL build dependencies listed in the workflow.
+[Release](https://github.com/baremonconsulting/pg_qi/releases/tag/v0.1.0-beta.1) · [Qualified beta run](https://github.com/baremonconsulting/pg_qi/actions/runs/46960263619) · [Build dependencies](../.github/workflows/qualified-beta.yml)
+
+```bash
+set -o pipefail
+download=$(mktemp -d)
+archive="$download/pg_qi-v0.1.0-beta.1.tar.gz"
+curl --fail --location --output "$archive" \
+  https://github.com/baremonconsulting/pg_qi/releases/download/v0.1.0-beta.1/pg_qi-v0.1.0-beta.1.tar.gz
+printf '%s  %s\n' 6c35e97c4e49eac1729fbf3852e681a5475d06ca1a5bebd8a6d657dcd76b0ff6 "$archive" |
+  sha256sum --check &&
+  gzip -dc "$archive" | sha256sum |
+  grep -Fx 'f73d2c1cfa5c52eae622ffd8954030659f1894e1c98ec78abb4fdae014fcbcdf  -' &&
+  mkdir "$download/source" &&
+  tar -xzf "$archive" -C "$download/source" &&
+  cd "$download/source" &&
+  export PG_QI_BETA_REVISION=de2a4628af066f1880003db83f8fe27b88680c88
+```
 
 Run these commands from the archive root. The qualification creates and
 stops its own local test clusters and also runs the measured-site sequence.
@@ -86,17 +101,18 @@ that the site fitted. The reference provider requires a finite
 `RLIMIT_AS`, a positive DuckDB memory limit and a site lease. For the
 provider's shared DuckDB instance, keep `duckdb.threads = 1`,
 `duckdb.async_threads = 0` and external access and extension autoloading
-off. An additional planner or path hook can prevent qualification. Use a
-test role with the privileges of `duckdb.postgres_role` and follow the
+off. The beta's qualified site leaves additional planner or path hooks
+such as `pg_stat_statements` outside its proved scope. The native fallback
+is expected with those hooks. Use a test role with the privileges of `duckdb.postgres_role` and follow the
 snapshot and transaction constraints. Use `NO SCROLL` for a test cursor.
 [Provider preconditions](production-decision-contract.md#preconditions)
 
 Select `off` for the native control and run the test read with external
-force off. Select `shadow` to observe the P0 and SELECT subrecords through
-`SHOW pg_qi.decision_snapshot` on the same connection. For an execution
+force off. Select `shadow` to observe the P0 and SELECT subrecords in the
+V3 record from `SHOW pg_qi.decision_snapshot` on the same connection. For an execution
 proof, select `qualified`, execute the test read and immediately use
 `SHOW pg_qi.qualified_evidence` in the same superuser session. Confirm the
-engine, reason and provider scan count.
+engine, reason and provider scan count in the V1 execution receipt.
 [Configuration and read-back](configuration.md)
 
 Functional tests cover bounded numeric values and their PostgreSQL display

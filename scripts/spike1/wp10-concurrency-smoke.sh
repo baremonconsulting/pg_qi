@@ -4,7 +4,7 @@ set -euo pipefail
 export PG_QI_TESTING=1
 
 repo_dir=$(cd "$(dirname "$0")/../.." && pwd)
-pgroot=${PG_ASSERT_ROOT:-/home/adam/.local/pgsql/17-assert}
+pgroot=${PG_ASSERT_ROOT:-"$HOME/.local/pgsql/17-assert"}
 artifact_root=${WP10_ARTIFACT_DIR:-"$repo_dir/artifacts/spike1/wp10"}
 duration=${WP10_DURATION:-300}
 clients=${WP10_CLIENTS:-8}

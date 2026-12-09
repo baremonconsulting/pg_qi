@@ -1,0 +1,107 @@
+import gzip
+import io
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from scripts.beta import evidence
+
+
+REVISION = "1" * 40
+WORKFLOW_RUN = "https://github.com/owner/project/actions/runs/123"
+
+
+class BetaEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.archive = self.root / "source.tar.gz"
+        with tarfile.open(self.archive, "w:gz", pax_headers={"comment": REVISION}) as tar:
+            data = b"qualification input\n"
+            member = tarfile.TarInfo("README.md")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+
+    def lane(self, mode, origin):
+        root = self.root / mode
+        build, qualification, output = root / "build", root / "qualification", root / "evidence"
+        build.mkdir(parents=True)
+        qualification.mkdir()
+        manifest = f"pg_qi_revision={REVISION}\nsanitizer={mode}\n"
+        manifest += "".join(f"{key}={'2' * 40}\n" for key in evidence.PINS)
+        (build / "build.exit").write_text("0\n")
+        for name in ("install.sha256", "sources.sha256"):
+            (build / name).write_text("test checksum\n")
+        for directory in (build, qualification):
+            (directory / "manifest.txt").write_text(manifest)
+        (qualification / "qualification.exit").write_text("0\n")
+        (qualification / "result.txt").write_text(f"Qualified beta PASS {REVISION}\n")
+        (qualification / "functional.status").write_text("PASS\n")
+        (qualification / "sanitizer.status").write_text("NOT_RUN\n" if mode == "none" else "PASS\n")
+        (qualification / "measurement.status").write_text("PASS\n" if mode == "none" else "NOT_RUN\n")
+        if mode == "none":
+            measured = qualification / "measure" / "site"
+            measured.mkdir(parents=True)
+            (qualification / "measurement-directory.txt").write_text(str(measured) + "\n")
+            for name in evidence.MEASUREMENT_FILES:
+                (measured / name).write_text("test measurement\n")
+        else:
+            coverage = dict.fromkeys(evidence.COMPONENTS, mode)
+            if mode == "undefined":
+                coverage["duckdb"] = "prebuilt"
+            (qualification / "sanitizer-coverage.txt").write_text(
+                "".join(f"{component}={kind}\n" for component, kind in coverage.items()))
+            option_name = "ASAN_OPTIONS" if mode == "address" else "UBSAN_OPTIONS"
+            (qualification / "sanitizer-options.txt").write_text(f"{option_name}=abort_on_error=1:log_path=/private\n")
+        evidence.collect(SimpleNamespace(build=build, qualification=qualification, output=output,
+                                         archive=self.archive, revision=REVISION, origin=origin,
+                                         run_url=WORKFLOW_RUN if origin != "azure" else None, sanitizer=mode))
+        return output / "evidence.json"
+
+    def release(self, uninstrumented_origin="push", archive=None):
+        lanes = [self.lane("none", uninstrumented_origin),
+                 self.lane("address", "azure"), self.lane("undefined", "azure")]
+        return SimpleNamespace(archive=archive or self.archive, revision=REVISION, evidence=lanes)
+
+    def test_exact_archive_and_three_completed_lanes_pass(self):
+        record = evidence.check_release(self.release())
+        self.assertEqual(record["technical_status"], "PASS")
+        self.assertEqual(record["lanes"]["none"]["sanitizer"], "NOT_RUN")
+        self.assertEqual(record["lanes"]["address"]["sanitizer"], "PASS")
+        raw = (self.root / "address/evidence/evidence.json").read_text()
+        self.assertIn("abort_on_error", raw)
+        self.assertNotIn("/private", raw)
+
+    def test_pull_request_measurement_is_not_release_evidence(self):
+        with self.assertRaisesRegex(ValueError, "measurement needs PASS"):
+            evidence.check_release(self.release("pull_request"))
+
+    def test_repacked_archive_is_a_different_release_asset(self):
+        repacked = self.root / "repacked.tar.gz"
+        repacked.write_bytes(gzip.compress(gzip.decompress(self.archive.read_bytes()), compresslevel=1, mtime=0))
+        with self.assertRaisesRegex(ValueError, "different source archive"):
+            evidence.check_release(self.release(archive=repacked))
+
+    def test_changed_retained_file_fails_verification(self):
+        args = self.release()
+        (args.evidence[0].parent / "qualification/functional.status").write_text("FAIL\n")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            evidence.check_release(args)
+
+    def test_incomplete_build_keeps_skipped_gate_states(self):
+        build = self.root / "incomplete"
+        build.mkdir()
+        (build / "build.exit").write_text("1\n")
+        record = evidence.collect(SimpleNamespace(build=build, qualification=self.root / "skipped",
+                                                 output=self.root / "record", archive=self.archive,
+                                                 revision=REVISION, origin="azure", run_url=None, sanitizer="address"))
+        self.assertEqual(record["status"]["build"], "FAIL")
+        self.assertEqual(record["status"]["functional"], "NOT_RUN")
+        self.assertEqual(record["status"]["sanitizer"], "NOT_RUN")
+
+
+if __name__ == "__main__":
+    unittest.main()

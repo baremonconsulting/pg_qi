@@ -5,7 +5,7 @@ export PG_QI_TESTING=1
 
 repo_dir=$(cd "$(dirname "$0")/../.." && pwd)
 artifact_root=${WP23_ARTIFACT_DIR:-"$repo_dir/artifacts/spike1/wp2-wp3"}
-install_root=${PG_INSTALL_ROOT:-/home/adam/.local/pgsql}
+install_root=${PG_INSTALL_ROOT:-"$HOME/.local/pgsql"}
 
 mkdir -p "$artifact_root"
 run_root=$(mktemp -d "$artifact_root/run.XXXXXX")

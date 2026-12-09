@@ -2,8 +2,9 @@
 
 > [!NOTE]
 > This document defines the intended editions model. Items marked **planned**
-> are future work. The production build includes default-off execution-time
-> `qualified` routing and the earlier planner-time lab modes.
+> are future work. The public modes are `off`, `shadow` and `qualified`.
+> Routing defaults to `off`. Earlier planner-time lab modes appear in
+> historical records and the upgrade guide.
 > [Public technical beta](public-beta.md)
 
 ## The single-extension rule
@@ -32,9 +33,9 @@ this repository.
 
 | Component | Status |
 |---|---|
-| Planner-hook integration and `pg_duckdb` delegation adapter | Implemented with scoped requests for the planner-time lab modes |
-| Off switch (`pg_qi.enabled`) | Implemented; when disabled, pg_qi makes no new routing request. Cached plans, running work and external force remain separate lifecycle concerns |
-| Query classification | Qualified routing uses provider capability proofs for each candidate. The earlier narrow classifier is part of the planner-time lab modes. |
+| Planner-hook integration and `pg_duckdb` delegation adapter | The planner preserves a native plan and can attach a carrier for execution-time provider selection. |
+| Off switch | Set `pg_qi.routing_mode` to `off` to stop new routing requests. Use the STOP procedure for accepted portals and external force. |
+| Query classification | Qualified routing uses provider capability proofs for each execution candidate. |
 | Routing rules and eligibility policy | Execution-time selection uses matching semantic and calibrated benefit evidence. External policy is planned. |
 | Admission control | Qualified routing requires a provider resource grant and site lease. Fleet-wide limits are planned. |
 | Execution watchdog | Planned |
@@ -44,6 +45,7 @@ this repository.
 | Local decision telemetry | Read-only backend-local shadow and qualified receipts. Export and durable telemetry are planned. |
 
 Once these components exist, everything needed to operate one instance safely will live in this repository.
+[STOP and upgrade procedure](public-beta-rollback.md)
 
 ## Commercial scope
 

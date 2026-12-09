@@ -4,7 +4,7 @@
 
 Qualify pg_duckdb 1.2.2 and its embedded DuckDB 2.0.1 on PostgreSQL 16–19.
 The replay covers delegation, result equivalence, production routing and
-build-bound Phase 7 evidence for [PQ-58](https://baremon.atlassian.net/browse/PQ-58).
+build-bound Phase 7 evidence.
 
 ## Immutable identities
 
@@ -134,7 +134,7 @@ The forced cases reached `PGDuckDB/PostgresTableReader`. The error was
 `File system LocalFileSystem has been disabled by configuration`. The
 source still checks membership of both server file roles. The release
 default for `duckdb.allow_unredacted_secrets` was `off` throughout the
-trial. [PQ-53](https://baremon.atlassian.net/browse/PQ-53),
+trial.
 [upstream issue #864](https://github.com/duckdb/pg_duckdb/issues/864),
 [pg_duckdb 1.2.2 permissions](https://github.com/duckdb/pg_duckdb/blob/v1.2.2/src/pg/permissions.cpp#L11-L15)
 
@@ -175,7 +175,6 @@ model profiles for the four isolated builds in the final CI replay of
 PR revision `399f0fffdee041b6bfee31b2b6e2c744e7fae436`. The approval
 covers the cluster and build identities attested by CI merge ref
 `eb3d36da21502bd14c274195e4276ffafe5e88ba`.
-[Approval in PQ-58](https://baremon.atlassian.net/browse/PQ-58?focusedCommentId=10728),
 [approved replay](https://github.com/baremonconsulting/pg_qi/actions/runs/45988165722)
 
 | PostgreSQL | Approved COUNT evidence SHA-256 |
