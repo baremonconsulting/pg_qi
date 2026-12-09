@@ -533,6 +533,7 @@ jobs:
     needs: duckdb
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       DUCKDB_LIBRARY_SHA256: ${{ needs.duckdb.outputs.sha256 }}
       PG_ASSERT_ROOT: /opt/postgresql/17-assert
@@ -564,6 +565,7 @@ jobs:
           PG_QI_TESTING: "1"
         run: bash .github/scripts/ci-build-install-pg-qi.sh 17 ci-artifacts/concurrency-pg17
       - name: Run eight-client 300-second smoke
+        timeout-minutes: 10
         env:
           PG_ASSERT_ROOT: /opt/postgresql/17-assert
           WP10_SKIP_BUILD_INSTALL: "1"
