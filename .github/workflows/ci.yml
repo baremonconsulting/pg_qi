@@ -533,6 +533,7 @@ jobs:
     needs: duckdb
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       DUCKDB_LIBRARY_SHA256: ${{ needs.duckdb.outputs.sha256 }}
       PG_ASSERT_ROOT: /opt/postgresql/17-assert

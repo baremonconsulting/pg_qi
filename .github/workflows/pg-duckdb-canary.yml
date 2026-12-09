@@ -1,0 +1,132 @@
+# Temporary canary for duckdb/pg_duckdb#1169 (PQ-92). pg_duckdb 1.2.2, the pinned provider, can leave a backend
+# waiting forever in ParallelFinish under the concurrency smoke; pg_duckdb's main branch fixes it with #1155. Until a
+# pg_duckdb release with #1155 is pinned in deps/pg_duckdb.env, this workflow runs the same smoke every night against
+# a fixed pg_duckdb main commit, to show that the fix holds and to catch regressions before that release.
+# Remove it once the pin moves to such a release.
+name: pg_duckdb main canary
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      pg_duckdb_sha:
+        description: pg_duckdb commit to test
+        required: false
+        default: 6e78a6dca7b5ef37f96d7fa92ee77bd7b0391f2a
+
+permissions:
+  contents: read
+
+env:
+  PG16_SHA: c0534eb02de050ac1035ad7b3ad7c3f02980f153
+  PG17_SHA: 702b3dc86d35bcc08c8e23cffa3c4d9fe9d32c85
+  PG18_SHA: f5c41f6681c910b3f69951bf6fb97c6d74605d25
+  PG19_SHA: 5c839a2a08b9b87a349be97371fac6c5a2873b10
+  PG_QI_BUILD_ID: ${{ github.sha }}
+  PG_QI_SITE_BUILD_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  PG_DUCKDB_BUILD_MODE: cached
+  CANARY_PG_DUCKDB_SHA: ${{ inputs.pg_duckdb_sha || '6e78a6dca7b5ef37f96d7fa92ee77bd7b0391f2a' }}
+
+jobs:
+  duckdb:
+    name: Build DuckDB library
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.artifact-id }}
+      sha256: ${{ steps.library.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set the DuckDB cache key
+        id: key
+        shell: bash
+        run: |
+          set -euo pipefail
+          source deps/pg_duckdb.env
+          build_script_sha=$(sha256sum .github/scripts/ci-build-pg-duckdb.sh \
+            .github/scripts/ci-copy-duckdb-notices.sh providers/pg_duckdb/notices/duckdb-data/* \
+            | sha256sum | cut -d ' ' -f1)
+          printf 'key=duckdb-%s-%s-%s-%s-%s-%s\n' \
+            "$RUNNER_ARCH" "$ImageOS" "$ImageVersion" "$DUCKDB_SHA" "$PG_DUCKDB_SHA" "$build_script_sha" >>"$GITHUB_OUTPUT"
+      - name: Cache the DuckDB library
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/duckdb-cache/
+          key: ${{ steps.key.outputs.key }}
+      - name: Install build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/ci-install-postgresql.sh 17
+      - name: Build pinned DuckDB
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          PG_DUCKDB_BUILD_MODE: duckdb-only
+        run: |
+          bash .github/scripts/ci-build-pg-duckdb.sh 17
+          bash .github/scripts/ci-copy-duckdb-notices.sh "$RUNNER_TEMP/pg_duckdb-17/third_party/duckdb" \
+            "$RUNNER_TEMP/duckdb-cache/licences/duckdb"
+      - name: Record the DuckDB library identity
+        id: library
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/duckdb-cache/licences/duckdb/LICENSE"
+          diff -qr providers/pg_duckdb/notices/duckdb-data "$RUNNER_TEMP/duckdb-cache/licences/duckdb/duckdb-data"
+          digest=$(bash .github/scripts/ci-sha256.sh "$RUNNER_TEMP/duckdb-cache/libduckdb.so")
+          printf 'sha256=%s\n' "$digest" >>"$GITHUB_OUTPUT"
+          printf 'Shared DuckDB library SHA-256 %s\n' "$digest"
+      - name: Publish the DuckDB library
+        id: publish
+        uses: actions/upload-artifact@v6
+        with:
+          name: duckdb-library-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/duckdb-cache/
+          if-no-files-found: error
+
+
+  concurrency-smoke:
+    name: Concurrency smoke PG17 assertions on pg_duckdb main
+    needs: duckdb
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DUCKDB_LIBRARY_SHA256: ${{ needs.duckdb.outputs.sha256 }}
+      PG_ASSERT_ROOT: /opt/postgresql/17-assert
+    steps:
+      - name: Download the shared DuckDB library
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.duckdb.outputs.artifact-id }}
+          path: ${{ runner.temp }}/duckdb-cache
+      - uses: actions/checkout@v5
+      - name: Install build dependencies
+        run: bash .github/scripts/ci-install-postgresql.sh 17
+      - name: Build PostgreSQL 17.12 with assertions
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$PG_ASSERT_ROOT"
+          PG_SOURCE_PREFIX="$PG_ASSERT_ROOT" bash .github/scripts/ci-build-postgresql-source.sh 17 none
+      - name: Build pg_duckdb main
+        env:
+          PG_CONFIG: /opt/postgresql/17-assert/bin/pg_config
+          PG_DUCKDB_SHA: ${{ env.CANARY_PG_DUCKDB_SHA }}
+        run: bash .github/scripts/ci-build-pg-duckdb.sh 17
+      - name: Build and install assertion test pg_qi
+        env:
+          PG_CONFIG: /opt/postgresql/17-assert/bin/pg_config
+          PG_QI_TESTING: "1"
+        run: bash .github/scripts/ci-build-install-pg-qi.sh 17 ci-artifacts/canary-pg17
+      - name: Run eight-client 300-second smoke
+        env:
+          WP10_SKIP_BUILD_INSTALL: "1"
+          WP10_DURATION: "300"
+          WP10_CLIENTS: "8"
+          WP10_ARTIFACT_DIR: ${{ runner.temp }}/wp10-pg17
+        run: bash scripts/spike1/wp10-concurrency-smoke.sh
+      - name: Upload canary evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: pg-duckdb-main-canary-pg17
+          path: |
+            ${{ runner.temp }}/wp10-pg17
+            ci-artifacts/canary-pg17

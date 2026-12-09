@@ -45,7 +45,15 @@ rm -rf "$data_dir"
 server_log="$artifact_root/server.log"
 : >"$server_log"
 "$pgroot/bin/pg_ctl" -D "$data_dir" -l "$server_log" -w start >/dev/null
-cleanup() { "$pgroot/bin/pg_ctl" -D "$data_dir" -m fast stop >/dev/null 2>&1 || true; }
+watcher=
+cleanup() {
+    if [ -n "$watcher" ]; then
+        kill "$watcher" 2>/dev/null || true
+        wait "$watcher" 2>/dev/null || true
+        watcher=
+    fi
+    "$pgroot/bin/pg_ctl" -D "$data_dir" -m fast stop >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 
 "$pgroot/bin/psql" -X -v ON_ERROR_STOP=1 -h "$socket_dir" -d postgres \
@@ -58,15 +66,52 @@ CREATE TABLE wp10_probe AS
 ANALYZE wp10_probe;
 SQL
 
+# With pg_duckdb 1.2.2 a backend can wait forever in ParallelFinish under this load (duckdb/pg_duckdb#1169, fixed on
+# pg_duckdb's main branch by #1155). Record such a backend and cancel its statement, so that the smoke fails fast
+# with evidence instead of hanging until the job times out.
+watch_parallel_finish() {
+    local pid evidence task
+    while sleep 5; do
+        for pid in $("$pgroot/bin/psql" -XAtq -h "$socket_dir" -d postgres -c "SELECT pid FROM pg_stat_activity
+                WHERE application_name = 'wp10_pgbench' AND state = 'active' AND wait_event = 'ParallelFinish'
+                  AND now() - query_start > interval '60 seconds'" 2>/dev/null); do
+            evidence="$artifact_root/parallel-finish-hang-$pid"
+            [ ! -e "$evidence" ] || continue
+            mkdir -p "$evidence"
+            "$pgroot/bin/psql" -XAtq -h "$socket_dir" -d postgres -c "SELECT pid, leader_pid, wait_event_type,
+                wait_event, now() - query_start, query FROM pg_stat_activity WHERE pid = $pid OR leader_pid = $pid" \
+                >"$evidence/activity.txt" 2>&1 || true
+            for task in /proc/"$pid"/task/*; do
+                printf '%s %s %s\n' "${task##*/}" "$(cut -d' ' -f3 "$task/stat" 2>/dev/null)" \
+                    "$(cat "$task/wchan" 2>/dev/null)"
+            done >"$evidence/threads.txt" 2>/dev/null || true
+            "$pgroot/bin/psql" -XAtq -h "$socket_dir" -d postgres -c "SELECT pg_cancel_backend($pid)" \
+                >"$evidence/cancel.txt" 2>&1 || true
+        done
+    done
+}
+watch_parallel_finish &
+watcher=$!
+
 start_epoch=$(date +%s)
+pgbench_status=0
 PGAPPNAME=wp10_pgbench "$pgroot/bin/pgbench" -n -c "$clients" -j "$clients" \
     -T "$duration" -P 30 -D seq=0 -f "$repo_dir/scripts/spike1/wp10-workload.sql" \
-    -h "$socket_dir" postgres >"$artifact_root/pgbench.log" 2>&1
+    -h "$socket_dir" postgres >"$artifact_root/pgbench.log" 2>&1 || pgbench_status=$?
 end_epoch=$(date +%s)
 elapsed=$((end_epoch - start_epoch))
 
 cleanup
 trap - EXIT
+
+if compgen -G "$artifact_root/parallel-finish-hang-*" >/dev/null; then
+    echo "A backend waited in ParallelFinish for over 60 s: the known pg_duckdb hang duckdb/pg_duckdb#1169." \
+        "See the parallel-finish-hang-* evidence." >&2
+    exit 1
+fi
+if [ "$pgbench_status" -ne 0 ]; then
+    exit "$pgbench_status"
+fi
 
 test "$elapsed" -ge 295
 grep -q '^number of failed transactions: 0 ' "$artifact_root/pgbench.log"
