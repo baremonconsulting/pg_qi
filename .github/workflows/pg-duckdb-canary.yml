@@ -116,6 +116,7 @@ jobs:
           PG_QI_TESTING: "1"
         run: bash .github/scripts/ci-build-install-pg-qi.sh 17 ci-artifacts/canary-pg17
       - name: Run eight-client 300-second smoke
+        timeout-minutes: 10
         env:
           WP10_SKIP_BUILD_INSTALL: "1"
           WP10_DURATION: "300"
