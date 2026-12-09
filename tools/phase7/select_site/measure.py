@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
+from measurement_plan import CONFIRMATION_VALUES, FORMS, LANES, confirmation_plan, plan_pairs
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
 AGGREGATES = {
@@ -19,9 +20,6 @@ AGGREGATES = {
 aggregate = AGGREGATES[sys.argv[2]] if len(sys.argv) > 2 else AGGREGATES["distinct"]
 AMOUNT = b"0.99999999999999999999999999999999999999"
 SUBJECT = f"SELECT {aggregate}, {AMOUNT.decode()}::numeric AS amount FROM comparison_heap WHERE id >= "
-# Training and validation share these thresholds. Confirmation uses others inside the fitted region.
-VALUES = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
-MODES = ("native", "adopt")
 
 
 def native_plan(wire, value):
@@ -85,8 +83,14 @@ data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
 page_buffer = bytearray(4 * 1024 * 1024)
 
-randomizer = random.Random(int(os.getenv('PGQI_MEASURE_SEED', '451016')))
-forms = ("literal", "bind")
+if len(sys.argv) > 3 and sys.argv[3] == "confirmation":
+    values = CONFIRMATION_VALUES
+    plan = confirmation_plan()
+else:
+    # Training and validation share these thresholds.
+    values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
+    plan = plan_pairs(values, int(os.getenv("PGQI_MEASURE_REPEATS", "11")),
+                      random.Random(int(os.getenv("PGQI_MEASURE_SEED", "451016"))))
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
@@ -100,15 +104,10 @@ with connect(directory / "socket") as wire:
     paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
     files = [data / name.decode() for (name,) in paths]
     assert files and all(not Path(str(path) + ".1").exists() for path in files)
-    reference = {value: native_plan(wire, value) for value in VALUES}
+    reference = {value: native_plan(wire, value) for value in values}
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
-pairs = [(form, value) for form in forms for value in VALUES
-         for _ in range(int(os.getenv("PGQI_MEASURE_REPEATS", "11")))]
-randomizer.shuffle(pairs)
-for block, (form, value) in enumerate(pairs):
-    lanes = list(MODES)
-    randomizer.shuffle(lanes)
+for block, (form, value, lanes) in enumerate(plan):
     measurements = []
     for lane in lanes:
         # Hold the OS cache cohort constant while initialising a fresh backend.
@@ -137,8 +136,8 @@ for block, (form, value) in enumerate(pairs):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for form in forms:
-    for lane in MODES:
+for form in FORMS:
+    for lane in LANES:
         subset = [sample for sample in samples if sample["form"] == form and sample["lane"] == lane]
         print(form, lane, len(subset),
               f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",

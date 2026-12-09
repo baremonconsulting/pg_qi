@@ -9,7 +9,10 @@
 - [Upgrade, STOP and restore](public-beta-rollback.md) covers configuration
   preflight, prepared plans, open portals and full-stack recovery.
 - [Source distribution](public-beta-distribution.md), [release notes](public-beta-release-notes.md)
-  and [support](public-beta-support.md) cover the proposed beta and reporting.
+  and [support](public-beta-support.md) cover the released beta and reporting.
+- [Public beta evidence](public-beta-evidence.md) links the released archive,
+  checksums and run results. The [release procedure](releasing-public-beta.md)
+  describes qualification and independent review for the next prerelease.
 - [Known issues](../README.md#known-issues) describes current provider
   limitations, including disk spill.
 - [Operator cookbook](phase4/PGQI-4C-operator-cookbook.md) records the
@@ -56,7 +59,7 @@ and test outcomes remain in the archive. For new measured evidence, keep
 each attempt in its own directory with the source and build identities.
 [Measured site evidence](../tools/phase7/select_site/README.md)
 
-## Pilot administration
+## Historical pilot records
 
-[Phase 5](phase5/README.md) records Baremon's internal process for
-qualifying controlled pilots, gathering evidence and reviewing approvals.
+[Phase 5 records](phase5/README.md) describe the controlled pilot qualification,
+evidence and approval process for that phase.

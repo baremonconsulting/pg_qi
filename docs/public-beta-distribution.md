@@ -27,9 +27,10 @@ the applied provider tree and the resolved binaries.
   dedicated notice or licence files. The updated packaging keeps the runtime
   tarball at the archive root and adds the pg_qi, pg_duckdb, PostgreSQL and
   DuckDB notice files alongside it. [Audited run](https://github.com/baremonconsulting/pg_qi/actions/runs/46446939099)
-- The Qualified beta workflow retains build and test evidence. Its upload list
-  covers manifests, checksums, receipts and logs.
-  [Workflow](../.github/workflows/qualified-beta.yml)
+- The Qualified beta workflow retains the archive it built, build and run
+  manifests, binary checksums, receipts, and the measured site inputs and
+  reports. Preserve the release record before the workflow artefacts expire.
+  [Workflow](../.github/workflows/qualified-beta.yml) · [Release procedure](releasing-public-beta.md)
 
 DuckDB's ICU extension embeds generated collation and time-zone data.
 The notices include CLDR 48, Unicode Character Database 17.0 and the ICU

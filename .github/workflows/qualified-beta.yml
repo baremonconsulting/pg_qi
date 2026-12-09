@@ -47,8 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/beta-source"
-          git archive "$GITHUB_SHA" | gzip -n >"$RUNNER_TEMP/beta-source.tar.gz"
-          sha256sum "$RUNNER_TEMP/beta-source.tar.gz" >"$RUNNER_TEMP/beta-source.tar.gz.sha256"
+          bash scripts/beta/archive.sh "$GITHUB_SHA" "$RUNNER_TEMP/beta-source.tar.gz"
           tar -xzf "$RUNNER_TEMP/beta-source.tar.gz" -C "$RUNNER_TEMP/beta-source"
           test ! -e "$RUNNER_TEMP/beta-source/.git"
       - name: Build patched provider and pg_qi
@@ -59,28 +58,19 @@ jobs:
         run: |
           "$RUNNER_TEMP/beta-source/scripts/beta/qualify.sh" \
             "$RUNNER_TEMP/beta-build" "$RUNNER_TEMP/beta-results" "$GITHUB_SHA"
+      - name: Record gate evidence
+        if: always()
+        run: |
+          python3 scripts/beta/evidence.py collect --revision "$GITHUB_SHA" \
+            --archive "$RUNNER_TEMP/beta-source.tar.gz" --origin "$GITHUB_EVENT_NAME" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --sanitizer none --build "$RUNNER_TEMP/beta-build" \
+            --qualification "$RUNNER_TEMP/beta-results" "$RUNNER_TEMP/beta-evidence"
       - name: Retain gate evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: qualified-beta-${{ github.sha }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/beta-source.tar.gz.sha256
-            ${{ runner.temp }}/beta-build.log
-            ${{ runner.temp }}/beta-build/*.sha256
-            ${{ runner.temp }}/beta-build/*.exit
-            ${{ runner.temp }}/beta-build/manifest.txt
-            ${{ runner.temp }}/beta-build/logs/
-            ${{ runner.temp }}/beta-results/*.log
-            ${{ runner.temp }}/beta-results/*.txt
-            ${{ runner.temp }}/beta-results/*.exit
-            ${{ runner.temp }}/beta-results/*.status
-            ${{ runner.temp }}/beta-results/*/suite.status
-            ${{ runner.temp }}/beta-results/*/*.sha256
-            ${{ runner.temp }}/beta-results/*/exit.txt
-            ${{ runner.temp }}/beta-results/measure/perf/*/*.json
-            ${{ runner.temp }}/beta-results/measure/perf/*/*.jsonl
-            ${{ runner.temp }}/beta-results/measure/perf/*/*.txt
-            ${{ runner.temp }}/beta-results/measure/perf/*/*.log
-            ${{ runner.temp }}/beta-results/measure/perf/*/*.sha256
-            ${{ runner.temp }}/beta-results/measure/perf/*/point-read-samples.csv.gz
+            ${{ runner.temp }}/beta-source.tar.gz
+            ${{ runner.temp }}/beta-evidence/

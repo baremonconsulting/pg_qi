@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Record exact source archives and per-gate evidence for beta qualification.
+- Require every planned lane in the measured site's confirmation report.
+
+## [0.1.0-beta.1] - 2026-12-03
+
+The first public technical beta targets isolated PostgreSQL 18.7 evaluation
+with patched pg_duckdb 1.2.2 and DuckDB 2.0.1 on Linux x86_64.
+[Release](https://github.com/baremonconsulting/pg_qi/releases/tag/v0.1.0-beta.1) · [Qualification evidence](docs/public-beta-evidence.md)
+
 ### Added
 
 - Execution-time `qualified` routing for general SELECTs. A registered
@@ -144,7 +153,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   queries and `EXPLAIN` without `ANALYZE` are not affected. The provider
   branch that `qualified` mode uses keeps the text alive, also for the scans
   of a delegated read that `auto_explain` logs.
-  [duckdb/pg_duckdb#1150](https://github.com/duckdb/pg_duckdb/issues/1150)
+  Upstream fixed this on its main branch after the stock 1.2.2 tag.
+  [Issue #1150](https://github.com/duckdb/pg_duckdb/issues/1150) · [Upstream fix #1153](https://github.com/duckdb/pg_duckdb/pull/1153)
 - Routing defaults to `off`. The beta qualification covers `qualified`
   mode on the pinned stack. The planner-time modes remain lab paths.
   [Configuration and evidence](docs/configuration.md)

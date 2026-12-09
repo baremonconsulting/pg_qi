@@ -1,8 +1,9 @@
 # Pilot administration
 
-Phase 5 records how Baremon qualifies and runs controlled pg_qi pilots.
-Use the [current qualification record](current/implementation-qualification.md)
-to check the scope, roles and approvals for pilot work.
+These Phase 5 records describe the controlled pilot process established in
+that phase. The [implementation qualification record](current/implementation-qualification.md)
+captures the scope, roles and approvals recorded at the time. The
+[beta quickstart](../public-beta.md) describes the published evaluation setup.
 
 - [Qualification charter](templates/qualification-charter.md) sets out the
   information needed to define a pilot.

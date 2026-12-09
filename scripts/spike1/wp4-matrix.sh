@@ -4,7 +4,7 @@ set -euo pipefail
 export PG_QI_TESTING=1
 
 repo_dir=$(cd "$(dirname "$0")/../.." && pwd)
-install_root=${PG_INSTALL_ROOT:-/home/adam/.local/pgsql}
+install_root=${PG_INSTALL_ROOT:-"$HOME/.local/pgsql"}
 artifact_root=${WP4_ARTIFACT_DIR:-"$repo_dir/artifacts/spike1/wp4"}
 
 for major in 16 17 18; do
