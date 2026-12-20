@@ -1,16 +1,16 @@
 # Operate the remediated qualified-routing candidate
 
-This page covers the local candidate of the QIB-06 remediation (PQ-83 to PQ-90) on the branch
-`post-beta1/pilot-remediation`. It is not a release. The published beta remains `v0.1.0-beta.1`, and the
-[public beta pages](public-beta.md) describe that build. A push, a pull request, a merge or a release of this
+This page covers the integration candidate for the QIB-06 remediation (PQ-83 to PQ-92). The published beta
+remains `v0.1.0-beta.1`, and the [public beta pages](public-beta.md) describe that released build. A push, a pull request, a merge or a release of this
 candidate needs its own approval. Use the exact commit from the Human Review record of the candidate.
 
 ## Supported stack
 
-Qualified delegation is supported on one stack only: the beta build recipe on Linux x86_64. It builds PostgreSQL 18.7
-with assertions, pg_duckdb 1.2.2 with the pinned provider patch series and the official DuckDB 2.0.1 library.
-The validated environment is Ubuntu 24.04 with GCC 13 and Clang 18. The build manifest records the exact
-revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
+The target stack for qualification uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,
+pg_duckdb 1.2.3 with the pinned 48-patch provider series and the official DuckDB 2.0.1 library. The earlier
+qualification results apply to the build with pg_duckdb 1.2.2. The integration candidate requires its own
+qualification evidence and build-bound calibration. The reference environment is Ubuntu 24.04 with GCC 13
+and Clang 18. The build manifest records the exact revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
 
 The measured site must be built and calibrated on those exact binaries. Its calibration uses schema
 `pg_qi.select_site.v4` and calibration version 10. A site built for an earlier calibration version keeps every read
