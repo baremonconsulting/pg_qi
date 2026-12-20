@@ -1,8 +1,7 @@
-From c99a33a1d101dcc71deee5447545f81940e92f43 Mon Sep 17 00:00:00 2001
+From 652e36ef0e89b7aadb93c3278c006121df98e4a2 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 12:34:04 +0000
-Subject: [PATCH 38/41] Take TOAST locks without waiting inside a delegated
- read
+Subject: [PATCH] Take TOAST locks without waiting inside a delegated read
 
 A materialising read detoasts out-of-line values inside DuckDB's scan
 call, with interrupts held. When another transaction held a lock that
@@ -23,7 +22,7 @@ it does natively.
  3 files changed, 80 insertions(+), 7 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index b592b3a..13d53c6 100644
+index b592b3ac34b1415bd14a894f299f4c03583c25c5..13d53c666f5a440dbf21e95a10c70d3672692b5d 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -40,5 +40,8 @@ bool LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t
@@ -36,10 +35,10 @@ index b592b3a..13d53c6 100644
  
  } // namespace pgduckdb
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index c06e725..236ad8f 100644
+index 2eb9b4082f7033ab0e3216fccbd91665640015e3..bf8643fccf6434570e046b80e54506de94a0cfc2 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -1295,6 +1295,21 @@ NoteLocalReadSourceValueError() {
+@@ -1299,6 +1299,21 @@ NoteLocalReadSourceValueError() {
  	local_read_source_value_error = true;
  }
  
@@ -61,7 +60,7 @@ index c06e725..236ad8f 100644
  static bool
  TakeLocalReadSourceValueError() {
  	const bool noted = local_read_source_value_error;
-@@ -1585,6 +1600,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1589,6 +1604,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		return declined;
  	};
  	TakeLocalReadSourceValueError();
@@ -69,7 +68,7 @@ index c06e725..236ad8f 100644
  	local_read_spill_blocked = false;
  	try {
  		cursor->result = connection->Submit(std::move(statement));
-@@ -1652,9 +1668,14 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1656,9 +1672,14 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		// PostgreSQL scan errors are EXECUTOR exceptions and retain their SQLSTATE.
  		const auto type = duckdb::ErrorData(error).Type();
  		const bool source_value = TakeLocalReadSourceValueError();
@@ -85,10 +84,10 @@ index c06e725..236ad8f 100644
  		if (type == duckdb::ExceptionType::OUT_OF_MEMORY || type == duckdb::ExceptionType::IO ||
  		    (type == duckdb::ExceptionType::PERMISSION && local_read_spill_blocked)) {
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 8ca5e67..b7f8adc 100644
+index e49411908df56b422cbca3c5327dc515d274ab9a..fe46e1e23fddf929f15dbeab772dff9d47708522 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -23,18 +23,23 @@ extern "C" {
+@@ -25,18 +25,23 @@ extern "C" {
  #include "postgres.h"
  #include "fmgr.h"
  #include "miscadmin.h"
@@ -112,7 +111,7 @@ index 8ca5e67..b7f8adc 100644
  #include "utils/resowner.h"
  #include "utils/syscache.h"
  #include "utils/timestamp.h"
-@@ -2364,20 +2369,48 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
+@@ -2366,20 +2371,48 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
  	}
  }
  
@@ -163,7 +162,7 @@ index 8ca5e67..b7f8adc 100644
  
  	{ // PG_TRY
  		PgExceptionGuard guard;
-@@ -2386,19 +2419,35 @@ DetoastOutOfLineValue(varlena *value) {
+@@ -2388,19 +2421,35 @@ DetoastOutOfLineValue(varlena *value) {
  			PG_exception_stack = &local_sigjmp_buf;
  			BeginInternalSubTransaction(nullptr);
  			MemoryContextSwitchTo(caller_context);
@@ -203,8 +202,8 @@ index 8ca5e67..b7f8adc 100644
  	ErrorData *edata = nullptr;
  	{ // PG_CATCH
  		PgExceptionGuard guard;
-@@ -2407,7 +2456,7 @@ DetoastOutOfLineValue(varlena *value) {
- 			PG_exception_stack = &local_sigjmp_buf;
+@@ -2410,7 +2459,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			LockErrorCleanup();
  			edata = CopyErrorData();
  			FlushErrorState();
 -			if (source_value) {
@@ -212,6 +211,3 @@ index 8ca5e67..b7f8adc 100644
  				RollbackAndReleaseCurrentSubTransaction();
  			}
  			MemoryContextSwitchTo(caller_context);
--- 
-2.34.1
-

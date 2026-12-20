@@ -1,39 +1,48 @@
-From 86d8efcb2cd676f6b929f938419ca2193a882f07 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From ad50c0f17eaadbb10a94e54e5589f36a247b7d64 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 01:59:38 +0000
-Subject: [PATCH 20/41] Propagate original PostgreSQL errors before private
- resource fallback
+Subject: [PATCH] Propagate original PostgreSQL errors before private resource
+ fallback
 
 ---
- include/pgduckdb/pg/error_data.hpp            |  2 +
+ include/pgduckdb/pg/error_data.hpp            |  7 +-
  include/pgduckdb/pgduckdb_local_read.hpp      |  5 ++
  include/pgduckdb/scan/postgres_scan.hpp       |  3 +-
  .../pgduckdb/scan/postgres_table_reader.hpp   |  5 +-
- include/pgduckdb/utility/cpp_wrapper.hpp      | 18 ++++-
- src/pg/error_data.cpp                         | 67 +++++++++++++++++++
- src/pgduckdb_local_read.cpp                   | 23 ++++++-
+ include/pgduckdb/utility/cpp_wrapper.hpp      | 20 ++++-
+ src/pg/error_data.cpp                         | 78 ++++++++++++++++---
+ src/pgduckdb_local_read.cpp                   | 23 +++++-
  src/scan/postgres_scan.cpp                    |  5 +-
  src/scan/postgres_table_reader.cpp            |  7 +-
- 9 files changed, 125 insertions(+), 10 deletions(-)
+ 9 files changed, 129 insertions(+), 24 deletions(-)
 
 diff --git a/include/pgduckdb/pg/error_data.hpp b/include/pgduckdb/pg/error_data.hpp
-index 49ff566..f481871 100644
+index 0f0edc1d03c058dc8a26e6fe85b2053b1add60f9..8d7e8b261728c177e33c0e1b5f0a365154bd8710 100644
 --- a/include/pgduckdb/pg/error_data.hpp
 +++ b/include/pgduckdb/pg/error_data.hpp
-@@ -6,9 +6,11 @@ struct ErrorData;
- 
- namespace duckdb {
- class Exception;
-+class ErrorData;
- }
- 
+@@ -12,6 +12,7 @@ class Exception;
  namespace pgduckdb::pg {
- inline constexpr const char *SQLSTATE_FIELD = "pg_duckdb_sqlstate";
+ inline constexpr const char *SQLSTATE_FIELD = "pg_sqlstate";
  duckdb::Exception ConvertErrorData(const char *function, ErrorData *error_data);
 +bool RestoreErrorFields(const duckdb::ErrorData &error, ErrorData &restored);
- }
+ 
+ /*
+  * The fields of a Postgres error, besides its message, that are kept when the error passes through DuckDB as an
+@@ -26,9 +27,9 @@ struct ErrorFields {
+ };
+ 
+ /*
+- * Consumes an owned CopyErrorData result and throws it as a DuckDB exception. The exception carries the SQLSTATE,
+- * detail and hint of the error, so they can be reported again as a Postgres error (see GetErrorFields).
+- * The detail that only goes to the server log (errdetail_log) is not kept, so that it can't end up at the client.
++ * Consumes an owned CopyErrorData result and throws it as a DuckDB exception. The qualified boundary can restore
++ * the original Postgres error; ordinary scans retain the upstream SQLSTATE, detail and hint reporting.
++ * Server-log-only detail is not serialised into the DuckDB error.
+  */
+ [[noreturn]] void ThrowAsDuckdbException(const char *source_name, ErrorData *error_data);
+ 
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index 6f4c3bf..b793af3 100644
+index 6f4c3bf70e83100a2bc94644d56a4a6e500154ed..b793af3343bd2cd0c935397d19bf78b1b6120105 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -4,6 +4,9 @@
@@ -56,7 +65,7 @@ index 6f4c3bf..b793af3 100644
  
  inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_preview";
 diff --git a/include/pgduckdb/scan/postgres_scan.hpp b/include/pgduckdb/scan/postgres_scan.hpp
-index 761a553..4bec65d 100644
+index d34dc653c4b9d53fb371444ec2a3e1f79ef3d838..1462a09b532cfc093d27272315e5a40eac68cf53 100644
 --- a/include/pgduckdb/scan/postgres_scan.hpp
 +++ b/include/pgduckdb/scan/postgres_scan.hpp
 @@ -17,7 +17,8 @@ namespace pgduckdb {
@@ -70,19 +79,19 @@ index 761a553..4bec65d 100644
  	idx_t
  	MaxThreads() const override {
 diff --git a/include/pgduckdb/scan/postgres_table_reader.hpp b/include/pgduckdb/scan/postgres_table_reader.hpp
-index 09c69ad..4262f37 100644
+index 8c7927648fca66cfe99f74bed0b3e6b4f5808f67..ca079618079c4bcac518f6715a0d2bc58f5119f0 100644
 --- a/include/pgduckdb/scan/postgres_table_reader.hpp
 +++ b/include/pgduckdb/scan/postgres_table_reader.hpp
-@@ -2,6 +2,8 @@
+@@ -7,6 +7,8 @@
  
- #include "pgduckdb/pg/declarations.hpp"
- 
+ #include <algorithm>
+ #include <cstring>
 +#include <exception>
 +#include <memory>
+ #include <string>
  #include <vector>
  
- #include "pgduckdb/utility/cpp_only_file.hpp" // Must be last include.
-@@ -10,7 +12,7 @@ namespace pgduckdb {
+@@ -66,7 +68,7 @@ private:
  
  class PostgresTableReader {
  public:
@@ -90,27 +99,28 @@ index 09c69ad..4262f37 100644
 +	explicit PostgresTableReader(std::shared_ptr<std::exception_ptr> cleanup_error = {});
  	~PostgresTableReader();
  	TupleTableSlot *GetNextTuple();
- 	void Init(const char *table_scan_query, bool count_tuples_only, Relation bound_relation,
-@@ -55,6 +57,7 @@ private:
- 	bool bound_scan;
- 	bool entered_parallel_mode;
- 	bool cleaned_up;
+ 	void Init(std::string table_scan_query, bool count_tuples_only, Relation bound_relation,
+@@ -129,6 +131,7 @@ private:
+ 	Oid batch_relid;
+ 	List *batch_attnums;
+ 	bool worker_batches;
 +	std::shared_ptr<std::exception_ptr> scan_cleanup_error;
  };
  
  } // namespace pgduckdb
 diff --git a/include/pgduckdb/utility/cpp_wrapper.hpp b/include/pgduckdb/utility/cpp_wrapper.hpp
-index e40bf78..6cd80aa 100644
+index 8003f55d808794984d96ab874240d5a4d353d4f4..4e31574052d4d84d422e462061479fed39b431d9 100644
 --- a/include/pgduckdb/utility/cpp_wrapper.hpp
 +++ b/include/pgduckdb/utility/cpp_wrapper.hpp
-@@ -47,11 +47,17 @@ typename std::invoke_result<Func, FuncArgs &...>::type
- __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, FuncArgs &...args) {
- 	const char *error_message = nullptr;
+@@ -49,12 +49,18 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
+ 	// The SQLSTATE, detail and hint of the error if it was raised by Postgres (see PostgresFunctionGuard)
+ 	pg::ErrorFields error_fields = {0, nullptr, nullptr};
  	int error_code = ERRCODE_INTERNAL_ERROR;
 +	ErrorData restored {};
 +	bool has_postgres_error = false;
  	const auto record_error = [&](const duckdb::ErrorData &error) {
 -		error_message = pstrdup(error.Message().c_str());
+-		error_fields = pg::GetErrorFields(error);
  		if constexpr (preserve_postgres_sqlstate) {
  			error_code = DecodePostgresSqlstate(error);
 +			has_postgres_error = pg::RestoreErrorFields(error, restored);
@@ -118,11 +128,12 @@ index e40bf78..6cd80aa 100644
 +				return;
 +			}
  		}
++		error_fields = pg::GetErrorFields(error);
 +		error_message = pstrdup(error.Message().c_str());
  	};
  	auto pg_es_start = PG_exception_stack;
  	try {
-@@ -117,6 +123,16 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
+@@ -120,6 +126,16 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
  		PG_exception_stack = pg_es_start;
  	}
  
@@ -138,17 +149,14 @@ index e40bf78..6cd80aa 100644
 +
  	// Simplified version of `elog(ERROR, ...)`, with arguments inlined
  	if (errstart_cold(ERROR, TEXTDOMAIN)) {
- 		if constexpr (preserve_postgres_sqlstate) {
+ 		pg::AddErrorFields(error_fields);
 diff --git a/src/pg/error_data.cpp b/src/pg/error_data.cpp
-index 28cdea8..6dc2089 100644
+index dfff86fbd214ec5c5c3c8482692d37db8edb1be9..1c51980139d9735947b3449ac921479563387b92 100644
 --- a/src/pg/error_data.cpp
 +++ b/src/pg/error_data.cpp
-@@ -1,20 +1,87 @@
- #include "pgduckdb/pg/error_data.hpp"
+@@ -4,18 +4,47 @@
  
-+#include "duckdb/common/error_data.hpp"
- #include "duckdb/common/exception.hpp"
- #include "duckdb/common/string_util.hpp"
+ #include "pgduckdb/pg/error_data.hpp"
  
 +#include <climits>
 +
@@ -157,16 +165,28 @@ index 28cdea8..6dc2089 100644
  }
  
  namespace pgduckdb::pg {
+ 
+-/*
+- * The keys of the DuckDB exception info that hold the fields of a Postgres error. DuckDB keeps this info when it
+- * passes the error on, e.g. from a DuckDB thread to the result of the query.
+- */
+-static const char *const DETAIL_INFO_KEY = "pg_detail";
+-static const char *const HINT_INFO_KEY = "pg_hint";
++/* The ordinary wrapper only reads the upstream SQLSTATE, DETAIL and HINT. */
++static constexpr const char *DETAIL_INFO_KEY = "pg_detail";
++static constexpr const char *HINT_INFO_KEY = "pg_hint";
++
 +struct ErrorTextField {
 +	const char *key;
 +	char *ErrorData::*field;
 +};
 +
++/* Preserve the qualified error's client-visible fields. Server-log-only detail
++ * must stay out of the DuckDB exception, as in the upstream error transport. */
 +static constexpr ErrorTextField text_fields[] = {
 +    {"pg_message", &ErrorData::message},
-+    {"pg_detail", &ErrorData::detail},
-+    {"pg_detail_log", &ErrorData::detail_log},
-+    {"pg_hint", &ErrorData::hint},
++    {DETAIL_INFO_KEY, &ErrorData::detail},
++    {HINT_INFO_KEY, &ErrorData::hint},
 +    {"pg_context", &ErrorData::context},
 +    {"pg_schema", &ErrorData::schema_name},
 +    {"pg_table", &ErrorData::table_name},
@@ -185,27 +205,33 @@ index 28cdea8..6dc2089 100644
 +    {"pg_cursor_position", &ErrorData::cursorpos},
 +    {"pg_internal_position", &ErrorData::internalpos},
 +};
-+
+ 
  duckdb::Exception
  ConvertErrorData(const char *function, ErrorData *error_data) {
- 	auto message = duckdb::StringUtil::Format("(PGDuckDB/%s) %s", function, error_data->message);
+@@ -23,11 +52,15 @@ ConvertErrorData(const char *function, ErrorData *error_data) {
  	duckdb::unordered_map<duckdb::string, duckdb::string> info {
  	    {SQLSTATE_FIELD, unpack_sql_state(error_data->sqlerrcode)},
  	};
+-	if (error_data->detail) {
+-		info[DETAIL_INFO_KEY] = error_data->detail;
 +	for (const auto &entry : text_fields) {
 +		if (const auto *value = error_data->*entry.field) {
 +			info.emplace(entry.key, value);
 +		}
-+	}
+ 	}
+-	if (error_data->hint) {
+-		info[HINT_INFO_KEY] = error_data->hint;
 +	for (const auto &entry : position_fields) {
 +		if (const auto value = error_data->*entry.field) {
 +			info.emplace(entry.key, std::to_string(value));
 +		}
-+	}
+ 	}
  	FreeErrorData(error_data);
  	return duckdb::Exception(info, duckdb::ExceptionType::EXECUTOR, message);
+@@ -78,4 +111,29 @@ AddErrorFields(const ErrorFields &fields) {
+ 	return 0;
  }
-+
+ 
 +bool
 +RestoreErrorFields(const duckdb::ErrorData &error, ErrorData &restored) {
 +	const auto &info = error.ExtraInfo();
@@ -230,9 +256,10 @@ index 28cdea8..6dc2089 100644
 +	}
 +	return true;
 +}
++
  } // namespace pgduckdb::pg
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 0280e9b..7cc6b74 100644
+index 0280e9b2af353ac0e6d0fc09ad6b726b073742d6..7cc6b74e0ecef4c959313cf06b93d1c3cbfffd2e 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -193,7 +193,8 @@ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionIni
@@ -311,10 +338,10 @@ index 0280e9b..7cc6b74 100644
  	};
  	return provider;
 diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
-index 435f2db..f3c2348 100644
+index 302b2cbb3e30f5c00a6bb0f7342b6599ab66b5ab..2587519f2382406b876f33895015ecdbf147bd93 100644
 --- a/src/scan/postgres_scan.cpp
 +++ b/src/scan/postgres_scan.cpp
-@@ -413,13 +413,14 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
+@@ -454,7 +454,8 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
  
  PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _rel,
                                                   const duckdb::TableFunctionInitInput &input,
@@ -324,41 +351,41 @@ index 435f2db..f3c2348 100644
      : snapshot(_snapshot), rel(_rel), table_tuple_desc(RelationGetDescr(rel)), count_tuples_only(false),
        bound_scan(use_bound_relation),
        output_columns(), total_row_count(0), registered_local_states(0), scan_query(),
-       table_reader_global_state(nullptr), duckdb_scan_memory_ctx(nullptr), max_threads(1) {
- 	ConstructTableScanQuery(input);
--	table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>();
-+	table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>(std::move(cleanup_error));
- 	table_reader_global_state->Init(scan_query.str().c_str(), count_tuples_only,
- 	                                use_bound_relation ? rel : nullptr, output_columns.data(),
- 	                                output_columns.size(), bound_quals);
+@@ -463,7 +464,7 @@ PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _r
+ 	// Postgres parallel workers. So it happens on the main thread (see MainThreadDispatcher).
+ 	RunPostgresOnMainThread("PostgresScanGlobalState", [&]() {
+ 		ConstructTableScanQuery(input);
+-		table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>();
++		table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>(std::move(cleanup_error));
+ 		// DuckDB doesn't always finish the scan, e.g. for a LIMIT, and can destroy it on any of its threads. So the
+ 		// scan is cleaned up on the main thread once DuckDB finished executing the query.
+ 		if (auto scope = MainThreadDispatcher::Scope::Current()) {
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index 16f64d7..2b36469 100644
+index 1ac2d4e29c623457ed750726e615fb8fe33523d0..e5fe28aa242dfb3065127f74342a81dd6b53871a 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -42,11 +42,11 @@ extern "C" {
+@@ -46,12 +46,12 @@ extern "C" {
  
  namespace pgduckdb {
  
 -PostgresTableReader::PostgresTableReader()
 +PostgresTableReader::PostgresTableReader(std::shared_ptr<std::exception_ptr> cleanup_error)
-     : table_scan_query_desc(nullptr), table_scan_planstate(nullptr), parallel_executor_info(nullptr),
-       parallel_worker_readers(nullptr), slot(nullptr), nworkers_launched(0), nreaders(0), next_parallel_reader(0),
-       bound_blocks(0), next_bound_block(0), bound_scan(false),
--      entered_parallel_mode(false), cleaned_up(false) {
-+      entered_parallel_mode(false), cleaned_up(false), scan_cleanup_error(std::move(cleanup_error)) {
+     : table_scan_query(), table_scan_query_desc(nullptr), table_scan_planstate(nullptr),
+       parallel_executor_info(nullptr), parallel_worker_readers(nullptr), slot(nullptr), nworkers_launched(0),
+       nreaders(0), next_parallel_reader(0), bound_blocks(0), next_bound_block(0), bound_scan(false),
+       entered_parallel_mode(false), cleaned_up(false), batch_relid(InvalidOid),
+-      batch_attnums(nullptr), worker_batches(false) {
++      batch_attnums(nullptr), worker_batches(false), scan_cleanup_error(std::move(cleanup_error)) {
  }
  
  void
-@@ -241,6 +241,9 @@ PostgresTableReader::~PostgresTableReader() {
+@@ -259,6 +259,9 @@ PostgresTableReader::CleanupIfNeeded(bool query_failed) noexcept {
  	try {
- 		Cleanup();
+ 		MainThreadDispatcher::RunOnMainThread([this, query_failed]() { Cleanup(query_failed); });
  	} catch (std::exception &ex) {
 +		if (scan_cleanup_error && !*scan_cleanup_error) {
 +			*scan_cleanup_error = std::current_exception();
 +		}
- 		pd_log(LOG, "(PGDuckDB/~PostgresTableReader) Failed to clean up Postgres scan: %s",
+ 		pd_log(LOG, "(PGDuckDB/PostgresTableReader) Failed to clean up Postgres scan: %s",
  		       duckdb::ErrorData(ex).RawMessage().c_str());
  	}
--- 
-2.34.1
-

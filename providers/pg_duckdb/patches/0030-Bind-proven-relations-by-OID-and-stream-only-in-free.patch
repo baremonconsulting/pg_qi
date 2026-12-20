@@ -1,8 +1,7 @@
-From 6e2db3182f19393f978038daba8ad9758688ad9c Mon Sep 17 00:00:00 2001
+From a820d73d6aa8f70f9b89912e58a9f8a87e67a5bc Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 21:00:31 +0000
-Subject: [PATCH 30/41] Bind proven relations by OID and stream only in free
- memory
+Subject: [PATCH] Bind proven relations by OID and stream only in free memory
 
 DuckDB bound each relation of a qualified local read by its schema-qualified
 name, and PostgreSQL checks USAGE on the schema during that lookup. A role
@@ -25,7 +24,7 @@ returns it to PostgreSQL. The attestation becomes pg_duckdb.local_select.31.
  4 files changed, 63 insertions(+), 8 deletions(-)
 
 diff --git a/include/pgduckdb/pg/relations.hpp b/include/pgduckdb/pg/relations.hpp
-index 29e171a..29922e8 100644
+index 29e171a5a29530b5a7bb85d425a80b0d91fcdeae..29922e8e87a71ef89684e23fb8eb354670d9f823 100644
 --- a/include/pgduckdb/pg/relations.hpp
 +++ b/include/pgduckdb/pg/relations.hpp
 @@ -1,5 +1,7 @@
@@ -46,7 +45,7 @@ index 29e171a..29922e8 100644
  bool IsValidOid(Oid);
  
 diff --git a/src/catalog/pgduckdb_transaction.cpp b/src/catalog/pgduckdb_transaction.cpp
-index 1af3592..070bd26 100644
+index 1af35922193fefbbd8db6cafa83ac6d330e43d78..070bd2669349cad5b72723a5b169097e36d336d8 100644
 --- a/src/catalog/pgduckdb_transaction.cpp
 +++ b/src/catalog/pgduckdb_transaction.cpp
 @@ -45,13 +45,14 @@ SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid
@@ -71,7 +70,7 @@ index 1af3592..070bd26 100644
  	}
  
 diff --git a/src/pg/relations.cpp b/src/pg/relations.cpp
-index 0e23ab4..540bd11 100644
+index 0e23ab42bf899dba6e0697deaa861b7bc2d4fb3f..540bd11100e9f82384b2aab2f1e16a4a5ce305f6 100644
 --- a/src/pg/relations.cpp
 +++ b/src/pg/relations.cpp
 @@ -137,6 +137,28 @@ GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name) {
@@ -104,10 +103,10 @@ index 0e23ab4..540bd11 100644
  GetRelidFromSchemaAndTable(const char *schema_name, const char *entry_name, bool lock_relation) {
  	return PostgresFunctionGuard(PGGetRelidFromSchemaAndTable, schema_name, entry_name, lock_relation);
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index a542a92..de4a7da 100644
+index a97edab3a63a23281847e3616ca77d427c34c136..0cf28ae0b7602f9e2294829e72a9a9310793c8d1 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -2269,7 +2269,8 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+@@ -2273,7 +2273,8 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
  		return false;
  	}
  	uint64 spill_bytes = 0;
@@ -117,7 +116,7 @@ index a542a92..de4a7da 100644
  	local_read_spill_blocked = LocalReadSpillBlocked(context, directory);
  	if (!directory.empty() && !local_read_spill_blocked) {
  		struct statvfs space {};
-@@ -2284,6 +2285,29 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+@@ -2288,6 +2289,29 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
  	return true;
  }
  
@@ -147,7 +146,7 @@ index a542a92..de4a7da 100644
  static bool
  InvokeQualifiedVote(QiSelectVote vote, const QiSelectCandidate *candidate, void *argument) {
  	return vote(candidate, argument);
-@@ -2299,6 +2323,10 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
+@@ -2303,6 +2327,10 @@ VoteQualified(const PgDuckdbLocalReadProbeResult &facts, const duckdb::PreparedS
  	uint64 stream_buffer_bytes = 0;
  	uint64 stream_peak_bytes = 0;
  	approval.streaming &= physical.bounded_stream;
@@ -158,7 +157,7 @@ index a542a92..de4a7da 100644
  	if (!LocalReadResources(approval, facts, transport, physical, plan.types, context, resources,
  	                        stream_buffer_bytes, stream_peak_bytes)) {
  		approval.receipt.refusal = QI_SELECT_REFUSAL_RESOURCE;
-@@ -2510,7 +2538,7 @@ QualifiedReadProvider() {
+@@ -2514,7 +2542,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -167,6 +166,3 @@ index a542a92..de4a7da 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
  	    engine_scans,
  	};
--- 
-2.34.1
-

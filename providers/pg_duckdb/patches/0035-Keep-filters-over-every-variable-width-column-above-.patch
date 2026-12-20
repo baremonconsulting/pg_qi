@@ -1,8 +1,7 @@
-From 27f940c8d26d2d3c4fe236b1330f33afc8666187 Mon Sep 17 00:00:00 2001
+From 7fb7a4bb586f44e32b373d0abfda472167cc43a6 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 10:14:11 +0000
-Subject: [PATCH 36/41] Keep filters over every variable-width column above the
- scan
+Subject: [PATCH] Keep filters over every variable-width column above the scan
 
 Filters over a variable-width column with PLAIN storage were still
 pushed into the bound PostgreSQL scan, which evaluates them outside the
@@ -16,10 +15,10 @@ returning it to PostgreSQL. Push only filters over fixed-width columns.
  1 file changed, 6 insertions(+), 5 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index fc179f2..540faeb 100644
+index 51943b1d11f4fcf413d1d9cd38ee8cc445a5c548..081ee57188e08275c0c9413b171608cc79a20659 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -204,9 +204,11 @@ ServiceLocalReadSignals() {
+@@ -205,9 +205,11 @@ ServiceLocalReadSignals() {
  	}
  }
  
@@ -34,7 +33,7 @@ index fc179f2..540faeb 100644
  bool
  LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t column) {
  	/* TupleDescAttr takes a non-const TupleDesc from PostgreSQL 18. */
-@@ -214,8 +216,7 @@ LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t colum
+@@ -215,8 +217,7 @@ LocalReadPushdownType(const duckdb::FunctionData &bind_data, duckdb::idx_t colum
  	if (column >= static_cast<duckdb::idx_t>(descriptor->natts)) {
  		return true;
  	}
@@ -44,6 +43,3 @@ index fc179f2..540faeb 100644
  }
  
  duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
--- 
-2.34.1
-

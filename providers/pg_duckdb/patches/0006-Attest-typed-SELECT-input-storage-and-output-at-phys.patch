@@ -1,8 +1,8 @@
-From 0954549d75c09bae1f8dbc3feb6627b952a423c1 Mon Sep 17 00:00:00 2001
-From: Codex <codex@localhost>
+From 85c083d513d32974f09548f2573816828561f01d Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 20:45:40 +0000
-Subject: [PATCH 06/41] Attest typed SELECT input, storage and output at
- physical adoption
+Subject: [PATCH] Attest typed SELECT input, storage and output at physical
+ adoption
 
 ---
  Makefile                                |   1 +
@@ -15,7 +15,7 @@ Subject: [PATCH 06/41] Attest typed SELECT input, storage and output at
  create mode 100644 include/pgduckdb/pgduckdb_local_types.h
 
 diff --git a/Makefile b/Makefile
-index 020491e..16adb3f 100644
+index 020491e2b2e381434de40a835653207b9f33ef89..16adb3f092d1ec8bc7c7f87088a7b9c975f06b43 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -161,6 +161,7 @@ include Makefile.global
@@ -27,7 +27,7 @@ index 020491e..16adb3f 100644
  ifdef DUCKDB_BUNDLED_LZ4
  # PGXS has already copied PG_CPPFLAGS into CPPFLAGS here, so add to CPPFLAGS directly
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index bad8d0e..076e8be 100644
+index bad8d0e2e7198118694d93d9939b43c84e8882b8..076e8bee9dd9a3ae09d29e04472952ac0a88f319 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -3,9 +3,11 @@
@@ -65,7 +65,7 @@ index bad8d0e..076e8be 100644
  extern void RegisterPgDuckdbLocalReadProbe(void);
 diff --git a/include/pgduckdb/pgduckdb_local_types.h b/include/pgduckdb/pgduckdb_local_types.h
 new file mode 100644
-index 0000000..6bec591
+index 0000000000000000000000000000000000000000..6bec591f2b5b874bd6834e13255536d13574750f
 --- /dev/null
 +++ b/include/pgduckdb/pgduckdb_local_types.h
 @@ -0,0 +1,31 @@
@@ -101,7 +101,7 @@ index 0000000..6bec591
 +
 +#endif
 diff --git a/include/pgduckdb/pgduckdb_types.hpp b/include/pgduckdb/pgduckdb_types.hpp
-index d1edd4b..a01c9c8 100644
+index 4a01b99f1c33be0fca6376b44776eb441aece698..da8d45679861b8f67d38bfaedec2ac072323e091 100644
 --- a/include/pgduckdb/pgduckdb_types.hpp
 +++ b/include/pgduckdb/pgduckdb_types.hpp
 @@ -35,6 +35,10 @@ duckdb::LogicalType ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute
@@ -114,9 +114,9 @@ index d1edd4b..a01c9c8 100644
 +                                  const duckdb::LogicalType &transport_type, duckdb::Value &result);
  void ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, uint64_t offset);
  bool ConvertDuckToPostgresValue(TupleTableSlot *slot, duckdb::Value &value, uint64_t col);
- void InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot);
+ void ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row);
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index eb9b636..c505c6d 100644
+index eb9b636af3d5043051b8be369f19761324d7ea0e..c505c6da18c657ac3ac72476ed5f27c3468155db 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -2,6 +2,7 @@
@@ -595,10 +595,10 @@ index eb9b636..c505c6d 100644
 +	*find_rendezvous_variable(PGDUCKDB_LOCAL_TYPES_SLOT) = &catalog;
  }
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 3f33430..fcca443 100644
+index af7136c8906324eae38fad3911634fc58655b6b0..2fbe366304edeb04257610192605afc16941c9b2 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -27,6 +27,7 @@ extern "C" {
+@@ -29,6 +29,7 @@ extern "C" {
  #include "catalog/pg_type.h"
  #include "common/int.h"
  #include "executor/tuptable.h"
@@ -606,7 +606,7 @@ index 3f33430..fcca443 100644
  #include "utils/array.h"
  #include "utils/builtins.h"
  #include "utils/date.h"
-@@ -425,14 +426,19 @@ ConvertNumeric(const duckdb::Value &ddb_value, idx_t scale, NumericVar &result)
+@@ -427,14 +428,19 @@ ConvertNumeric(const duckdb::Value &ddb_value, idx_t scale, NumericVar &result)
  	// note that while it is technically possible to leave out zeros here this adds even more complications
  	// so we just always write digits for the full "scale", even if not strictly required
  	idx_t fractional_ndigits = (scale + DEC_DIGITS - 1) / DEC_DIGITS;
@@ -634,7 +634,7 @@ index 3f33430..fcca443 100644
  		fractional_part /= NBASE;
  	}
  
-@@ -507,15 +513,15 @@ static Datum
+@@ -509,15 +515,15 @@ static Datum
  ConvertUUIDDatum(const duckdb::Value &value) {
  	D_ASSERT(value.type().id() == duckdb::LogicalTypeId::UUID);
  	D_ASSERT(value.type().InternalType() == duckdb::PhysicalType::INT128);
@@ -657,7 +657,7 @@ index 3f33430..fcca443 100644
  	}
  
  	return UUIDPGetDatum(postgres_uuid);
-@@ -586,14 +592,14 @@ DatumGetTimeTz(Datum value) {
+@@ -588,14 +594,14 @@ DatumGetTimeTz(Datum value) {
  
  static hugeint_t
  DatumGetUUID(Datum value) {
@@ -680,7 +680,7 @@ index 3f33430..fcca443 100644
  }
  
  template <int32_t OID>
-@@ -1872,8 +1878,8 @@ ConvertDecimal(const NumericVar &numeric) {
+@@ -1874,8 +1880,8 @@ ConvertDecimal(const NumericVar &numeric) {
   * Values that don't fit in a DuckDB DECIMAL are handled like NUMERIC columns
   * that cannot be converted to a DECIMAL.
   */
@@ -691,7 +691,7 @@ index 3f33430..fcca443 100644
  	Numeric numeric = DatumGetNumeric(value);
  	if (!NUMERIC_IS_SPECIAL(numeric)) {
  		auto numeric_var = FromNumeric(numeric);
-@@ -1895,6 +1901,15 @@ ConvertNumericParameter(Datum value) {
+@@ -1897,6 +1903,15 @@ ConvertNumericParameter(Datum value) {
  			                              scale);
  		}
  	}
@@ -707,7 +707,7 @@ index 3f33430..fcca443 100644
  
  	if (!duckdb_convert_unsupported_numeric_to_double) {
  		elog(ERROR,
-@@ -1961,6 +1976,198 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
+@@ -1963,6 +1978,198 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
  	}
  }
  
@@ -906,6 +906,3 @@ index 3f33430..fcca443 100644
  void
  ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, idx_t offset) {
  	auto &type = result.GetType();
--- 
-2.34.1
-

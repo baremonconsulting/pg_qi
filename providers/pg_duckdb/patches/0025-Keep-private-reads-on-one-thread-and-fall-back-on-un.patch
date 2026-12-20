@@ -1,8 +1,8 @@
-From 32d7a9df5cc776c619714020f508205d208a0c89 Mon Sep 17 00:00:00 2001
+From a4ca22cd3c388dea83892f308615c54a91e17b1f Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 11:57:37 +0000
-Subject: [PATCH 25/41] Keep private reads on one thread and fall back on
- unreadable stored values
+Subject: [PATCH] Keep private reads on one thread and fall back on unreadable
+ stored values
 
 - A shared DuckDB instance now qualifies only with no background worker:
   one thread in total and external_threads = 1. SET external_threads = 0
@@ -23,11 +23,11 @@ Attestation pg_duckdb.local_select.27.
  include/pgduckdb/pgduckdb_local_read.hpp |   3 +
  include/pgduckdb/qi_select_provider.h    |  11 +-
  src/pgduckdb_local_read.cpp              | 154 ++++++++++++++++++++---
- src/pgduckdb_types.cpp                   |  38 ++++--
- 5 files changed, 177 insertions(+), 34 deletions(-)
+ src/pgduckdb_types.cpp                   |  12 +-
+ 5 files changed, 161 insertions(+), 24 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index 70b58b1..2ad2d2e 100644
+index 70b58b1c5f80a2d885cb039738fb67ba80c5640c..2ad2d2e05b2aac38a0a2f441aa9eab73fc619eda 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -6,7 +6,7 @@
@@ -50,7 +50,7 @@ index 70b58b1..2ad2d2e 100644
  
  typedef struct PgDuckdbLocalReadProbeResult {
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index b793af3..dbf55ed 100644
+index b793af3343bd2cd0c935397d19bf78b1b6120105..dbf55eddabc0b02241c7b840824f7c08856b0b5a 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -31,5 +31,8 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
@@ -63,7 +63,7 @@ index b793af3..dbf55ed 100644
  
  } // namespace pgduckdb
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index d859c68..f7a409d 100644
+index d859c68974ed0d0da2038984ae8eeb0ecbe7631a..f7a409d43b00dd094e03f1a0da53508c2a424bc6 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,8 @@
@@ -92,7 +92,7 @@ index d859c68..f7a409d 100644
  
  typedef struct QiSelectResources
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 6b686a5..fed001a 100644
+index 6b686a5dc049473cb9e51f9b18e23a71fbc78639..fed001a1732fd356fef9d8bac0e8fa6b1bdda219 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -688,6 +688,12 @@ SupportsBoundScanColumns(const duckdb::PhysicalTableScan &scan, unsigned int sca
@@ -345,10 +345,10 @@ index 6b686a5..fed001a 100644
  	    engine_scans,
  	};
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 482ed93..7b0312e 100644
+index 98642d58dc8a0346687ac4c89a639b64353ef407..d5af74660aba591f255a8b2dafa7764a07e8c3b3 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -41,6 +41,7 @@ extern "C" {
+@@ -43,6 +43,7 @@ extern "C" {
  }
  
  #include "pgduckdb/pgduckdb_detoast.hpp"
@@ -356,58 +356,21 @@ index 482ed93..7b0312e 100644
  #include "pgduckdb/pgduckdb_process_lock.hpp"
  
  namespace pgduckdb {
-@@ -2347,18 +2348,9 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
+@@ -2400,7 +2401,16 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 		scan_local_state.output_vector_size += slot->tts_values[0];
+ 		return;
  	}
- }
- 
--void
--InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
--
-+static void
-+InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
- 	auto scan_global_state = scan_local_state.global_state;
--
--	if (scan_global_state->count_tuples_only) {
--		/* COUNT(*) returned tuple will have only one value returned as first tuple element. */
--		scan_global_state->total_row_count += slot->tts_values[0];
--		scan_local_state.output_vector_size += slot->tts_values[0];
--		return;
--	}
--	/* Write tuple columns in output vector. */
- 	for (int duckdb_output_index = 0; duckdb_output_index < slot->tts_tupleDescriptor->natts; duckdb_output_index++) {
- 		auto &result = output.data[duckdb_output_index];
- 		if (slot->tts_isnull[duckdb_output_index]) {
-@@ -2389,6 +2381,30 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
- 			}
- 		}
- 	}
-+}
-+
-+void
-+InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
-+
-+	auto scan_global_state = scan_local_state.global_state;
-+
-+	if (scan_global_state->count_tuples_only) {
-+		/* COUNT(*) returned tuple will have only one value returned as first tuple element. */
-+		scan_global_state->total_row_count += slot->tts_values[0];
-+		scan_local_state.output_vector_size += slot->tts_values[0];
-+		return;
-+	}
-+	/* Write tuple columns in output vector. */
+-	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, scan_global_state->bound_scan);
 +	if (scan_global_state->bound_scan) {
 +		try {
-+			InsertTupleColumns(output, scan_local_state, slot);
++			ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, true);
 +		} catch (...) {
 +			NoteLocalReadSourceValueError();
 +			throw;
 +		}
 +	} else {
-+		InsertTupleColumns(output, scan_local_state, slot);
++		ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size);
 +	}
  
  	scan_local_state.output_vector_size++;
  	scan_global_state->total_row_count++;
--- 
-2.34.1
-

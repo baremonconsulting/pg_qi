@@ -1,8 +1,7 @@
-From 5d2d5fd8cd56ca8cb288ffd07be1053940db75bc Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From b7268d9954a0460c26444d8139c214497d5166c7 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 23:47:13 +0000
-Subject: [PATCH 09/41] Attest exact directional mappings on the adopted SELECT
- plan
+Subject: [PATCH] Attest exact directional mappings on the adopted SELECT plan
 
 ---
  include/pgduckdb/qi_select_provider.h | 60 +++++++++++++++-
@@ -10,7 +9,7 @@ Subject: [PATCH 09/41] Attest exact directional mappings on the adopted SELECT
  2 files changed, 141 insertions(+), 18 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 02bf409..8554390 100644
+index 02bf409f607e7f2e3123a8cc883ebdaad6eef684..85543904c616947cc80acd9730b43a2d36d99ad3 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,9 @@
@@ -102,7 +101,7 @@ index 02bf409..8554390 100644
  
  #endif
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 92e2e5b..cac3d98 100644
+index 92e2e5b2ad6f1f50dc74922e2e005b17400a5f8c..cac3d98c3b94383c6b74542a67462ae30d91148d 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -23,6 +23,7 @@
@@ -332,6 +331,3 @@ index 92e2e5b..cac3d98 100644
  	};
  	return provider;
  }
--- 
-2.34.1
-

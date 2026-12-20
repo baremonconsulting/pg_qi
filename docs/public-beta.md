@@ -5,7 +5,7 @@ beta qualification uses PostgreSQL 18.7, pg_duckdb 1.2.2 with the pinned
 provider patch series, and DuckDB 2.0.1. The validated build environment
 uses Ubuntu 24.04, GCC 13 and Clang 18. The build downloads and checks upstream
 inputs. Its manifest records the revisions, toolchain and installed binaries.
-[Dependency pins](../deps/pg_duckdb.env) · [Source and notices](public-beta-distribution.md)
+[Released dependency pins](https://github.com/baremonconsulting/pg_qi/blob/v0.1.0-beta.1/deps/pg_duckdb.env) · [Source and notices](public-beta-distribution.md)
 
 ## Install and preflight
 

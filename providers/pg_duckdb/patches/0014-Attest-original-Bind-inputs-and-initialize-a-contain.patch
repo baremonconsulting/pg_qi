@@ -1,8 +1,8 @@
-From a619f265a77cfb68a998677dfc000c2775206f0c Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From b55fd34b627e5a72bef9e20aa775da96dc748cc6 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:43:56 +0000
-Subject: [PATCH 14/41] Attest original Bind inputs and initialize a contained
- cold provider
+Subject: [PATCH] Attest original Bind inputs and initialize a contained cold
+ provider
 
 ---
  include/pgduckdb/qi_select_provider.h |   9 +-
@@ -10,7 +10,7 @@ Subject: [PATCH 14/41] Attest original Bind inputs and initialize a contained
  2 files changed, 125 insertions(+), 30 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 137c4c1..4b2e8a4 100644
+index 137c4c1c076a6b992da66d86f7800137774d6bf1..4b2e8a457ca5c82b654a74054adffd7d7abf14ca 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,9 +11,9 @@
@@ -37,7 +37,7 @@ index 137c4c1..4b2e8a4 100644
  
  typedef struct QiSelectTransportManifest
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 064b7c1..528d377 100644
+index 064b7c1dc4d7c09ac39b17049c7d97d9c9b95bd3..528d377c51057a0a5d7a4bde7c2024ff537cfef1 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -21,6 +21,7 @@
@@ -383,6 +383,3 @@ index 064b7c1..528d377 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

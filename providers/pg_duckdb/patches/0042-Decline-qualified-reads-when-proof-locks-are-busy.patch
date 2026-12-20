@@ -1,5 +1,5 @@
-From f205ac9de47ae3c8b38fe6554d385da26f9d510b Mon Sep 17 00:00:00 2001
-From: Codex <codex@local.invalid>
+From 01eb2ec54df4b4d98b396ab84032fe71d6dbb254 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Wed, 2 Dec 2026 08:30:27 +0000
 Subject: [PATCH] Decline qualified reads when proof locks are busy
 
@@ -8,10 +8,10 @@ Subject: [PATCH] Decline qualified reads when proof locks are busy
  1 file changed, 24 insertions(+), 8 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 7f44a76..cfbc48e 100644
+index 90a76735a76de5140bbfba3cbc031d964500c093..0b9636bfd23388218c868799039481abb5a541e6 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -700,7 +700,16 @@ static uint64
+@@ -704,7 +704,16 @@ static uint64
  LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute, LocalReadStorageProof requirement) {
  	// Read the version of the constraint visible to the same MVCC snapshot
  	// that will read table data. A later validation cannot certify old rows.
@@ -29,7 +29,7 @@ index 7f44a76..cfbc48e 100644
  	ScanKeyData key;
  	ScanKeyInit(&key, Anum_pg_constraint_conrelid, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(relation));
  	SysScanDesc scan = systable_beginscan(catalog, ConstraintRelidTypidNameIndexId, true, GetActiveSnapshot(), 1, &key);
-@@ -722,6 +731,7 @@ LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute,
+@@ -726,6 +735,7 @@ LocalConstraintDatumBound(Oid relation, const FormData_pg_attribute *attribute,
  		}
  	}
  	systable_endscan(scan);
@@ -37,7 +37,7 @@ index 7f44a76..cfbc48e 100644
  	table_close(catalog, AccessShareLock);
  	switch (requirement) {
  	case LocalReadStorageProof::DIRECT:
-@@ -824,12 +834,15 @@ LocalReadHeapBlocks(Relation relation) {
+@@ -828,12 +838,15 @@ LocalReadHeapBlocks(Relation relation) {
  	return RelationGetNumberOfBlocks(relation);
  }
  
@@ -58,7 +58,7 @@ index 7f44a76..cfbc48e 100644
  }
  
  static bool
-@@ -850,7 +863,10 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+@@ -854,7 +867,10 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
  		expected.erase(position);
  		const auto blocks = PostgresFunctionGuard(LocalReadHeapBlocks, binding.rel);
  		const Oid toast = binding.rel->rd_rel->reltoastrelid;
@@ -70,7 +70,7 @@ index 7f44a76..cfbc48e 100644
  		const auto bytes = (static_cast<uint64>(blocks) + toast_blocks) * BLCKSZ;
  		if (bytes > PG_UINT64_MAX - measurements.source_bytes ||
  		    binding.cardinality > PG_UINT64_MAX - measurements.source_rows) {
-@@ -2634,7 +2650,7 @@ QualifiedReadProvider() {
+@@ -2638,7 +2654,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -79,6 +79,3 @@ index 7f44a76..cfbc48e 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
  	    engine_scans,
  	};
--- 
-2.34.1
-

@@ -1,15 +1,14 @@
-From 3366f97c8950473ef92288d635f7437361ca3a75 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From bc4183da739cdb2d03a904157772f1f416b08798 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:54:46 +0000
-Subject: [PATCH 16/41] Compose proven single-reference CTEs with local SELECT
- plans
+Subject: [PATCH] Compose proven single-reference CTEs with local SELECT plans
 
 ---
  src/pgduckdb_local_read.cpp | 55 ++++++++++++++++++++++++++++++++++++-
  1 file changed, 54 insertions(+), 1 deletion(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 481b06c..6843aab 100644
+index 481b06c7358902649e308811fb660f172c39ae82..6843aabfb7395adf22d9588fd561eb2160b05fd3 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -1626,6 +1626,56 @@ CopyLocalReadValue(Node *node, LocalReadBindings &bindings) {
@@ -88,6 +87,3 @@ index 481b06c..6843aab 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

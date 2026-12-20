@@ -1,7 +1,7 @@
-From ad5ad267f91c10790a8e2d8aa0f0cd0661d7cf82 Mon Sep 17 00:00:00 2001
+From 206c1495230606c58bd6e8d71337f6ebf44cf083 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 17:16:53 +0000
-Subject: [PATCH 28/41] Roll back the subtransaction of every out-of-line read
+Subject: [PATCH] Roll back the subtransaction of every out-of-line read
 
 The internal subtransaction around an out-of-line read was committed when the
 read succeeded. Committing a subtransaction advances the command counter when
@@ -17,10 +17,10 @@ pg_duckdb.local_select.29.
  2 files changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 61e9f3e..ae808a0 100644
+index 1250a2d4ec7ebbefc66c3577ea8febda30027510..e5308d57310ccff8c6ebd094fcb18d5383303271 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -54,6 +54,7 @@ extern "C" {
+@@ -55,6 +55,7 @@ extern "C" {
  #include "access/table.h"
  #include "access/xact.h"
  #include "access/xlog.h"
@@ -28,7 +28,7 @@ index 61e9f3e..ae808a0 100644
  #include "catalog/objectaccess.h"
  #include "catalog/pg_am_d.h"
  #include "catalog/pg_constraint.h"
-@@ -1423,7 +1424,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1427,7 +1428,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  	*output = {};
  	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
  	const bool qualified = !OidIsValid(relation);
@@ -39,7 +39,7 @@ index 61e9f3e..ae808a0 100644
  	    !vote || IsInParallelMode() || IsParallelWorker() || RecoveryInProgress() ||
  	    (XactIsoLevel != XACT_READ_COMMITTED && !(XactReadOnly && XactIsoLevel == XACT_REPEATABLE_READ)) ||
  	    GetDatabaseEncoding() != PG_UTF8 ||
-@@ -2485,7 +2488,7 @@ QualifiedReadProvider() {
+@@ -2489,7 +2492,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -49,10 +49,10 @@ index 61e9f3e..ae808a0 100644
  	    engine_scans,
  	};
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index dee7122..8ca5e67 100644
+index e88d450770a22a7d9dc230f3de06cc41e857e044..e49411908df56b422cbca3c5327dc515d274ab9a 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -2366,8 +2366,11 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
+@@ -2368,8 +2368,11 @@ AsSourceValueFailure(Read &&read) -> decltype(read()) {
  
  // A value stored out of line is read inside an internal subtransaction. A TOAST read that fails part way leaves its
  // relation, index, index scan, buffer pins and buffer I/O to error cleanup. Rolling the subtransaction back runs
@@ -66,7 +66,7 @@ index dee7122..8ca5e67 100644
  static varlena *
  DetoastOutOfLineValue(varlena *value) {
  	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-@@ -2386,7 +2389,7 @@ DetoastOutOfLineValue(varlena *value) {
+@@ -2388,7 +2391,7 @@ DetoastOutOfLineValue(varlena *value) {
  			reading = true;
  			auto *result = pg_detoast_datum(value);
  			reading = false;
@@ -75,6 +75,3 @@ index dee7122..8ca5e67 100644
  			MemoryContextSwitchTo(caller_context);
  			CurrentResourceOwner = caller_owner;
  			return result;
--- 
-2.34.1
-

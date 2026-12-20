@@ -1,8 +1,8 @@
-From c5dac4324a2a7248aaf5d44aa68d691a16e5e4c0 Mon Sep 17 00:00:00 2001
+From a6732e8a92dd690e35fd97d676a6b573b5f7e762 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 15:30:39 +0000
-Subject: [PATCH 26/41] Release failed TOAST reads, start no async threads and
- bound empty reads
+Subject: [PATCH] Release failed TOAST reads, start no async threads and bound
+ empty reads
 
 A materialising read fell back with source_data on any exception from a bound
 scan, including a PostgreSQL ERROR converted from detoasting an out-of-line
@@ -28,29 +28,15 @@ now bounds such a result.
 The attestation becomes pg_duckdb.local_select.28. The provider interface
 header gains the rules for resumable portals and positioned executions.
 ---
- include/pgduckdb/pgduckdb_guc.hpp        |   1 +
  include/pgduckdb/pgduckdb_local_read.hpp |   5 +-
  include/pgduckdb/qi_select_provider.h    |   9 +-
- src/pgduckdb_duckdb.cpp                  |   4 +
- src/pgduckdb_guc.cpp                     |   5 ++
- src/pgduckdb_local_read.cpp              |  13 ++-
- src/pgduckdb_types.cpp                   | 105 ++++++++++++++++++++---
- 7 files changed, 123 insertions(+), 19 deletions(-)
+ src/pgduckdb_local_read.cpp              |  17 +++-
+ src/pgduckdb_types.cpp                   | 104 ++++++++++++++++++++---
+ src/scan/postgres_scan.cpp               |  21 +++--
+ 5 files changed, 132 insertions(+), 24 deletions(-)
 
-diff --git a/include/pgduckdb/pgduckdb_guc.hpp b/include/pgduckdb/pgduckdb_guc.hpp
-index b797adc..276c2a0 100644
---- a/include/pgduckdb/pgduckdb_guc.hpp
-+++ b/include/pgduckdb/pgduckdb_guc.hpp
-@@ -10,6 +10,7 @@ extern bool duckdb_unsafe_allow_mixed_transactions;
- extern bool duckdb_convert_unsupported_numeric_to_double;
- extern bool duckdb_log_pg_explain;
- extern int duckdb_threads;
-+extern int duckdb_async_threads;
- extern int duckdb_maximum_memory;
- extern char *duckdb_disabled_filesystems;
- extern char *duckdb_allowed_directories;
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index dbf55ed..4792dc9 100644
+index dbf55eddabc0b02241c7b840824f7c08856b0b5a..4792dc92030099361c6a110c960c9b7d358cffcd 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -31,8 +31,9 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
@@ -66,7 +52,7 @@ index dbf55ed..4792dc9 100644
  
  } // namespace pgduckdb
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index f7a409d..46da255 100644
+index f7a409d43b00dd094e03f1a0da53508c2a424bc6..46da255b61ce2d0b45800f303b59250fa320b9c7 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -17,7 +17,14 @@
@@ -85,49 +71,29 @@ index f7a409d..46da255 100644
  #define QI_SELECT_TOP_LEVEL      (1U << 0)
  #define QI_SELECT_NESTED         (1U << 1)
  #define QI_SELECT_PORTAL         (1U << 2)
-diff --git a/src/pgduckdb_duckdb.cpp b/src/pgduckdb_duckdb.cpp
-index b4c854d..a24d583 100644
---- a/src/pgduckdb_duckdb.cpp
-+++ b/src/pgduckdb_duckdb.cpp
-@@ -141,6 +141,10 @@ DuckDBManager::Initialize() {
- 		SET_DUCKDB_OPTION(threads);
- 	}
- 
-+	if (duckdb_async_threads > -1) {
-+		SET_DUCKDB_OPTION(async_threads);
-+	}
-+
- 	std::string connection_string;
- 
- 	/*
-diff --git a/src/pgduckdb_guc.cpp b/src/pgduckdb_guc.cpp
-index 2d9ab4e..7460ab2 100644
---- a/src/pgduckdb_guc.cpp
-+++ b/src/pgduckdb_guc.cpp
-@@ -138,6 +138,7 @@ char *duckdb_postgres_role = strdup("");
- bool duckdb_force_motherduck_views = false;
- 
- int duckdb_threads = -1;
-+int duckdb_async_threads = -1;
- int duckdb_maximum_memory = 4096; /* 4GB in MB */
- char *duckdb_disabled_filesystems = strdup("");
- char *duckdb_allowed_directories = strdup("");
-@@ -243,6 +244,10 @@ InitGUC() {
- 	DefineCustomDuckDBVariable("duckdb.worker_threads",
- 	                           "Maximum number of DuckDB threads per Postgres backend, alias for duckdb.threads",
- 	                           &duckdb_threads, -1, 1024, PGC_SUSET);
-+	DefineCustomDuckDBVariable("duckdb.async_threads",
-+	                           "Number of DuckDB threads for asynchronous I/O per Postgres backend, -1 for DuckDB's "
-+	                           "default",
-+	                           &duckdb_async_threads, -1, 1024, PGC_SUSET);
- 
- 	DefineCustomDuckDBVariable("duckdb.default_collation",
- 	                           "The default collation to use for DuckDB queries, e.g., 'en_us'",
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index fed001a..61e9f3e 100644
+index fed001a1732fd356fef9d8bac0e8fa6b1bdda219..1250a2d4ec7ebbefc66c3577ea8febda30027510 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -1227,9 +1227,12 @@ TakeLocalReadSourceValueError() {
+@@ -44,6 +44,7 @@
+ #include "pgduckdb/pgduckdb_utils.hpp"
+ #include "pgduckdb/scan/postgres_scan.hpp"
+ #include "pgduckdb/utility/cpp_wrapper.hpp"
++#include "pgduckdb/utility/main_thread_dispatcher.hpp"
+ #include "pgduckdb/utility/signal_guard.hpp"
+ 
+ extern "C" {
+@@ -188,6 +189,9 @@ ServiceLocalReadSignals() {
+ 
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
++	if (!MainThreadDispatcher::IsMainThread()) {
++		throw duckdb::InvalidInputException("pg_duckdb local read requires the backend thread");
++	}
+ 	auto local_read = context.registered_state->Get<LocalReadPreviewContext>(LOCAL_READ_PREVIEW_CONTEXT);
+ 	if (!local_read) {
+ 		throw duckdb::InvalidInputException("pg_duckdb local read scan has no decision context");
+@@ -1227,9 +1231,12 @@ TakeLocalReadSourceValueError() {
  
  // A PostgreSQL scan may only run on the backend's own thread. DuckDB then needs one thread in total, and that one
  // the external thread that calls it: its regular pool has NumberOfThreads() - external_threads background workers.
@@ -141,7 +107,7 @@ index fed001a..61e9f3e 100644
  	    duckdb::Settings::Get<duckdb::ExternalThreadsSetting>(context) == 1;
  }
  
-@@ -1255,6 +1258,8 @@ LocalReadColdDatabase(LocalReadStartup &startup) {
+@@ -1255,6 +1262,8 @@ LocalReadColdDatabase(LocalReadStartup &startup) {
  	ThreadSignalBlockGuard signals;
  	duckdb::DBConfig config;
  	config.options.maximum_threads = 1;
@@ -150,7 +116,7 @@ index fed001a..61e9f3e 100644
  	config.options.maximum_memory = static_cast<uint64>(duckdb_maximum_memory) * 1024 * 1024;
  	config.options.use_temporary_directory = false;
  	config.SetOptionByName("enable_external_access", duckdb::Value(false));
-@@ -2190,8 +2195,10 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+@@ -2190,8 +2199,10 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
  		spill = duckdb::DBConfig::GetConfig(context).options.maximum_swap_space;
  	}
  	const auto directory = buffers.GetTemporaryDirectory();
@@ -162,7 +128,7 @@ index fed001a..61e9f3e 100644
  	uint64 address_space;
  	uint64 result_bytes;
  	const auto variable_bytes = std::max<uint64>(transport.variable_bytes, 64);
-@@ -2478,7 +2485,7 @@ QualifiedReadProvider() {
+@@ -2478,7 +2489,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -172,10 +138,10 @@ index fed001a..61e9f3e 100644
  	    engine_scans,
  	};
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 7b0312e..dee7122 100644
+index d5af74660aba591f255a8b2dafa7764a07e8c3b3..e88d450770a22a7d9dc230f3de06cc41e857e044 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -24,6 +24,7 @@ extern "C" {
+@@ -26,6 +26,7 @@ extern "C" {
  #include "fmgr.h"
  #include "miscadmin.h"
  #include "access/tupdesc_details.h"
@@ -183,7 +149,7 @@ index 7b0312e..dee7122 100644
  #include "catalog/pg_type.h"
  #include "common/int.h"
  #include "executor/tuptable.h"
-@@ -34,10 +35,12 @@ extern "C" {
+@@ -36,10 +37,12 @@ extern "C" {
  #include "utils/jsonb.h"
  #include "utils/lsyscache.h"
  #include "utils/numeric.h"
@@ -196,7 +162,7 @@ index 7b0312e..dee7122 100644
  }
  
  #include "pgduckdb/pgduckdb_detoast.hpp"
-@@ -2348,6 +2351,84 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
+@@ -2350,6 +2353,85 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
  	}
  }
  
@@ -251,6 +217,7 @@ index 7b0312e..dee7122 100644
 +		sigjmp_buf local_sigjmp_buf;
 +		if (sigsetjmp(local_sigjmp_buf, 0) == 0) {
 +			PG_exception_stack = &local_sigjmp_buf;
++			LockErrorCleanup();
 +			edata = CopyErrorData();
 +			FlushErrorState();
 +			if (source_value) {
@@ -278,55 +245,96 @@ index 7b0312e..dee7122 100644
 +	return AsSourceValueFailure([original] { return PostgresFunctionGuard(pg_detoast_datum, original); });
 +}
 +
- static void
- InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
- 	auto scan_global_state = scan_local_state.global_state;
-@@ -2361,10 +2442,12 @@ InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local
+ /*
+  * Writes the values of the slot, which must all be deformed already, to the given row of output.
+  */
+@@ -2366,9 +2448,12 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
  			if (attr->attlen == -1) {
- 				if (scan_global_state->bound_scan) {
+ 				if (bound_scan) {
  					auto *original = reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]);
 -					auto *detoasted = PostgresFunctionGuard(pg_detoast_datum, original);
 +					auto *detoasted = ReadBoundValue(original);
  					std::unique_ptr<varlena, decltype(&pfree)> copy(detoasted == original ? nullptr : detoasted, pfree);
--					ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
--					                           scan_local_state.output_vector_size);
+-					ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result, row);
 +					AsSourceValueFailure([&] {
 +						ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
-+						                           scan_local_state.output_vector_size);
++						                           row);
 +					});
  					continue;
  				}
  				bool should_free = false;
-@@ -2375,6 +2458,11 @@ InsertTupleColumns(duckdb::DataChunk &output, PostgresScanLocalState &scan_local
+@@ -2378,6 +2463,10 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
  				if (should_free) {
  					duckdb_free(reinterpret_cast<void *>(detoasted_value));
  				}
-+			} else if (scan_global_state->bound_scan) {
++			} else if (bound_scan) {
 +				AsSourceValueFailure([&] {
-+					ConvertPostgresToDuckValue(attr->atttypid, slot->tts_values[duckdb_output_index], result,
-+					                           scan_local_state.output_vector_size);
++					ConvertPostgresToDuckValue(attr->atttypid, slot->tts_values[duckdb_output_index], result, row);
 +				});
  			} else {
- 				ConvertPostgresToDuckValue(attr->atttypid, slot->tts_values[duckdb_output_index], result,
- 				                           scan_local_state.output_vector_size);
-@@ -2395,16 +2483,7 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 				ConvertPostgresToDuckValue(attr->atttypid, slot->tts_values[duckdb_output_index], result, row);
+ 			}
+@@ -2401,16 +2490,7 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 		scan_local_state.output_vector_size += slot->tts_values[0];
  		return;
  	}
- 	/* Write tuple columns in output vector. */
 -	if (scan_global_state->bound_scan) {
 -		try {
--			InsertTupleColumns(output, scan_local_state, slot);
+-			ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, true);
 -		} catch (...) {
 -			NoteLocalReadSourceValueError();
 -			throw;
 -		}
 -	} else {
--		InsertTupleColumns(output, scan_local_state, slot);
+-		ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size);
 -	}
-+	InsertTupleColumns(output, scan_local_state, slot);
++	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, scan_global_state->bound_scan);
  
  	scan_local_state.output_vector_size++;
  	scan_global_state->total_row_count++;
--- 
-2.34.1
-
+diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
+index 2587519f2382406b876f33895015ecdbf147bd93..40305b08dc43d78391c73326aaa8c28b7c286f5a 100644
+--- a/src/scan/postgres_scan.cpp
++++ b/src/scan/postgres_scan.cpp
+@@ -467,9 +467,13 @@ PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _r
+ 		table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>(std::move(cleanup_error));
+ 		// DuckDB doesn't always finish the scan, e.g. for a LIMIT, and can destroy it on any of its threads. So the
+ 		// scan is cleaned up on the main thread once DuckDB finished executing the query.
+-		if (auto scope = MainThreadDispatcher::Scope::Current()) {
+-			scope->AddCleanup(
+-			    [reader = table_reader_global_state](bool query_failed) { reader->CleanupIfNeeded(query_failed); });
++		// The synchronous bound reader is owned by its local-read cursor, which also checks cleanup errors.
++		if (!bound_scan) {
++			if (auto scope = MainThreadDispatcher::Scope::Current()) {
++				scope->AddCleanup([reader = table_reader_global_state](bool query_failed) {
++					reader->CleanupIfNeeded(query_failed);
++				});
++			}
+ 		}
+ 		table_reader_global_state->Init(scan_query.str(), count_tuples_only,
+ 		                                use_bound_relation ? rel : nullptr, output_columns.data(),
+@@ -653,8 +657,13 @@ void
+ PostgresScanTableFunction::PostgresScanFunction(duckdb::ClientContext &, duckdb::TableFunctionInput &data,
+                                                 duckdb::DataChunk &output) {
+ 	auto &local_state = data.local_state->Cast<PostgresScanLocalState>();
+-	if (local_state.global_state->bound_scan && LocalReadInterruptPending()) {
+-		throw duckdb::InterruptException();
++	if (local_state.global_state->bound_scan) {
++		if (!MainThreadDispatcher::IsMainThread()) {
++			throw duckdb::InvalidInputException("pg_duckdb local read requires the backend thread");
++		}
++		if (LocalReadInterruptPending()) {
++			throw duckdb::InterruptException();
++		}
+ 	}
+ 
+ 	/* We have exhausted table scan */
+@@ -665,7 +674,7 @@ PostgresScanTableFunction::PostgresScanFunction(duckdb::ClientContext &, duckdb:
+ 
+ 	local_state.output_vector_size = 0;
+ 
+-	if (MainThreadDispatcher::IsMainThread()) {
++	if (!local_state.global_state->bound_scan && MainThreadDispatcher::IsMainThread()) {
+ 		// DuckDB threads that scan Postgres tables wait for the main thread to fetch their rows
+ 		MainThreadDispatcher::ProcessPending();
+ 	}

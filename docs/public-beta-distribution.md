@@ -13,7 +13,7 @@ recorded revisions. The normal beta build downloads the pinned upstream
 DuckDB 2.0.1 Linux shared-library archive and verifies its checksum. These
 are separate upstream inputs. The build manifest records their revisions,
 the applied provider tree and the resolved binaries.
-[PostgreSQL licence](https://www.postgresql.org/about/licence/) · [DuckDB licence](https://duckdb.org/faq#is-duckdb-open-source) · [Dependency pins](../deps/pg_duckdb.env)
+[PostgreSQL licence](https://www.postgresql.org/about/licence/) · [DuckDB licence](https://duckdb.org/faq#is-duckdb-open-source) · [Released dependency pins](https://github.com/baremonconsulting/pg_qi/blob/v0.1.0-beta.1/deps/pg_duckdb.env)
 
 ## CI artefacts
 

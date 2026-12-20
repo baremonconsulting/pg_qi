@@ -1,8 +1,8 @@
-From 4e630a6425b3e25d401c23fa28fff6322e5c0b0a Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 6bcaef3b9ea1da9034f195a92af01b214e7307f3 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 02:24:26 +0000
-Subject: [PATCH 21/41] Attest read-only SPI SELECTs and preserve extended
- error context once
+Subject: [PATCH] Attest read-only SPI SELECTs and preserve extended error
+ context once
 
 ---
  include/pgduckdb/qi_select_provider.h    |  9 ++++++---
@@ -11,7 +11,7 @@ Subject: [PATCH 21/41] Attest read-only SPI SELECTs and preserve extended
  3 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index c9976b6..3c6b203 100644
+index c9976b6dc1ecb080395006e1874629b3f0ed9453..3c6b2033fce1a1c49cda27bfd4fa55d1975f1801 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,8 @@
@@ -45,10 +45,10 @@ index c9976b6..3c6b203 100644
  
  #endif
 diff --git a/include/pgduckdb/utility/cpp_wrapper.hpp b/include/pgduckdb/utility/cpp_wrapper.hpp
-index 6cd80aa..6e78012 100644
+index 4e31574052d4d84d422e462061479fed39b431d9..ca4f9b02fb574fdf57d47620ac096108433409e2 100644
 --- a/include/pgduckdb/utility/cpp_wrapper.hpp
 +++ b/include/pgduckdb/utility/cpp_wrapper.hpp
-@@ -129,7 +129,17 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
+@@ -132,7 +132,17 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
  		restored.filename = file_name;
  		restored.lineno = line;
  		restored.funcname = func_name;
@@ -68,7 +68,7 @@ index 6cd80aa..6e78012 100644
  	}
  
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 7cc6b74..5ef98a4 100644
+index 7cc6b74e0ecef4c959313cf06b93d1c3cbfffd2e..5ef98a4651d4d8a64b79b35022d86ddde2b38aa5 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -2181,9 +2181,13 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
@@ -121,6 +121,3 @@ index 7cc6b74..5ef98a4 100644
  	};
  	return provider;
  }
--- 
-2.34.1
-

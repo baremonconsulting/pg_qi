@@ -1,8 +1,8 @@
-From 138fa899e4f0f61fad172e86e5496c430471515b Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From cfb0cdc4729d12ceb8c0b0e22cba30d578c5e962 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 23:56:01 +0000
-Subject: [PATCH 10/41] Compose checked operation modules and retain proven
- join pushdown
+Subject: [PATCH] Compose checked operation modules and retain proven join
+ pushdown
 
 ---
  include/pgduckdb/pgduckdb_local_operators.h |  13 +-
@@ -11,7 +11,7 @@ Subject: [PATCH 10/41] Compose checked operation modules and retain proven
  3 files changed, 155 insertions(+), 54 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_operators.h b/include/pgduckdb/pgduckdb_local_operators.h
-index b8c88d5..c89690b 100644
+index b8c88d57bc34186ced6ca1a40ef635dd9a6d2088..c89690b811239438d7b7563d3e0bcf8328a9f996 100644
 --- a/include/pgduckdb/pgduckdb_local_operators.h
 +++ b/include/pgduckdb/pgduckdb_local_operators.h
 @@ -1,20 +1,23 @@
@@ -44,7 +44,7 @@ index b8c88d5..c89690b 100644
  
  #endif
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 8554390..e869553 100644
+index 85543904c616947cc80acd9730b43a2d36d99ad3..e869553e726759a794cf3a54141cb59e90456f2c 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,8 @@
@@ -105,7 +105,7 @@ index 8554390..e869553 100644
  
  typedef struct QiSelectProviderReceipt
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index cac3d98..19ffbee 100644
+index cac3d98c3b94383c6b74542a67462ae30d91148d..19ffbeeeaabf6e1465d4cee3aa361873a9282ced 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -164,7 +164,11 @@ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionIni
@@ -407,6 +407,3 @@ index cac3d98..19ffbee 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

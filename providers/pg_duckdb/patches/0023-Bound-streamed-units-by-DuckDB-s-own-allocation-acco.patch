@@ -1,8 +1,7 @@
-From 268d7f546884810262ac816b7dda6444d43eb914 Mon Sep 17 00:00:00 2001
+From 2e86e9ebf10d26ec6a2c56af48e6d90d6b9bfb95 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 10:11:21 +0000
-Subject: [PATCH 23/41] Bound streamed units by DuckDB's own allocation
- accounting
+Subject: [PATCH] Bound streamed units by DuckDB's own allocation accounting
 
 The stream declaration assumed that a buffered unit holds one vector of
 PostgreSQL-sized rows. DuckDB counts a unit by its allocations, and a string
@@ -21,7 +20,7 @@ declared bound.
  1 file changed, 71 insertions(+), 17 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 95e23f1..0b5dacd 100644
+index 95e23f120fc64bcbaed1732e82e687080dab6e03..0b5dacd096e5f4e3582bba093cb1a89c5e751fd4 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -108,9 +108,9 @@ struct PgDuckdbLocalReadCursor {
@@ -179,6 +178,3 @@ index 95e23f1..0b5dacd 100644
  	}
  	Close(local);
  }
--- 
-2.34.1
-

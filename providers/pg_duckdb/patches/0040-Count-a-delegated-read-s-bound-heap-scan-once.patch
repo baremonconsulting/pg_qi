@@ -1,7 +1,7 @@
-From a8a82bd9a11059bd9570b0e404094bac4d4087aa Mon Sep 17 00:00:00 2001
+From 064fa083eb048fcfbade61b01399fffcafc5af45 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 12:42:00 +0000
-Subject: [PATCH 41/41] Count a delegated read's bound heap scan once
+Subject: [PATCH] Count a delegated read's bound heap scan once
 
 The bound scan rescans the heap for every 64-block range, and PostgreSQL
 counts each rescan as a new sequential scan, so one delegated read of a
@@ -12,18 +12,18 @@ the native plan adds 1. Take each rescan's count back.
  1 file changed, 6 insertions(+)
 
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index 0b16154..85bdb22 100644
+index 63c1ec6578da7ae6d9a14ee22224583747e21a40..30ed0257134215156607f206c9e34117a876f1d7 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -25,6 +25,7 @@ extern "C" {
+@@ -28,6 +28,7 @@ extern "C" {
  #include "optimizer/planmain.h"
  #include "optimizer/planner.h"
  #include "parser/parse_relation.h"
 +#include "pgstat.h"
  #include "tcop/tcopprot.h"
  #include "utils/lsyscache.h"
- #include "utils/rel.h"
-@@ -491,6 +492,11 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+ #include "utils/memutils.h"
+@@ -568,6 +569,11 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
  		ServiceLocalReadSignals();
  		const auto count = Min(bound_blocks - next_bound_block, blocks_per_range);
  		ExecReScan(table_scan_planstate);
@@ -35,6 +35,3 @@ index 0b16154..85bdb22 100644
  		heap_setscanlimits(descriptor, next_bound_block, count);
  		next_bound_block += count;
  	}
--- 
-2.34.1
-

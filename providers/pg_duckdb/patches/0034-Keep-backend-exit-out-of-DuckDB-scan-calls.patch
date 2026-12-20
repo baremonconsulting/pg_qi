@@ -1,7 +1,7 @@
-From 5ac750f131ab8a6bb9ad61c0a1f3332ffaedb9fe Mon Sep 17 00:00:00 2001
+From e90374fdffb5be2ea45945c3736b2411518784e0 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 10:10:18 +0000
-Subject: [PATCH 35/41] Keep backend exit out of DuckDB scan calls
+Subject: [PATCH] Keep backend exit out of DuckDB scan calls
 
 A scan call runs inside DuckDB, which holds its client context lock
 while the call lasts. The signal service between the bound scan's
@@ -21,10 +21,10 @@ Every other interrupt stays pending for the caller.
  2 files changed, 30 insertions(+), 13 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index d40dcda..fc179f2 100644
+index 7dff81d324c862aa7837c0a61e58d23457890603..51943b1d11f4fcf413d1d9cd38ee8cc445a5c548 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -64,6 +64,7 @@ extern "C" {
+@@ -65,6 +65,7 @@ extern "C" {
  #include "executor/executor.h"
  #include "executor/tuptable.h"
  #include "fmgr.h"
@@ -32,7 +32,7 @@ index d40dcda..fc179f2 100644
  #include "mb/pg_wchar.h"
  #include "miscadmin.h"
  #include "nodes/makefuncs.h"
-@@ -78,6 +79,8 @@ extern "C" {
+@@ -79,6 +80,8 @@ extern "C" {
  #endif
  #include "storage/bufmgr.h"
  #include "storage/lmgr.h"
@@ -41,7 +41,7 @@ index d40dcda..fc179f2 100644
  #include "utils/rel.h"
  #include "utils/acl.h"
  #include "utils/builtins.h"
-@@ -89,6 +92,7 @@ extern "C" {
+@@ -90,6 +93,7 @@ extern "C" {
  #include "utils/resowner.h"
  #include "utils/snapmgr.h"
  #include "utils/syscache.h"
@@ -49,7 +49,7 @@ index d40dcda..fc179f2 100644
  #include "varatt.h"
  }
  
-@@ -162,22 +166,35 @@ LocalReadInterruptPending() {
+@@ -163,22 +167,35 @@ LocalReadInterruptPending() {
  		return true;
  	}
  #endif
@@ -97,10 +97,10 @@ index d40dcda..fc179f2 100644
  
  void
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index 6e168bd..0b16154 100644
+index 7ebe2314cbe704d7136974fcb7fe45cfc0b4d7d8..63c1ec6578da7ae6d9a14ee22224583747e21a40 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -483,8 +483,8 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+@@ -560,8 +560,8 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
  		if (next_bound_block == bound_blocks) {
  			return ExecClearTuple(slot);
  		}
@@ -111,6 +111,3 @@ index 6e168bd..0b16154 100644
  		if (LocalReadInterruptPending()) {
  			throw duckdb::InterruptException();
  		}
--- 
-2.34.1
-

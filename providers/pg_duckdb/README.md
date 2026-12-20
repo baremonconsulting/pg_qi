@@ -1,31 +1,28 @@
 # pg_duckdb provider for qualified routing
 
 `qualified` routing needs a provider that implements
-[`qi_select_provider.h`](../../src/include/pg_qi/qi_select_provider.h). The stock pg_duckdb 1.2.2 release does not.
-This directory holds the provider that pg_qi is developed and qualified with, as a series of patches against
-pg_duckdb 1.2.2.
+[`qi_select_provider.h`](../../src/include/pg_qi/qi_select_provider.h). The stock pg_duckdb 1.2.3 release lacks this
+interface. The downstream development series targets pg_duckdb 1.2.3.
 
-- `patches/0001-…` to `patches/0042-…` are `git format-patch` output of the provider branch `qualified-select-provider`,
-  from pg_duckdb v1.2.2 (`4e921ffbe4a16b3caec6cf24ca0151fa9d88032d`) to `b4df1b0c42776dafd8093f5c7a9aee46043af242`.
-  The internal beta of 30 November was qualified at `a8a82bd` (patch 0041); patch 0042 changes only comments in the interface header.
-  Patch 0043 declines a candidate when its storage proof would wait for a relation lock.
-  Patch 0044 checks the TOAST reference against the bound heap before taking read locks.
-  Patch 0045 documents the existing request, plan token and fingerprint requirements in the shared interface.
-  Patch 0046 reports optional qualified SELECT stage timings.
-  Patch 0047 reports the instance class (shared, new, reused or reinitialised private instance) apart from the
-  physical plan shape.
-  Patch 0048 destroys the private DuckDB instance in `on_proc_exit`, before the C library runs its thread-local and
-  static destructors. pg_duckdb's shared instance keeps its upstream lifecycle.
-  The DuckDB submodule is unchanged: DuckDB v2.0.1, `8d78114e90a53823803660bf821f6073ac87da8c`.
-- Applied to v1.2.2, the series gives the tree pinned by `PG_DUCKDB_QUALIFIED_TREE` in
-  [deps/pg_duckdb.env](../../deps/pg_duckdb.env). The public beta
-  `v0.1.0-beta.1` uses tree `5337861dfac2c41db9d84de65d3abb982b34405a`.
+- The 48 patches start at upstream v1.2.3 (`b4ef0b46f024fddbf537d744bff7ebc73a497047`). They retain the
+  qualified local-read contract and integrate it with upstream main-thread dispatch and scan cleanup. The
+  former query-text lifetime patch is covered by the upstream reader's owned query text. The common adaptation
+  also carries the proved TOAST relation through the shared conversion helper and checks cleanup before fallback.
+  The final three patches add optional stage timings, separate instance-class evidence, and
+  private-instance shutdown handling from the extended provider series.
+- The applied tree is `fc92310d38b2a60d44cc802d05fb1e5e2750c31e`, pinned in
+  [deps/pg_duckdb.env](../../deps/pg_duckdb.env). Embedded DuckDB remains v2.0.1
+  (`8d78114e90a53823803660bf821f6073ac87da8c`).
 - The provider attests `pg_duckdb.local_select.35`. Its copy of the interface,
-  `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's; the qualified suite checks this.
+  `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's. The qualified suite checks this.
+  Calibration and evidence remain bound to the exact binaries, so the new provider tree requires its own
+  qualification and site calibration.
+- The released `v0.1.0-beta.1` archive retains pg_duckdb v1.2.2 and provider tree
+  `5337861dfac2c41db9d84de65d3abb982b34405a`. Its evidence refers to that released stack.
 
 ## Building it
 
-For the Linux x86_64 public beta, use [the source archive build](../../scripts/beta/build.sh)
+For a Linux x86_64 source build, use [the source archive build](../../scripts/beta/build.sh)
 with Clang 18 and Clang++ 18 installed. The recipe selects those compilers
 for pg_duckdb and verifies the checksum of the pinned DuckDB 2.0.1 archive.
 The build manifest records the PostgreSQL and pg_duckdb compilers separately.
@@ -35,7 +32,7 @@ To develop the provider with a separately built DuckDB:
 ```sh
 git clone https://github.com/duckdb/pg_duckdb.git
 cd pg_duckdb
-git checkout v1.2.2
+git checkout v1.2.3
 git submodule update --init --recursive
 git am /path/to/pg_qi/providers/pg_duckdb/patches/*.patch
 git rev-parse 'HEAD^{tree}'    # Compare with PG_DUCKDB_QUALIFIED_TREE.

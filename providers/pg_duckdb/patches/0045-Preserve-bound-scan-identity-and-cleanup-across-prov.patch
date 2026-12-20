@@ -1,0 +1,440 @@
+From 6b4ff2d3fbf4946e063a69c9bc76b6a69a8f4cb5 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
+Date: Sun, 20 Dec 2026 14:50:47 +0000
+Subject: [PATCH] Preserve bound scan identity and cleanup across provider
+ dispatch
+
+Carry the expected TOAST relation through the shared conversion helper, restore the PostgreSQL resource owner after a guarded error, and retain catalog cleanup errors in the local read decision before a native fallback. Keep the local exit guard active through submission and connection teardown.
+---
+ include/pgduckdb/catalog/pgduckdb_table.hpp   |  9 +++-
+ .../pgduckdb/catalog/pgduckdb_transaction.hpp |  6 ++-
+ include/pgduckdb/pgduckdb_local_read.hpp      | 10 ++++-
+ src/catalog/pgduckdb_table.cpp                | 11 +++--
+ src/catalog/pgduckdb_transaction.cpp          | 18 +++++---
+ src/pg/relations.cpp                          | 19 +++++---
+ src/pgduckdb_local_read.cpp                   | 43 +++++++++++--------
+ src/pgduckdb_types.cpp                        | 10 +++--
+ 8 files changed, 85 insertions(+), 41 deletions(-)
+
+diff --git a/include/pgduckdb/catalog/pgduckdb_table.hpp b/include/pgduckdb/catalog/pgduckdb_table.hpp
+index f3b99f1280e28c09dec45e842c972ff460979cf9..9c1d488e1219f28f7aa1f2fe4328a8a1ca3875aa 100644
+--- a/include/pgduckdb/catalog/pgduckdb_table.hpp
++++ b/include/pgduckdb/catalog/pgduckdb_table.hpp
+@@ -5,6 +5,9 @@
+ 
+ #include "pgduckdb/pg/declarations.hpp"
+ 
++#include <exception>
++#include <memory>
++
+ #include "pgduckdb/utility/cpp_only_file.hpp" // Must be last include.
+ 
+ namespace pgduckdb {
+@@ -12,7 +15,8 @@ namespace pgduckdb {
+ class PostgresTable : public duckdb::TableCatalogEntry {
+ public:
+ 	PostgresTable(duckdb::Catalog &catalog, duckdb::SchemaCatalogEntry &schema, duckdb::CreateTableInfo &info,
+-	              Relation rel, Cardinality cardinality, Snapshot snapshot);
++	              Relation rel, Cardinality cardinality, Snapshot snapshot,
++	              std::shared_ptr<std::exception_ptr> cleanup_error);
+ 
+ 	virtual ~PostgresTable();
+ 
+@@ -24,7 +28,7 @@ public:
+ 	const duckdb::ColumnList &GetColumns() const override;
+ 
+ 	static Relation OpenRelation(Oid relid);
+-	static void CloseRelation(Relation rel);
++	static void CloseRelation(Relation rel, const std::shared_ptr<std::exception_ptr> &cleanup_error);
+ 	static void SetTableInfo(duckdb::CreateTableInfo &info, Relation rel);
+ 
+ protected:
+@@ -32,6 +36,7 @@ protected:
+ 	Relation rel;
+ 	Cardinality cardinality;
+ 	Snapshot snapshot;
++	std::shared_ptr<std::exception_ptr> cleanup_error;
+ 
+ private:
+ 	PostgresTable(const PostgresTable &) = delete;
+diff --git a/include/pgduckdb/catalog/pgduckdb_transaction.hpp b/include/pgduckdb/catalog/pgduckdb_transaction.hpp
+index 87614b7f31ec4a217b21b4f098dac7372b631d2b..83856b967629bc24ae589962138ac979d04adf1e 100644
+--- a/include/pgduckdb/catalog/pgduckdb_transaction.hpp
++++ b/include/pgduckdb/catalog/pgduckdb_transaction.hpp
+@@ -6,6 +6,9 @@
+ #include "duckdb/transaction/transaction.hpp"
+ #include "pgduckdb/pg/declarations.hpp"
+ 
++#include <exception>
++#include <memory>
++
+ #include "pgduckdb/utility/cpp_only_file.hpp" // Must be last include.
+ 
+ namespace pgduckdb {
+@@ -22,7 +25,8 @@ public:
+ 	SchemaItems(duckdb::unique_ptr<PostgresSchema> &&schema, const duckdb::string &name);
+ 
+ 	duckdb::optional_ptr<duckdb::CatalogEntry> GetTable(const duckdb::string &name,
+-	                                                 const duckdb::vector<Oid> *local_read_relations);
++	                                                 const duckdb::vector<Oid> *local_read_relations,
++	                                                 const std::shared_ptr<std::exception_ptr> &cleanup_error);
+ 
+ 	duckdb::optional_ptr<duckdb::CatalogEntry> GetSchema() const;
+ 
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+index 13d53c666f5a440dbf21e95a10c70d3672692b5d..af46bb59ed72d8d5612ea1a9254212353982f3fa 100644
+--- a/include/pgduckdb/pgduckdb_local_read.hpp
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -23,7 +23,15 @@ public:
+ 		throw duckdb::InvalidInputException("pg_duckdb local read probe cannot initialize a scan");
+ 	}
+ 
+-	std::shared_ptr<std::exception_ptr> scan_cleanup_error {};
++	// Catalog entries and scan readers share this channel across query and connection teardown.
++	// The native plan may resume only after all qualified resources were released successfully.
++	void CheckCleanup() const {
++		if (*cleanup_error) {
++			std::rethrow_exception(*cleanup_error);
++		}
++	}
++
++	std::shared_ptr<std::exception_ptr> cleanup_error = std::make_shared<std::exception_ptr>();
+ };
+ 
+ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_preview";
+diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
+index 09c4accd0bb5f7976927bd75c41298cc3e9958bb..c40263d18532b4799e31d1ecce8bff7455ecd209 100644
+--- a/src/catalog/pgduckdb_table.cpp
++++ b/src/catalog/pgduckdb_table.cpp
+@@ -17,9 +17,9 @@ namespace pgduckdb {
+ 
+ PostgresTable::PostgresTable(duckdb::Catalog &_catalog, duckdb::SchemaCatalogEntry &_schema,
+                              duckdb::CreateTableInfo &_info, Relation _rel, Cardinality _cardinality,
+-                             Snapshot _snapshot)
++                             Snapshot _snapshot, std::shared_ptr<std::exception_ptr> _cleanup_error)
+     : duckdb::TableCatalogEntry(_catalog, _schema, _info), columns(_info.columns.Copy()), rel(_rel),
+-      cardinality(_cardinality), snapshot(_snapshot) {
++      cardinality(_cardinality), snapshot(_snapshot), cleanup_error(std::move(_cleanup_error)) {
+ }
+ 
+ const duckdb::ColumnList &
+@@ -28,11 +28,11 @@ PostgresTable::GetColumns() const {
+ }
+ 
+ PostgresTable::~PostgresTable() {
+-	CloseRelation(rel);
++	CloseRelation(rel, cleanup_error);
+ }
+ 
+ void
+-PostgresTable::CloseRelation(Relation rel) {
++PostgresTable::CloseRelation(Relation rel, const std::shared_ptr<std::exception_ptr> &cleanup_error) {
+ 	try {
+ 		RunPostgresOnMainThread("PostgresTable::CloseRelation", [&]() {
+ 			// When the (sub)transaction aborts, its resource owner releases the relation
+@@ -41,6 +41,9 @@ PostgresTable::CloseRelation(Relation rel) {
+ 			}
+ 		});
+ 	} catch (std::exception &ex) {
++		if (cleanup_error && !*cleanup_error) {
++			*cleanup_error = std::current_exception();
++		}
+ 		// The relation is closed by the transaction abort that follows the failed query
+ 		pd_log(LOG, "(PGDuckDB/~PostgresTable) Failed to close relation: %s",
+ 		       duckdb::ErrorData(ex).RawMessage().c_str());
+diff --git a/src/catalog/pgduckdb_transaction.cpp b/src/catalog/pgduckdb_transaction.cpp
+index 070bd2669349cad5b72723a5b169097e36d336d8..dca3ad7da18794f56f870df2421274e551ba899a 100644
+--- a/src/catalog/pgduckdb_transaction.cpp
++++ b/src/catalog/pgduckdb_transaction.cpp
+@@ -4,6 +4,7 @@
+ #include "pgduckdb/catalog/pgduckdb_table.hpp"
+ #include "pgduckdb/scan/postgres_scan.hpp"
+ #include "pgduckdb/pg/relations.hpp"
++#include "pgduckdb/pgduckdb_local_read.hpp"
+ 
+ #include "duckdb/parser/parsed_data/create_table_info.hpp"
+ #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+@@ -39,7 +40,8 @@ SchemaItems::SchemaItems(duckdb::unique_ptr<PostgresSchema> &&_schema, const duc
+ }
+ 
+ duckdb::optional_ptr<duckdb::CatalogEntry>
+-SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid> *local_read_relations) {
++SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid> *local_read_relations,
++                      const std::shared_ptr<std::exception_ptr> &cleanup_error) {
+ 	auto it = tables.find(entry_name);
+ 	if (it != tables.end()) {
+ 		return it->second.get();
+@@ -56,8 +58,9 @@ SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid
+ 		return nullptr;
+ 	}
+ 
+-	std::unique_ptr<std::remove_pointer_t<Relation>, decltype(&PostgresTable::CloseRelation)>
+-	    rel(PostgresTable::OpenRelation(rel_oid), PostgresTable::CloseRelation);
++	auto close_relation = [&cleanup_error](Relation relation) { PostgresTable::CloseRelation(relation, cleanup_error); };
++	std::unique_ptr<std::remove_pointer_t<Relation>, decltype(close_relation)>
++	    rel(PostgresTable::OpenRelation(rel_oid), close_relation);
+ 
+ 	duckdb::CreateTableInfo info;
+ 	info.SetTableName(duckdb::Identifier(entry_name));
+@@ -65,7 +68,7 @@ SchemaItems::GetTable(const duckdb::string &entry_name, const duckdb::vector<Oid
+ 
+ 	auto cardinality = EstimateRelSize(rel.get());
+ 	auto table = duckdb::make_uniq<PostgresTable>(schema->catalog, *schema, info, rel.get(), cardinality,
+-	                                             schema->snapshot);
++	                                             schema->snapshot, cleanup_error);
+ 	rel.release();
+ 	tables.emplace(entry_name, std::move(table));
+ 	return tables[entry_name].get();
+@@ -105,7 +108,8 @@ PostgresTransaction::GetCatalogEntry(duckdb::CatalogType type, const duckdb::str
+                                      const duckdb::string &name) {
+ 	switch (type) {
+ 	case duckdb::CatalogType::TABLE_ENTRY: {
+-		auto context_state = context.lock()->registered_state->GetOrCreate<PostgresContextState>("pgduckdb");
++		auto client = context.lock();
++		auto context_state = client->registered_state->GetOrCreate<PostgresContextState>("pgduckdb");
+ 		auto schemas = &context_state->schemas;
+ 		auto it = schemas->find(schema);
+ 		if (it == schemas->end()) {
+@@ -113,7 +117,9 @@ PostgresTransaction::GetCatalogEntry(duckdb::CatalogType type, const duckdb::str
+ 		}
+ 
+ 		auto &schema_entry = it->second;
+-		return schema_entry.GetTable(name, context_state->local_read ? &context_state->local_read_relations : nullptr);
++		auto local = client->registered_state->Get<LocalReadPreviewContext>(LOCAL_READ_PREVIEW_CONTEXT);
++		return schema_entry.GetTable(name, context_state->local_read ? &context_state->local_read_relations : nullptr,
++		                             local ? local->cleanup_error : nullptr);
+ 	}
+ 	case duckdb::CatalogType::SCHEMA_ENTRY: {
+ 		return GetSchema(schema);
+diff --git a/src/pg/relations.cpp b/src/pg/relations.cpp
+index 540bd11100e9f82384b2aab2f1e16a4a5ce305f6..56e4328e7a89dcacffa191f577ab4d9d839e1a3b 100644
+--- a/src/pg/relations.cpp
++++ b/src/pg/relations.cpp
+@@ -90,9 +90,14 @@ OpenRelation(Oid relationId) {
+ 	 */
+ 	ResourceOwner saveResourceOwner = CurrentResourceOwner;
+ 	CurrentResourceOwner = TopTransactionResourceOwner;
+-	auto rel = PostgresFunctionGuard(relation_open, relationId, AccessShareLock);
+-	CurrentResourceOwner = saveResourceOwner;
+-	return rel;
++	try {
++		auto rel = PostgresFunctionGuard(relation_open, relationId, AccessShareLock);
++		CurrentResourceOwner = saveResourceOwner;
++		return rel;
++	} catch (...) {
++		CurrentResourceOwner = saveResourceOwner;
++		throw;
++	}
+ }
+ 
+ void
+@@ -105,8 +110,12 @@ CloseRelation(Relation rel) {
+ 	 */
+ 	ResourceOwner saveResourceOwner = CurrentResourceOwner;
+ 	CurrentResourceOwner = TopTransactionResourceOwner;
+-	PostgresFunctionGuard(relation_close, rel, NoLock);
+-
++	try {
++		PostgresFunctionGuard(relation_close, rel, NoLock);
++	} catch (...) {
++		CurrentResourceOwner = saveResourceOwner;
++		throw;
++	}
+ 	CurrentResourceOwner = saveResourceOwner;
+ }
+ 
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index ce3affafa060b34f78dbbf1edd71a9ff2b0ff3df..f6d73b85adef0afd2e0a0da15d12a48bb5335ef5 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -263,7 +263,7 @@ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionIni
+ 	duckdb::TableFunctionInitInput bound(input.bind_data, input.column_indexes, input.projection_ids,
+ 	                                     nullptr, nullptr, input.op);
+ 	return duckdb::make_uniq<PostgresScanGlobalState>(binding.snapshot, binding.rel, bound, true, quals,
+-	                                                local_read->scan_cleanup_error);
++	                                                local_read->cleanup_error);
+ }
+ 
+ static void
+@@ -1041,7 +1041,6 @@ public:
+ 	      allows_pushdown(pushdown), startup(startup_p), role(GetUserId()),
+ 	      command_id(GetCurrentCommandId(false)), snapshot_command_id(snapshot_p->curcid) {
+ 		receipt.status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+-		scan_cleanup_error = std::make_shared<std::exception_ptr>();
+ 	}
+ 
+ 	LocalReadAdoption(const LocalReadAdoption &) = delete;
+@@ -1051,12 +1050,6 @@ public:
+ 		return allows_pushdown;
+ 	}
+ 
+-	void CheckScanCleanup() const {
+-		if (*scan_cleanup_error) {
+-			std::rethrow_exception(*scan_cleanup_error);
+-		}
+-	}
+-
+ 	duckdb::unique_ptr<duckdb::PhysicalOperator>
+ 	Choose(duckdb::ClientContext &context, duckdb::PreparedStatementData &candidate,
+ 	       LocalReadPlanVote vote, void *argument) {
+@@ -1464,18 +1457,18 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ 	}
+ 	// Use an already initialised local database, with no refresh of its
+ 	// shared extensions, secrets, connection settings or transaction.
++	LocalReadDuckdbCall call;
+ 	auto connection = duckdb::make_uniq<duckdb::Connection>(DuckDBManager::Get().GetDatabase());
+ 	if (!LocalReadContextCanSubmit(*connection->context)) {
+ 		return;
+ 	}
++	duckdb::shared_ptr<LocalReadPreviewContext> preview;
+ 	if (inspect) {
+-		connection->context->registered_state->Insert(
+-		    LOCAL_READ_PREVIEW_CONTEXT, duckdb::make_shared_ptr<InspectLocalReadPlan>(*output));
++		preview = duckdb::make_shared_ptr<InspectLocalReadPlan>(*output);
+ 	} else {
+-		connection->context->registered_state->Insert(
+-		    LOCAL_READ_PREVIEW_CONTEXT, duckdb::make_shared_ptr<LocalReadPreviewContext>());
++		preview = duckdb::make_shared_ptr<LocalReadPreviewContext>();
+ 	}
+-
++	connection->context->registered_state->Insert(LOCAL_READ_PREVIEW_CONTEXT, preview);
+ 	if (inspect) {
+ 		output->status = PGDUCKDB_LOCAL_READ_PREPARE_DECLINED;
+ 		auto result = connection->Submit(std::move(statement));
+@@ -1512,6 +1505,7 @@ Preview(Query *query, const List *values, PgDuckdbLocalReadProbeResult *output,
+ 		}
+ 	}
+ 	connection.reset();
++	preview->CheckCleanup();
+ 	output->no_shared_transaction = !shared->context->transaction.HasActiveTransaction();
+ }
+ 
+@@ -1566,6 +1560,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	if (!statement) {
+ 		return nullptr;
+ 	}
++	// Submit, connection destruction and the private catalog attachment can all run Postgres code.
++	// Keep the exit guard active until the local candidate and connection have been unwound.
++	LocalReadDuckdbCall candidate_scope;
+ 	duckdb::DuckDB *database;
+ 	auto startup = LocalReadStartup::SHARED;
+ 	try {
+@@ -1604,11 +1601,14 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	const auto can_fall_back = [&] {
+ 		return failed_plan && choice->plan_token && streaming && !*streaming && !LocalReadInterruptPending();
+ 	};
+-	const auto resource_completion = [&]() -> PgDuckdbLocalReadCursor * {
++	const auto discard_attempt = [&] {
+ 		// Close the attempted read while its snapshot and resource owner are live.
+ 		cursor->result.reset();
+ 		connection.reset();
+-		choice->CheckScanCleanup();
++		choice->CheckCleanup();
++	};
++	const auto resource_completion = [&]() -> PgDuckdbLocalReadCursor * {
++		discard_attempt();
+ 		copy_receipt();
+ 		output->status = PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION;
+ 		*failed_plan = choice->plan_token;
+@@ -1639,11 +1639,13 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			if (!stopped && !IsLocalReadPlanningRefusal(cursor->result->GetErrorType())) {
+ 				cursor->result->ThrowError();
+ 			}
++			discard_attempt();
+ 			return nullptr;
+ 		}
+ 		if (cursor->result->HasError()) {
+ 			cursor->result->ThrowError();
+ 		}
++		choice->CheckCleanup();
+ 		if (streaming && *streaming) {
+ 			cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
+ 			cursor->stream_buffer = connection->context->GetExecutor().GetResultBuffer();
+@@ -1682,7 +1684,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 				throw duckdb::InternalException("pg_duckdb local read did not complete materialization");
+ 			}
+ 			connection.reset();
+-			choice->CheckScanCleanup();
++			choice->CheckCleanup();
+ 		}
+ 	} catch (const duckdb::Exception &error) {
+ 		// PostgreSQL scan errors are EXECUTOR exceptions and retain their SQLSTATE.
+@@ -1720,6 +1722,8 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	return cursor.release();
+ }
+ 
++static void Close(PgDuckdbLocalReadCursor *cursor) noexcept;
++
+ static PgDuckdbLocalReadCursor *
+ AdoptLocalRead(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot,
+                LocalReadPlanVote vote, void *argument, PgDuckdbLocalReadProbeResult *output,
+@@ -1727,7 +1731,9 @@ AdoptLocalRead(Query *query, const List *values, const List *origins, Oid relati
+ 	auto *cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument,
+ 	                                       output, streaming, failed_plan);
+ 	if (LocalReadInterruptPending()) {
+-		delete cursor;
++		if (cursor) {
++			Close(cursor);
++		}
+ 		CHECK_FOR_INTERRUPTS();
+ 		ereport(ERROR, (errcode(ERRCODE_QUERY_CANCELED), errmsg("canceling local read")));
+ 	}
+@@ -1807,7 +1813,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+ 			if (cursor->stream->HasError()) {
+ 				cursor->stream->GetErrorObject().Throw();
+ 			}
+-			cursor->decision->CheckScanCleanup();
++			cursor->decision->CheckCleanup();
+ 		} else {
+ 			cursor->chunk = cursor->result->Fetch();
+ 		}
+@@ -1858,6 +1864,7 @@ Close(PgDuckdbLocalReadCursor *cursor) noexcept {
+ 		}
+ 		return;
+ 	}
++	LocalReadDuckdbCall call;
+ 	if (cursor->stream) {
+ 		LocalReadScanScope scope(*cursor);
+ 		delete cursor;
+diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
+index 4174ec1779d45052cd6e0a817ac87781f935f439..546bcd4bfacd1636ddf31183e60f5f4398655896 100644
+--- a/src/pgduckdb_types.cpp
++++ b/src/pgduckdb_types.cpp
+@@ -2495,7 +2495,7 @@ ReadBoundValue(varlena *original, Oid toast_oid) {
+  */
+ static void
+ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row,
+-                             bool bound_scan) {
++                             bool bound_scan, Oid toast_oid) {
+ 	for (int duckdb_output_index = 0; duckdb_output_index < slot->tts_tupleDescriptor->natts; duckdb_output_index++) {
+ 		auto &result = output.data[duckdb_output_index];
+ 		if (slot->tts_isnull[duckdb_output_index]) {
+@@ -2506,7 +2506,7 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
+ 			if (attr->attlen == -1) {
+ 				if (bound_scan) {
+ 					auto *original = reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]);
+-				auto *detoasted = ReadBoundValue(original, scan_global_state->rel->rd_rel->reltoastrelid);
++					auto *detoasted = ReadBoundValue(original, toast_oid);
+ 					std::unique_ptr<varlena, decltype(&pfree)> copy(detoasted == original ? nullptr : detoasted, pfree);
+ 					AsSourceValueFailure([&] {
+ 						ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
+@@ -2534,7 +2534,7 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
+ 
+ void
+ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row) {
+-	ConvertPostgresSlotToDuckRow(slot, output, row, false);
++	ConvertPostgresSlotToDuckRow(slot, output, row, false, InvalidOid);
+ }
+ 
+ void
+@@ -2548,7 +2548,9 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 		scan_local_state.output_vector_size += slot->tts_values[0];
+ 		return;
+ 	}
+-	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, scan_global_state->bound_scan);
++	const Oid toast_oid = scan_global_state->bound_scan ? scan_global_state->rel->rd_rel->reltoastrelid : InvalidOid;
++	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, scan_global_state->bound_scan,
++	                             toast_oid);
+ 
+ 	scan_local_state.output_vector_size++;
+ 	scan_global_state->total_row_count++;

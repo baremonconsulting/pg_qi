@@ -1,13 +1,17 @@
+From 80e81786b6449a7e7a68377efbb8e29a3f411cc0 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
-Date: Thu, 03 Dec 2026 09:44:07 +0000
+Date: Thu, 3 Dec 2026 09:44:07 +0000
 Subject: [PATCH] Report optional qualified SELECT stage timings
 
 Use a separate diagnostic rendezvous for phase durations. The timing
 boundaries leave plan attestation and delivery decisions unchanged.
-
 ---
+ include/pgduckdb/qi_select_provider.h | 17 +++++++
+ src/pgduckdb_local_read.cpp           | 66 ++++++++++++++++++++++++---
+ 2 files changed, 77 insertions(+), 6 deletions(-)
+
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index a68bea1..9a45ce5 100644
+index a68bea15c8289cfd14b372fd9705f8ec50401d46..9a45ce54b1815986bec2b77c3bfb87553a8653c5 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -118,6 +118,23 @@ typedef struct QiSelectRequest
@@ -35,10 +39,10 @@ index a68bea1..9a45ce5 100644
  {
      Oid type;
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 1377b59..778de38 100644
+index f6d73b85adef0afd2e0a0da15d12a48bb5335ef5..3eb6e2c979e4484c109e7dadf9489631d3d0d7f4 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -123,6 +123,35 @@ namespace pgduckdb {
+@@ -124,6 +124,38 @@ namespace pgduckdb {
  
  bool LocalReadNativePlanner(planner_hook_type downstream);
  
@@ -51,9 +55,12 @@ index 1377b59..778de38 100644
 +
 +class LocalReadStageTimer {
 +public:
-+	explicit LocalReadStageTimer(QiSelectStage stage, bool qualified = true)
-+	    : hooks(qualified ? LocalReadStageHooks() : nullptr), stage(stage),
++	explicit LocalReadStageTimer(QiSelectStage stage_p, bool qualified = true)
++	    : hooks(qualified ? LocalReadStageHooks() : nullptr), stage(stage_p),
 +	      started(hooks ? hooks->clock_ns() : 0) {}
++
++	LocalReadStageTimer(const LocalReadStageTimer &) = delete;
++	LocalReadStageTimer &operator=(const LocalReadStageTimer &) = delete;
 +
 +	~LocalReadStageTimer() {
 +		if (hooks) {
@@ -74,7 +81,7 @@ index 1377b59..778de38 100644
  struct LocalReadTransportProof {
  	duckdb::vector<QiSelectTransportRecord> records {};
  	unsigned int value_count = 0;
-@@ -1133,6 +1162,7 @@ public:
+@@ -1130,6 +1162,7 @@ public:
  	PgDuckdbLocalReadProbeResult receipt {};
  	duckdb::vector<duckdb::LogicalType> types {};
  	const void *plan_token = nullptr;
@@ -82,7 +89,7 @@ index 1377b59..778de38 100644
  
  private:
  	[[noreturn]] void Decline() {
-@@ -1558,7 +1588,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1556,7 +1589,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		return nullptr;
  	}
  	duckdb::vector<duckdb::Value> bound_slots;
@@ -94,7 +101,7 @@ index 1377b59..778de38 100644
  	if (!statement) {
  		return nullptr;
  	}
-@@ -1589,9 +1622,15 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1590,9 +1626,15 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  	                                                       std::move(native_proof), qualified, startup);
  	context.registered_state->Insert(LOCAL_READ_PREVIEW_CONTEXT, choice);
  	auto &config = duckdb::ClientConfig::GetConfig(context);
@@ -113,7 +120,7 @@ index 1377b59..778de38 100644
  	};
  	const auto copy_receipt = [&] {
  		*output = choice->receipt;
-@@ -1620,6 +1659,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1624,6 +1666,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  	local_read_spill_blocked = false;
  	try {
  		cursor->result = connection->Submit(std::move(statement));
@@ -124,7 +131,7 @@ index 1377b59..778de38 100644
  		config.get_result_collector = nullptr;
  		copy_receipt();
  		if (LocalReadInterruptPending()) {
-@@ -1648,6 +1691,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1654,6 +1700,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  			cursor->scan_owner = CurrentResourceOwner;
  			cursor->decision = choice;
  		} else {
@@ -132,7 +139,7 @@ index 1377b59..778de38 100644
  			cursor->result->Materialize();
  			bool finished = false;
  			while (!LocalReadInterruptPending()) {
-@@ -1790,6 +1834,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+@@ -1800,6 +1847,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
  			LocalReadScanScope scope(*cursor);
  			try {
  				LocalReadDuckdbCall call;
@@ -140,15 +147,15 @@ index 1377b59..778de38 100644
  				cursor->chunk = cursor->stream->Fetch();
  			} catch (const duckdb::InterruptException &) {
  				if (!LocalReadInterruptPending()) {
-@@ -1805,6 +1850,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+@@ -1815,6 +1863,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
  			}
- 			cursor->decision->CheckScanCleanup();
+ 			cursor->decision->CheckCleanup();
  		} else {
 +			LocalReadStageTimer timing(QI_SELECT_STAGE_TRANSPORT);
  			cursor->chunk = cursor->result->Fetch();
  		}
  		cursor->row = 0;
-@@ -1815,6 +1861,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+@@ -1825,6 +1874,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
  	if (cursor->chunk->ColumnCount() != static_cast<duckdb::idx_t>(slot->tts_tupleDescriptor->natts)) {
  		throw duckdb::InvalidInputException("pg_duckdb local read cursor and slot have different widths");
  	}
@@ -156,7 +163,7 @@ index 1377b59..778de38 100644
  	for (duckdb::idx_t column = 0; column < cursor->chunk->ColumnCount(); column++) {
  		const auto *attribute = TupleDescAttr(slot->tts_tupleDescriptor, column);
  		const auto &destination = cursor->destination[column];
-@@ -2564,8 +2611,11 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+@@ -2575,8 +2625,11 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
  	receipt->refusal = QI_SELECT_REFUSAL_BINDING;
  	auto &provider = QualifiedReadProvider();
  	LocalReadBindings bindings = {request->executor->params, QualifiedOperationModules(provider)};
@@ -170,7 +177,7 @@ index 1377b59..778de38 100644
  	if (bindings.refused) {
  		return nullptr;
  	}
-@@ -2684,6 +2734,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
+@@ -2695,6 +2748,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
  	    sizeof(PgDuckdbLocalReadProbeResult),
  	    &catalog,
  	};
