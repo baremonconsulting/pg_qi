@@ -82,7 +82,16 @@ with valid evidence for the exact binaries. Missing, stale or incompatible evide
 Run the beta build and the measured qualification as for the public beta, with the candidate's full commit SHA.
 Within the 12-hour calibration lifetime, run the QIB-06 pilot on that installation and its measured site. Then run
 the TAOBench frozen-candidate replay, which builds its own stack from the same commit. Their READMEs list the
-commands.
+commands. The measured gate checks `engine=duckdb`, `reason=selected` and a positive
+`provider_scans` count in its one-session control. The concurrency control requires
+PostgreSQL with zero provider scans and `reason=capacity` when the two connected
+sessions exhaust the recorded backend CPU affinity, or `reason=profile_unknown`
+when spare CPUs remain.
+
+Qualification starts from a fresh isolated database cluster. Migration of an existing
+pg_duckdb 1.2.2 catalog to 1.2.3 and rollback of that catalog require separate
+qualification. Retain the prior installation prefix and its matching cluster/catalog
+together for recovery.
 
 To stop delegation, follow every step of [Upgrade, STOP and restore](public-beta-rollback.md):
 
