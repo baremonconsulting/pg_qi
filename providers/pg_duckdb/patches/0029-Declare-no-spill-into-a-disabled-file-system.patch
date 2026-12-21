@@ -1,7 +1,7 @@
-From 6ea253162e55a4035ce657eb6ec1a6e5a52aae9b Mon Sep 17 00:00:00 2001
+From 4607d2eaf1e460d232ebd31d215fe672d4bb298b Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 18:39:36 +0000
-Subject: [PATCH 29/41] Declare no spill into a disabled file system
+Subject: [PATCH] Declare no spill into a disabled file system
 
 pg_duckdb disables its instance's local file system for roles without the
 server file roles, and duckdb.disabled_filesystems disables it for anyone.
@@ -16,10 +16,10 @@ out of memory. The attestation becomes pg_duckdb.local_select.30.
  1 file changed, 25 insertions(+), 3 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index ae808a0..a542a92 100644
+index e5308d57310ccff8c6ebd094fcb18d5383303271..a97edab3a63a23281847e3616ca77d427c34c136 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -1213,6 +1213,23 @@ LocalReadContextCanSubmit(duckdb::ClientContext &context) {
+@@ -1217,6 +1217,23 @@ LocalReadContextCanSubmit(duckdb::ClientContext &context) {
  
  // Local reads run on the backend's thread only, so one flag serves the read in progress.
  static bool local_read_source_value_error = false;
@@ -43,7 +43,7 @@ index ae808a0..a542a92 100644
  
  void
  NoteLocalReadSourceValueError() {
-@@ -1509,6 +1526,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1513,6 +1530,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		return declined;
  	};
  	TakeLocalReadSourceValueError();
@@ -51,7 +51,7 @@ index ae808a0..a542a92 100644
  	try {
  		cursor->result = connection->Submit(std::move(statement));
  		config.get_result_collector = nullptr;
-@@ -1575,7 +1593,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1579,7 +1597,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		if (!can_fall_back()) {
  			throw;
  		}
@@ -62,7 +62,7 @@ index ae808a0..a542a92 100644
  			return resource_completion();
  		}
  		// PostgreSQL reads only the values its own plan needs, and returns stored text unchecked.
-@@ -2249,7 +2269,9 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
+@@ -2253,7 +2273,9 @@ LocalReadResources(const QualifiedReadVote &approval, const PgDuckdbLocalReadPro
  		return false;
  	}
  	uint64 spill_bytes = 0;
@@ -73,7 +73,7 @@ index ae808a0..a542a92 100644
  		struct statvfs space {};
  		if (!spill.IsValid() || spill.GetIndex() > approval.grant.spill_bytes ||
  		    statvfs(directory.c_str(), &space) != 0 || space.f_frsize == 0 ||
-@@ -2488,7 +2510,7 @@ QualifiedReadProvider() {
+@@ -2492,7 +2514,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -82,6 +82,3 @@ index ae808a0..a542a92 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
  	    engine_scans,
  	};
--- 
-2.34.1
-

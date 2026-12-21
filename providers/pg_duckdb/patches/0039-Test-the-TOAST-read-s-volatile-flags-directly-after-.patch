@@ -1,8 +1,7 @@
-From 2abfa080c9b24e9cae0dd91d8dbe56e2b52078f7 Mon Sep 17 00:00:00 2001
+From 15e22efce11c5a7db43c11da94c161091fb64b46 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 12:36:38 +0000
-Subject: [PATCH 40/41] Test the TOAST read's volatile flags directly after its
- error
+Subject: [PATCH] Test the TOAST read's volatile flags directly after its error
 
 A copy of them in a non-volatile local could be clobbered by longjmp,
 which GCC reports as an error with -Werror=clobbered on PostgreSQL 16.
@@ -11,10 +10,10 @@ which GCC reports as an error with -Werror=clobbered on PostgreSQL 16.
  1 file changed, 1 insertion(+), 2 deletions(-)
 
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index b7f8adc..6e91bf8 100644
+index fe46e1e23fddf929f15dbeab772dff9d47708522..4bb2b1b708b339ed3de8851b404bf1df0a7a2ad1 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -2447,7 +2447,6 @@ DetoastOutOfLineValue(varlena *value) {
+@@ -2449,7 +2449,6 @@ DetoastOutOfLineValue(varlena *value) {
  	CurrentMemoryContext = caller_context;
  	holdoff_state.Restore();
  	const bool source_value = reading;
@@ -22,8 +21,8 @@ index b7f8adc..6e91bf8 100644
  	ErrorData *edata = nullptr;
  	{ // PG_CATCH
  		PgExceptionGuard guard;
-@@ -2456,7 +2455,7 @@ DetoastOutOfLineValue(varlena *value) {
- 			PG_exception_stack = &local_sigjmp_buf;
+@@ -2459,7 +2458,7 @@ DetoastOutOfLineValue(varlena *value) {
+ 			LockErrorCleanup();
  			edata = CopyErrorData();
  			FlushErrorState();
 -			if (rollback) {
@@ -31,6 +30,3 @@ index b7f8adc..6e91bf8 100644
  				RollbackAndReleaseCurrentSubTransaction();
  			}
  			MemoryContextSwitchTo(caller_context);
--- 
-2.34.1
-

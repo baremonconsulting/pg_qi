@@ -1,5 +1,5 @@
-From f9ce53bd467bc9df78c6bdc1d51057bda3c31f17 Mon Sep 17 00:00:00 2001
-From: Codex <codex@local.invalid>
+From 81f87b2673fbd4eb1eb4fff9042d3d9201a7b17f Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Wed, 2 Dec 2026 10:28:06 +0000
 Subject: [PATCH] Document candidate identities required by qualified routing
 
@@ -8,7 +8,7 @@ Subject: [PATCH] Document candidate identities required by qualified routing
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 5a1812d..a68bea1 100644
+index 5a1812d993048e6b6e64fb22fa9ceaa0814e10bd..a68bea15c8289cfd14b372fd9705f8ec50401d46 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -248,10 +248,12 @@ typedef struct QiSelectProvider QiSelectProvider;
@@ -25,6 +25,3 @@ index 5a1812d..a68bea1 100644
      uint64 plan_fingerprint;
      uint32 proofs;
      uint32 contexts;
--- 
-2.34.1
-

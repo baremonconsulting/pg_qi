@@ -1,7 +1,7 @@
-From 2ce21dd0cfda2dc2c09dd2d811ef37b956f8bc72 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 63e48f96f8ea4b9feba617a8634ce9b0531a059f Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 01:42:49 +0000
-Subject: [PATCH 19/41] Prove stored decimal and temporal domains with
+Subject: [PATCH] Prove stored decimal and temporal domains with
  snapshot-visible constraints
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 19/41] Prove stored decimal and temporal domains with
  5 files changed, 137 insertions(+), 44 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_types.h b/include/pgduckdb/pgduckdb_local_types.h
-index e73f1d6..da3e2f5 100644
+index e73f1d69842b3feef8f62e96ab54fcdf839d8b26..da3e2f5055454fd51e62a9f98534b423b428b7aa 100644
 --- a/include/pgduckdb/pgduckdb_local_types.h
 +++ b/include/pgduckdb/pgduckdb_local_types.h
 @@ -35,6 +35,7 @@ typedef enum PgDuckdbLocalTransportDirection {
@@ -25,7 +25,7 @@ index e73f1d6..da3e2f5 100644
  /*
   * These guarantees hold only when all requirements are discharged. Direct
 diff --git a/include/pgduckdb/pgduckdb_types.hpp b/include/pgduckdb/pgduckdb_types.hpp
-index a01c9c8..75b154d 100644
+index da8d45679861b8f67d38bfaedec2ac072323e091..6c2888b633c8951af1b6d5c319b719de9b1267a7 100644
 --- a/include/pgduckdb/pgduckdb_types.hpp
 +++ b/include/pgduckdb/pgduckdb_types.hpp
 @@ -35,7 +35,12 @@ duckdb::LogicalType ConvertPostgresToDuckColumnType(Form_pg_attribute &attribute
@@ -42,7 +42,7 @@ index a01c9c8..75b154d 100644
  bool TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null,
                                    const duckdb::LogicalType &transport_type, duckdb::Value &result);
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 34244d0..0280e9b 100644
+index 34244d035e7493eceaeb022365a050572f401954..0280e9b2af353ac0e6d0fc09ad6b726b073742d6 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -81,6 +81,7 @@ extern "C" {
@@ -236,7 +236,7 @@ index 34244d0..0280e9b 100644
  	};
  	return provider;
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
-index a0a5fd3..66efeed 100644
+index a0a5fd3e6533d1459bdcee0102a5b652a71c451b..66efeedaae6091136abbe12230b5bcd3bbeb0b39 100644
 --- a/src/pgduckdb_local_select_proof.cpp
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -222,7 +222,8 @@ CheckNativeExpression(Node *node, NativeLocalSelect &state) {
@@ -250,10 +250,10 @@ index a0a5fd3..66efeed 100644
  	case T_Param: {
  		const auto &value = *reinterpret_cast<const Param *>(node);
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 9d32bb6..482ed93 100644
+index 0148f8e994f2738ea331e56eb2b17fc314946397..98642d58dc8a0346687ac4c89a639b64353ef407 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -1775,6 +1775,11 @@ TryPostgresTimestampToDuck(int64_t timestamp) {
+@@ -1777,6 +1777,11 @@ TryPostgresTimestampToDuck(int64_t timestamp) {
  	return shifted;
  }
  
@@ -265,7 +265,7 @@ index 9d32bb6..482ed93 100644
  static int64_t
  PostgresTimestampToDuck(Datum value) {
  	auto shifted = TryPostgresTimestampToDuck(DatumGetTimestamp(value));
-@@ -1972,28 +1977,26 @@ enum class LocalReadTypmod {
+@@ -1974,28 +1979,26 @@ enum class LocalReadTypmod {
  struct LocalReadTypeRule {
  	Oid oid;
  	LocalReadTypmod modifier;
@@ -308,7 +308,7 @@ index 9d32bb6..482ed93 100644
  };
  
  static bool
-@@ -2021,25 +2024,35 @@ MatchesTransportTypmod(LocalReadTypmod modifier, int32_t typmod) noexcept {
+@@ -2023,25 +2026,35 @@ MatchesTransportTypmod(LocalReadTypmod modifier, int32_t typmod) noexcept {
  }
  
  static const LocalReadTypeRule *
@@ -349,6 +349,3 @@ index 9d32bb6..482ed93 100644
  		return LogicalTypeId::INVALID;
  	}
  	// A typed numeric NULL needs a representable DECIMAL. Non-NULL input
--- 
-2.34.1
-

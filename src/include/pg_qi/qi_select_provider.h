@@ -14,7 +14,7 @@
 #define QI_SELECT_PROVIDERS_SLOT "pg_qi.select_providers.14"
 #define QI_SELECT_PROVIDER_VERSION 14U
 #define QI_SELECT_TRANSPORT_VERSION 2U
-#define QI_SELECT_PLAN_EVIDENCE_VERSION 2U
+#define QI_SELECT_PLAN_EVIDENCE_VERSION 3U
 #define QI_SELECT_PLAN_NO_PARENT ((unsigned int) -1)
 
 /*
@@ -117,6 +117,23 @@ typedef struct QiSelectRequest
     int executor_flags;
     bool formats_can_change;
 } QiSelectRequest;
+
+/* Optional diagnostic callbacks, independent of the provider/witness ABI. */
+#define QI_SELECT_STAGE_RENDEZVOUS "pg_qi.select_stage_timing.v1"
+
+typedef enum QiSelectStage
+{
+    QI_SELECT_STAGE_TRANSPORT,
+    QI_SELECT_STAGE_PROVIDER,
+    QI_SELECT_STAGE_MATERIALISE,
+    QI_SELECT_STAGE_COUNT
+} QiSelectStage;
+
+typedef struct QiSelectStageHooks
+{
+    uint64 (*clock_ns)(void);
+    void (*observe)(QiSelectStage stage, uint64 elapsed_ns);
+} QiSelectStageHooks;
 
 typedef struct QiSelectColumn
 {
@@ -240,8 +257,10 @@ typedef struct QiSelectPlanEvidence
     unsigned int node_count;
     const QiSelectSourceEvidence *sources;
     unsigned int source_count;
-    /* Normalized operator payloads and relevant provider execution state. */
+    /* Normalized operator payloads at the physical plan boundary. */
     uint64 structure;
+    /* Nonzero runtime class in this provider's exact attestation namespace. */
+    uint64 execution_class;
 } QiSelectPlanEvidence;
 
 typedef struct QiSelectProvider QiSelectProvider;

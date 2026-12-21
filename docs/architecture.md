@@ -75,7 +75,7 @@ The `qualified` mode keeps planning and execution eligibility distinct.
   scans.
 - **Prerequisites.** Delegation needs a provider that implements the provider
   interface, such as the pg_duckdb provider branch this work is developed
-  with (patches against pg_duckdb 1.2.2 in `providers/pg_duckdb`), and a site
+  with (the pinned patch series in `providers/pg_duckdb`), and a site
   module with a calibration for the exact binaries, such as
   the reference measured site in `tools/phase7/select_site`. `pg_qi` must own
   the outermost planner hook, and pg_duckdb's planner must run directly below

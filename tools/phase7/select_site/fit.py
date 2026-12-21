@@ -1,49 +1,78 @@
-"""Fit two workload windows and check them against independent pairs."""
+"""Fit instance-specific workload windows and check independent pairs."""
 import hashlib
 import json
 import sys
 from math import comb
 from pathlib import Path
 
+from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
+from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
+
+
+def workload(row):
+    observed = dict(field.split("=", 1) for field in row["witness"].split(";"))
+    return tuple(map(int, observed["workload"].split(",")))
+
+
+def numbers(values):
+    return "{" + ", ".join(f"{value}ULL" for value in values) + "}"
+
+
 root = Path(sys.argv[1])
 training_source = (root / "training-samples.json").read_bytes()
 validation_source = (root / "validation-samples.json").read_bytes()
-prior_path = root / "previous-calibration.json"
-# Without an earlier calibration on this site, the prior leaves every bound to the fitting pairs.
-neutral = {"first_row_ms": [2 ** 63, 0, 0, 0], "completion_ms": [2 ** 63, 0, 0, 0]}
-previous = (json.loads(prior_path.read_text())["profiles"] if prior_path.exists()
-            else {form: {"latency": neutral} for form in ("literal", "bind")})
 rows = json.loads(training_source)
 validation_rows = json.loads(validation_source)
+affinity = sample_affinity(rows)
+if sample_affinity(validation_rows) != affinity:
+    raise ValueError("training and validation samples use different backend CPU affinity")
+groups = measurement_groups(affinity)
+expected_groups = set(groups)
+for phase, samples in (("training", rows), ("validation", validation_rows)):
+    if {(row["instance"], row["form"], row["sessions"]) for row in samples} != expected_groups:
+        raise ValueError(f"{phase} sample groups do not match the backend CPU affinity")
 evidence = hashlib.sha256(training_source + validation_source).hexdigest()
 metrics = ("first_row_ms", "completion_ms")
 features = ("native_startup_cost", "native_total_cost", "native_rows", "provider_rows",
             "source_rows", "source_bytes", "result_bytes", "physical_operators",
             "cache_resident_ppm", "concurrent_queries", "memory_bytes", "spill_bytes",
             "provider_workers", "fetch_rows", "delivery", "invocation", "proposal_ns",
-            "native_structure", "provider_structure", "runtime_identity", "output_formats")
+            "native_structure", "provider_structure", "runtime_identity", "output_formats",
+            "provider_execution_class")
 # The fitted windows keep the site scope that the measurements ran under.
 scope = tuple(f"#define {name} " for name in
               ("SITE_MAX_CONNECTIONS", "SITE_WORK_MEM", "SITE_RLIMIT_AS", "SITE_SPILL_BYTES"))
 caps = tuple(line for line in (root / "fixture-windows.h").read_text().splitlines() if line.startswith(scope))
 assert len(caps) == len(scope), caps
 windows = []
+# Every latency the fit uses must carry the stage report of its own run.
+for row in rows + validation_rows:
+    stage_times(row)
 report = {
+    "schema": PROFILE_SCHEMA,
     "sample_sha256": evidence,
     "training_sha256": hashlib.sha256(training_source).hexdigest(),
     "validation_sha256": hashlib.sha256(validation_source).hexdigest(),
     "axes": features,
-    "profiles": {},
+    # Confirmation must use other inputs than these.
+    "calibration_inputs": sorted({row["input"] for row in rows + validation_rows}),
+    "margin_confidence": MARGIN_CONFIDENCE,
+    "windows": {},
 }
-for form in ("literal", "bind"):
-    fit = [row for row in rows if row["form"] == form]
-    validate = [row for row in validation_rows if row["form"] == form]
+if affinity is not None:
+    report["cpu_affinity"] = list(affinity)
+classes = {instance: set() for instance in INSTANCES}
+structures = {form: set() for form in FORMS}
+concurrency_axis = features.index("concurrent_queries")
+for instance, form, sessions in groups:
+    fit = [row for row in rows if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
+    validate = [row for row in validation_rows
+                if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
     validation_ids = {row["block"] for row in validate}
-    assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24
-
-    def workload(row):
-        observed = dict(field.split("=", 1) for field in row["witness"].split(";"))
-        return tuple(map(int, observed["workload"].split(",")))
+    assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24, (instance, form, sessions)
+    # The site attests the connected sessions of each request; every sample must carry its group's load.
+    assert all(workload(row)[concurrency_axis] == sessions
+               for row in fit + validate if row["lane"] == "adopt"), (instance, form, sessions)
 
     axes = [workload(row) for row in fit if row["lane"] == "adopt"]
     assert len(axes[0]) == len(features)
@@ -59,11 +88,10 @@ for form in ("literal", "bind"):
     for metric in metrics:
         native = [row[metric] * 1e6 for row in fit if row["lane"] == "native"]
         provider = [row[metric] * 1e6 for row in fit if row["lane"] == "adopt"]
-        prior = previous[form]["latency"][metric]
-        profile[metric] = [min(prior[0], int(min(native) * .90)),
-                           max(prior[1], int(max(native) * 1.3)),
+        profile[metric] = [int(min(native) * .90),
+                           int(max(native) * 1.3),
                            0,
-                           max(prior[3], int(max(provider) * 1.08 + proposal_padding_ns))]
+                           int(max(provider) * 1.08 + proposal_padding_ns)]
     misses = set()
     for row in validate:
         index = 0 if row["lane"] == "native" else 2
@@ -76,27 +104,35 @@ for form in ("literal", "bind"):
     confidence = .9
     heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
                     (1 - coverage) ** miss for miss in range(len(misses) + 1))
-    assert heldout_p < 1 - confidence, (form, misses, heldout_p)
+    assert heldout_p < 1 - confidence, (instance, form, sessions, misses, heldout_p)
     for axis in ("delivery", "invocation", "native_structure", "provider_structure",
-                 "runtime_identity", "output_formats"):
+                 "runtime_identity", "output_formats", "provider_execution_class"):
         at = features.index(axis)
-        assert lower[at] == upper[at], (form, axis)
+        assert lower[at] == upper[at], (instance, form, sessions, axis)
+    classes[instance].add(lower[features.index("provider_execution_class")])
+    structures[form].add(lower[features.index("provider_structure")])
     absolute = 30_000_000
     ppm = 50_000
     assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
-    report["profiles"][form] = {
+    # The independent pairs must show the same saving that the intervals claim.
+    heldout = {}
+    for row in validate:
+        heldout.setdefault(row["block"], {})[row["lane"]] = row
+    margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
+    assert all(confirmed(margin) for margin in margins.values()), (instance, form, sessions, margins)
+    name = f"{group_name(form, instance, sessions)}-{evidence[:16]}"
+    report["windows"][name] = {
+        "form": form, "instance": instance, "sessions": sessions,
         "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
         "heldout_blocks": sorted(validation_ids), "coverage_test_p": heldout_p, "lower": lower, "upper": upper, "latency": profile,
-        "absolute_margin_ns": absolute, "margin_ppm": ppm
+        "absolute_margin_ns": absolute, "margin_ppm": ppm, "heldout_margin": margins,
+        "stages_ms": {"training": stage_summary(fit), "validation": stage_summary(validate)},
     }
-
-    def numbers(values):
-        return "{" + ", ".join(f"{value}ULL" for value in values) + "}"
 
     windows.append(f"""
     {{
         .version = QI_BENEFIT_WORKLOAD_VERSION,
-        .evidence_id = "{form}-{evidence[:16]}",
+        .evidence_id = "{name}",
         .lower = {numbers(lower)},
         .upper = {numbers(upper)},
         .training_samples = {len(fit) // 2},
@@ -110,7 +146,14 @@ for form in ("literal", "bind"):
             .absolute_margin_ns = {absolute},
             .margin_ppm = {ppm},
         }},
+        .margin_confidence_ppm = {round(MARGIN_CONFIDENCE * 1e6)},
+        .first_row_margin = {{{margins["first_row_ms"]["pairs"]}, {margins["first_row_ms"]["wins"]}}},
+        .completion_margin = {{{margins["completion_ms"]["pairs"]}, {margins["completion_ms"]["wins"]}}},
     }}""")
+assert all(len(values) == 1 for values in classes.values()), classes
+assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes
+assert all(len(values) == 1 for values in structures.values()), structures
+
 (root / "windows.h").write_text("\n".join(caps) + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
                                 ",\n".join(windows) + "\n};\n")
 (root / "calibration.json").write_text(json.dumps(report, indent=2) + "\n")

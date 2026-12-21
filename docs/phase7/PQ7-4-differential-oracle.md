@@ -239,9 +239,10 @@ is historical reproducibility material and is not an alternative oracle.
 The output path is canonicalised to an absolute path before any evidence is
 created. Live cases cover empty and single-row results, NULL duplicates, the
 core supported scalar types, controlled execution errors and concurrent
-INSERT/UPDATE/DELETE snapshot isolation. The character-typmod case deliberately
-expects a descriptor FAIL when pg_duckdb returns metadata different from native
-PostgreSQL; detecting that difference is oracle success, not equivalence.
+INSERT/UPDATE/DELETE snapshot isolation. The character-typmod case requires
+the pinned pg_duckdb v1.2.3 to preserve native varchar and char descriptor
+metadata and row values across all three arms. The independent typmod mutation
+must still fail with a descriptor mismatch.
 
 ## Non-goals
 

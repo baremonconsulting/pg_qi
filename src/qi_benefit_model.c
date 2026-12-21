@@ -145,38 +145,91 @@ qi_benefit_model_evaluate_envelope(const QiBenefitEnvelope *envelope)
     return result;
 }
 
+/*
+ * One-sided exact binomial test of a claimed success rate: whether, at that
+ * rate, at most `failures` failures in `trials` independent trials would be
+ * less likely than the significance level that `confidence_ppm` leaves.
+ */
 static bool
-qi_window_coverage_verified(const QiBenefitWindow *window)
+qi_binomial_claim_verified(uint64_t trials, uint64_t failures, uint32_t claim_ppm, uint32_t confidence_ppm)
 {
-    uint64_t total = window->validation_samples;
-    uint64_t misses = window->validation_misses;
-    long double coverage;
+    long double success;
     long double significance;
     long double log_odds;
     long double log_term;
     long double probability = 0;
     uint64_t k;
 
-    if (total == 0 || misses > total || window->minimum_coverage_ppm < QI_BENEFIT_MIN_COVERAGE_PPM ||
-        window->minimum_coverage_ppm >= QI_BENEFIT_PPM ||
-        window->confidence_ppm < QI_BENEFIT_MIN_CONFIDENCE_PPM || window->confidence_ppm >= QI_BENEFIT_PPM ||
-        (total - misses) * QI_BENEFIT_PPM < total * window->minimum_coverage_ppm)
+    if (trials == 0 || failures > trials || claim_ppm == 0 || claim_ppm >= QI_BENEFIT_PPM ||
+        confidence_ppm >= QI_BENEFIT_PPM || (trials - failures) * QI_BENEFIT_PPM < trials * claim_ppm)
         return false;
 
-    coverage = (long double) window->minimum_coverage_ppm / QI_BENEFIT_PPM;
-    significance = (long double) (QI_BENEFIT_PPM - window->confidence_ppm) / QI_BENEFIT_PPM;
-    log_odds = logl((1 - coverage) / coverage);
-    log_term = total * logl(coverage);
-    /* One-sided exact binomial test of the claimed validation coverage. */
-    for (k = 0; k <= misses; k++)
+    success = (long double) claim_ppm / QI_BENEFIT_PPM;
+    significance = (long double) (QI_BENEFIT_PPM - confidence_ppm) / QI_BENEFIT_PPM;
+    log_odds = logl((1 - success) / success);
+    log_term = trials * logl(success);
+    for (k = 0; k <= failures; k++)
     {
         probability += expl(log_term);
         if (probability >= significance)
             return false;
-        if (k < misses)
-            log_term += logl((long double) (total - k) / (k + 1)) + log_odds;
+        if (k < failures)
+            log_term += logl((long double) (trials - k) / (k + 1)) + log_odds;
     }
     return true;
+}
+
+static bool
+qi_window_coverage_verified(const QiBenefitWindow *window)
+{
+    return window->minimum_coverage_ppm >= QI_BENEFIT_MIN_COVERAGE_PPM &&
+        window->confidence_ppm >= QI_BENEFIT_MIN_CONFIDENCE_PPM &&
+        qi_binomial_claim_verified(window->validation_samples, window->validation_misses,
+                                   window->minimum_coverage_ppm, window->confidence_ppm);
+}
+
+/*
+ * The held-out pairs of one measure confirm the margin when a one-sided exact
+ * sign test shows that more than half of such pairs win. Too few pairs to
+ * reach the confidence, or none, leave the margin unvalidated.
+ */
+static QiBenefitReason
+qi_heldout_margin(const QiBenefitHeldOut *heldout, uint32_t confidence_ppm)
+{
+    const uint32_t majority_ppm = QI_BENEFIT_PPM / 2;
+
+    if (heldout->wins > heldout->pairs)
+        return QI_BENEFIT_INPUT_INVALID;
+    if (confidence_ppm < QI_BENEFIT_MIN_MARGIN_CONFIDENCE_PPM ||
+        !qi_binomial_claim_verified(heldout->pairs, 0, majority_ppm, confidence_ppm))
+        return QI_BENEFIT_MARGIN_UNVALIDATED;
+    if (!qi_binomial_claim_verified(heldout->pairs, heldout->pairs - heldout->wins, majority_ppm, confidence_ppm))
+        return QI_BENEFIT_WITHIN_MARGIN;
+    return QI_BENEFIT_FAVOURABLE;
+}
+
+/* Every measure that the envelope compares needs its own confirmation. */
+static QiBenefitReason
+qi_window_margin_confirmed(const QiBenefitWindow *window)
+{
+    const QiBenefitHeldOut *measures[3] = {
+        &window->first_row_margin, &window->completion_margin, &window->partial_margin
+    };
+    size_t count = window->intervals.has_partial ? 3 : 2;
+    QiBenefitReason outcome = QI_BENEFIT_FAVOURABLE;
+    size_t i;
+
+    for (i = 0; i < count; i++)
+    {
+        QiBenefitReason reason = qi_heldout_margin(measures[i], window->margin_confidence_ppm);
+
+        if (reason == QI_BENEFIT_INPUT_INVALID)
+            return reason;
+        if (reason == QI_BENEFIT_MARGIN_UNVALIDATED ||
+            (reason == QI_BENEFIT_WITHIN_MARGIN && outcome == QI_BENEFIT_FAVOURABLE))
+            outcome = reason;
+    }
+    return outcome;
 }
 
 static bool
@@ -197,6 +250,8 @@ qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int w
 {
     const QiBenefitWindow *matched = NULL;
     QiBenefitEnvelope intervals;
+    QiBenefitResult result;
+    QiBenefitReason margin;
     unsigned int i;
 
     *evidence = NULL;
@@ -204,6 +259,7 @@ qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int w
         workload->axis[QI_BENEFIT_CONCURRENT_QUERIES] == 0 ||
         workload->axis[QI_BENEFIT_NATIVE_STRUCTURE] == 0 ||
         workload->axis[QI_BENEFIT_PROVIDER_STRUCTURE] == 0 ||
+        workload->axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] == 0 ||
         workload->axis[QI_BENEFIT_RUNTIME_IDENTITY] == 0 ||
         workload->axis[QI_BENEFIT_CACHE_RESIDENT_PPM] > QI_BENEFIT_PPM)
         return qi_unknown(QI_BENEFIT_INPUT_INVALID);
@@ -220,7 +276,7 @@ qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int w
             !qi_window_coverage_verified(window))
             continue;
         if (matched != NULL)
-            return qi_unknown(QI_BENEFIT_PROFILE_UNKNOWN);
+            return qi_unknown(QI_BENEFIT_PROFILE_AMBIGUOUS);
         matched = window;
     }
     if (matched == NULL)
@@ -230,7 +286,14 @@ qi_benefit_model_evaluate_windows(const QiBenefitWindow *windows, unsigned int w
     intervals.calibrated = true;
     intervals.stats_confident = workload->stats_confident;
     intervals.limits_verified = workload->limits_verified;
-    return qi_benefit_model_evaluate_envelope(&intervals);
+    result = qi_benefit_model_evaluate_envelope(&intervals);
+    if (result.state != QI_BENEFIT_PASS)
+        return result;
+    /* Intervals alone are fitted on the training pairs; the saving must also hold on independent pairs. */
+    margin = qi_window_margin_confirmed(matched);
+    if (margin != QI_BENEFIT_FAVOURABLE)
+        return qi_computed_unknown(result, margin);
+    return result;
 }
 
 QiBenefitResult
@@ -329,6 +392,8 @@ qi_benefit_reason_name(QiBenefitReason reason)
         case QI_BENEFIT_UNFAVOURABLE: return "unfavourable";
         case QI_BENEFIT_SPILL_ESTIMATE_UNKNOWN: return "spill_estimate_unknown";
         case QI_BENEFIT_SPILL_RESOURCES_UNVERIFIED: return "spill_resources_unverified";
+        case QI_BENEFIT_MARGIN_UNVALIDATED: return "margin_unvalidated";
+        case QI_BENEFIT_PROFILE_AMBIGUOUS: return "profile_ambiguous";
     }
     return "invalid";
 }

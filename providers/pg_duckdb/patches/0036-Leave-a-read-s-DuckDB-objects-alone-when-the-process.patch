@@ -1,8 +1,8 @@
-From a31f56ef4aa55763e9eff588bbce1202025c1726 Mon Sep 17 00:00:00 2001
+From 5ce03a7626498903ddf88b1c0527a9a930668087 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 12:29:17 +0000
-Subject: [PATCH 37/41] Leave a read's DuckDB objects alone when the process
- exits inside DuckDB
+Subject: [PATCH] Leave a read's DuckDB objects alone when the process exits
+ inside DuckDB
 
 DuckDB holds a read's client context lock while it runs the read's
 pipeline, and the PostgreSQL scan in that pipeline can end the process
@@ -20,10 +20,10 @@ array, instead of destroying it, and the stream's peak is not read.
  1 file changed, 42 insertions(+), 2 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 540faeb..c06e725 100644
+index 081ee57188e08275c0c9413b171608cc79a20659..2eb9b4082f7033ab0e3216fccbd91665640015e3 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -75,6 +75,7 @@ extern "C" {
+@@ -76,6 +76,7 @@ extern "C" {
  #include "pgduckdb/pgduckdb_ruleutils.h"
  #include "pgduckdb/qi_select_provider.h"
  #if PG_VERSION_NUM >= 170000
@@ -31,7 +31,7 @@ index 540faeb..c06e725 100644
  #include "storage/proc.h"
  #endif
  #include "storage/bufmgr.h"
-@@ -159,6 +160,32 @@ struct LocalReadInterruptHoldoff {
+@@ -160,6 +161,32 @@ struct LocalReadInterruptHoldoff {
  	const PgInterruptHoldoffState previous {};
  };
  
@@ -64,7 +64,7 @@ index 540faeb..c06e725 100644
  bool
  LocalReadInterruptPending() {
  #if PG_VERSION_NUM >= 170000
-@@ -1593,7 +1620,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1597,7 +1624,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  			bool finished = false;
  			while (!LocalReadInterruptPending()) {
  				ServiceLocalReadSignals();
@@ -76,7 +76,7 @@ index 540faeb..c06e725 100644
  				if (duckdb::IsTerminal(state)) {
  					finished = state == duckdb::QueryResultState::FINISHED;
  					break;
-@@ -1722,6 +1752,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+@@ -1726,6 +1756,7 @@ Next(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
  		if (cursor->stream) {
  			LocalReadScanScope scope(*cursor);
  			try {
@@ -84,7 +84,7 @@ index 540faeb..c06e725 100644
  				cursor->chunk = cursor->stream->Fetch();
  			} catch (const duckdb::InterruptException &) {
  				if (!LocalReadInterruptPending()) {
-@@ -1777,6 +1808,15 @@ NextFromPostgres(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
+@@ -1781,6 +1812,15 @@ NextFromPostgres(PgDuckdbLocalReadCursor *cursor, TupleTableSlot *slot) {
  
  static void
  Close(PgDuckdbLocalReadCursor *cursor) noexcept {
@@ -100,7 +100,7 @@ index 540faeb..c06e725 100644
  	if (cursor->stream) {
  		LocalReadScanScope scope(*cursor);
  		delete cursor;
-@@ -2534,7 +2574,7 @@ NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
+@@ -2538,7 +2578,7 @@ NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
  static void
  CloseQualified(void *cursor) {
  	auto *local = static_cast<PgDuckdbLocalReadCursor *>(cursor);
@@ -109,6 +109,3 @@ index 540faeb..c06e725 100644
  		const uint64 peak = local->stream_buffer->PeakStreamingBytes();
  		ereport(peak > local->declared_stream_peak_bytes ? WARNING : DEBUG1,
  		        (errmsg_internal("pg_duckdb local stream buffered peak=%llu declared=%llu",
--- 
-2.34.1
-

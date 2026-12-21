@@ -47,3 +47,5 @@ CREATE FUNCTION test_benefit_contract() RETURNS boolean
 AS 'MODULE_PATHNAME', 'qi_test_benefit_contract' LANGUAGE C VOLATILE STRICT PARALLEL UNSAFE;
 CREATE FUNCTION test_lifecycle_contract() RETURNS boolean
 AS 'MODULE_PATHNAME', 'qi_test_lifecycle_contract' LANGUAGE C VOLATILE STRICT PARALLEL UNSAFE;
+CREATE FUNCTION test_lifecycle_fingerprint_permille() RETURNS integer
+AS 'MODULE_PATHNAME', 'qi_test_lifecycle_fingerprint_permille' LANGUAGE C VOLATILE STRICT PARALLEL UNSAFE;

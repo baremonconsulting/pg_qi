@@ -9,15 +9,15 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import CONFIRMATION_VALUES, FORMS, LANES, confirmation_plan, plan_pairs
+from measurement_plan import (CONFIRMATION_VALUES, LANES, backend_affinity, calibration_affinity,
+                              instance_confirmation_plan, instance_plan, measurement_groups)
+from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
-AGGREGATES = {
-    "count": "count(*)",
-    "distinct": "count(DISTINCT metric), count(DISTINCT key_id)",
-    "triple": "count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag)",
-}
-aggregate = AGGREGATES[sys.argv[2]] if len(sys.argv) > 2 else AGGREGATES["distinct"]
+if len(sys.argv) < 3 or sys.argv[2] != "triple":
+    sys.exit("measure.py measures only the triple aggregate over comparison_heap, as run.sh asks")
+aggregate = ("count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), "
+             "count(DISTINCT af), count(DISTINCT ag)")
 AMOUNT = b"0.99999999999999999999999999999999999999"
 SUBJECT = f"SELECT {aggregate}, {AMOUNT.decode()}::numeric AS amount FROM comparison_heap WHERE id >= "
 
@@ -33,7 +33,7 @@ def choose_lane(wire, lane):
     query(wire, "SET pg_qi.routing_mode = " + ("qualified" if lane == "adopt" else "off"))
 
 
-def run(wire, form, lane, value):
+def run(wire, form, lane, value, allow_native=False):
     choose_lane(wire, lane)
     if form == "literal":
         request = sql(SUBJECT + str(value))
@@ -58,14 +58,17 @@ def run(wire, form, lane, value):
             assert payload == b"I"
             break
     assert rows is not None
+    # The stage report of this run, read before any other statement replaces it.
+    stages = one_value(wire, "SHOW pg_qi.select_stage_timings").decode()
     cache_ppm = None
     witness = "PostgreSQL with routing disabled"
     if lane == "adopt":
         witness = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
-        assert "engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1" in witness, witness
-        assert ";workload=" in witness, witness
-        cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
-        assert cache_ppm >= 900000, cache_ppm
+        if not (allow_native and "engine=postgresql" in witness):
+            assert "engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1" in witness, witness
+            assert ";workload=" in witness, witness
+            cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
+            assert cache_ppm >= 900000, cache_ppm
     return {
         "cache_ppm": cache_ppm,
         "input": value,
@@ -75,7 +78,28 @@ def run(wire, form, lane, value):
         "first_row_ms": (first - start) / 1e6,
         "completion_ms": (finish - start) / 1e6,
         "witness": witness,
+        "stages": stages,
     }
+
+
+def condition_instance(wire, instance, form, lane, value):
+    if instance == "fresh":
+        return None
+    if instance == "reused":
+        return run(wire, form, lane, value)["witness"]
+    # A different budget creates a private instance before the primary scope is restored.
+    budget = int(one_value(wire, "SHOW duckdb.max_memory").removesuffix(b"MB"))
+    assert budget > 1
+    query(wire, f"SET duckdb.max_memory = {budget - 1}")
+    staged = run(wire, form, lane, value, allow_native=True)
+    query(wire, f"SET duckdb.max_memory = {budget}")
+    return staged["witness"]
+
+
+# Position of the concurrency axis in a receipt's workload, as in QiBenefitWorkloadAxis.
+CONCURRENT_QUERIES = 9
+# The native analytic read that the other sessions of a multi-session block run in a loop.
+BACKGROUND_INPUT = 190001
 
 
 directory = Path(sys.argv[1])
@@ -83,22 +107,33 @@ data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
 page_buffer = bytearray(4 * 1024 * 1024)
 
-if len(sys.argv) > 3 and sys.argv[3] == "confirmation":
+confirmation = len(sys.argv) > 3 and sys.argv[3] == "confirmation"
+if confirmation:
     values = CONFIRMATION_VALUES
-    plan = confirmation_plan()
 else:
     # Training and validation share these thresholds.
     values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
-    plan = plan_pairs(values, int(os.getenv("PGQI_MEASURE_REPEATS", "11")),
-                      random.Random(int(os.getenv("PGQI_MEASURE_SEED", "451016"))))
+    # run-all.sh sets each phase's repeat count and seed (fit-protocol.txt); there is no default.
+    for required in ("PGQI_MEASURE_REPEATS", "PGQI_MEASURE_SEED"):
+        if required not in os.environ:
+            sys.exit(f"{required} is required: run-all.sh sets it for each phase")
+    repeats = int(os.environ["PGQI_MEASURE_REPEATS"])
+    randomizer = random.Random(int(os.environ["PGQI_MEASURE_SEED"]))
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
-    "default_transaction_read_only=on", "duckdb.force_execution=off"
+    "default_transaction_read_only=on", "duckdb.force_execution=off",
+    # Each lane reports the stages of its run (PQ-84), so the compared latency shows what it contains.
+    "pg_qi.measure_select_stages=on"
 )
 name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
 
 with connect(directory / "socket") as wire:
+    affinity = backend_affinity(wire)
+    if confirmation:
+        calibration = json.loads((directory / "calibration.json").read_text())
+        if calibration_affinity(calibration) != affinity:
+            raise RuntimeError("confirmation backend CPU affinity differs from calibration")
     for setting in settings:
         query(wire, "SET " + setting)
     paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
@@ -107,27 +142,44 @@ with connect(directory / "socket") as wire:
     reference = {value: native_plan(wire, value) for value in values}
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
-for block, (form, value, lanes) in enumerate(plan):
+affinity_set = set(affinity)
+plan = instance_confirmation_plan(affinity) if confirmation else instance_plan(values, repeats, randomizer, affinity)
+for block, (instance, form, sessions, value, lanes) in enumerate(plan):
     measurements = []
-    for lane in lanes:
-        # Hold the OS cache cohort constant while initialising a fresh backend.
-        for path in files:
-            with path.open("rb", buffering=0) as source:
-                while source.readinto(page_buffer):
-                    pass
-        with connect(directory / "socket") as wire:
-            for setting in settings:
-                query(wire, "SET " + setting)
-            parse_ms = None
-            if form == "bind":
-                # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
-                choose_lane(wire, lane)
-                start = perf_counter_ns()
-                checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
-                parse_ms = (perf_counter_ns() - start) / 1e6
-            sample = run(wire, form, lane, value)
-            sample["parse_ms"] = parse_ms
-            measurements.append(sample)
+    with Background(directory / "socket", settings, SUBJECT + str(BACKGROUND_INPUT), sessions - 1) as load:
+        if any(os.sched_getaffinity(pid) != affinity_set for pid in load.pids):
+            raise RuntimeError("background PostgreSQL backend CPU affinity differs from the measurement plan")
+        for lane in lanes:
+            # Hold the OS cache cohort constant while initialising a fresh backend.
+            for path in files:
+                with path.open("rb", buffering=0) as source:
+                    while source.readinto(page_buffer):
+                        pass
+            with connect(directory / "socket") as wire:
+                observed_affinity = backend_affinity(wire)
+                if observed_affinity != affinity:
+                    raise RuntimeError("measured PostgreSQL backend CPU affinity differs from the measurement plan")
+                for setting in settings:
+                    query(wire, "SET " + setting)
+                parse_ms = None
+                if form == "bind":
+                    # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
+                    choose_lane(wire, lane)
+                    start = perf_counter_ns()
+                    checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
+                    parse_ms = (perf_counter_ns() - start) / 1e6
+                await_sessions(wire, sessions)
+                conditioning = condition_instance(wire, instance, form, lane, value)
+                sample = run(wire, form, lane, value)
+                sample["parse_ms"] = parse_ms
+                sample["instance"] = instance
+                sample["sessions"] = sessions
+                sample["conditioning"] = conditioning
+                sample["cpu_affinity"] = list(observed_affinity)
+                if lane == "adopt":
+                    observed = dict(field.split("=", 1) for field in sample["witness"].split(";"))
+                    assert int(observed["workload"].split(",")[CONCURRENT_QUERIES]) == sessions, sample["witness"]
+                measurements.append(sample)
     assert len({tuple(sample["result"]) for sample in measurements}) == 1, measurements
     for sample in measurements:
         sample["block"] = block
@@ -136,9 +188,10 @@ for block, (form, value, lanes) in enumerate(plan):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for form in FORMS:
+for instance, form, sessions in measurement_groups(affinity):
     for lane in LANES:
-        subset = [sample for sample in samples if sample["form"] == form and sample["lane"] == lane]
-        print(form, lane, len(subset),
+        subset = [row for row in samples
+                  if (row["instance"], row["form"], row["sessions"], row["lane"]) == (instance, form, sessions, lane)]
+        print(instance, form, f"{sessions}s", lane, len(subset),
               f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
               f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)

@@ -1,7 +1,7 @@
-From 45c5fe355f94bb31c3c1a7c189620bba1d2b7a19 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 1dc82818d4a051b24e33b3a80b32e725d059e10e Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:06:56 +0000
-Subject: [PATCH 11/41] Report candidate work and keep command snapshots across
+Subject: [PATCH] Report candidate work and keep command snapshots across
  autocommit Bind
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 11/41] Report candidate work and keep command snapshots across
  3 files changed, 62 insertions(+), 13 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index e869553..52cbba0 100644
+index e869553e726759a794cf3a54141cb59e90456f2c..52cbba0cd59e27776f15481ad061ef43225818b0 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,8 @@
@@ -58,7 +58,7 @@ index e869553..52cbba0 100644
  
  typedef struct QiSelectProviderReceipt
 diff --git a/include/pgduckdb/utility/cpp_wrapper.hpp b/include/pgduckdb/utility/cpp_wrapper.hpp
-index 5c8e8ad..e40bf78 100644
+index eb3011716ba7b6e06b9a8f6f20451e5013121616..8003f55d808794984d96ab874240d5a4d353d4f4 100644
 --- a/include/pgduckdb/utility/cpp_wrapper.hpp
 +++ b/include/pgduckdb/utility/cpp_wrapper.hpp
 @@ -1,5 +1,7 @@
@@ -90,7 +90,7 @@ index 5c8e8ad..e40bf78 100644
  	const auto &info = error.ExtraInfo();
  	const auto state = info.find(pg::SQLSTATE_FIELD);
  	if (error.Type() != duckdb::ExceptionType::EXECUTOR || state == info.end() ||
-@@ -42,6 +58,11 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
+@@ -45,6 +61,11 @@ __CPPFunctionGuard__(const char *func_name, const char *file_name, int line, Fun
  		return func(args...);
  	} catch (duckdb::Exception &ex) {
  		record_error(duckdb::ErrorData(ex.what()));
@@ -103,7 +103,7 @@ index 5c8e8ad..e40bf78 100644
  		const auto msg = ex.what();
  		if (msg[0] == '{') {
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 19ffbee..4f41850 100644
+index 19ffbeeeaabf6e1465d4cee3aa361873a9282ced..4f41850322f93a7c5f98320cbdd3b85cce50cf4b 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -108,6 +108,7 @@ struct LocalReadTransportProof {
@@ -242,6 +242,3 @@ index 19ffbee..4f41850 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

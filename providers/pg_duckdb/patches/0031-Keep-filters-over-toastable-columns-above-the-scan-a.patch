@@ -1,8 +1,8 @@
-From ba4b2c1a0d635625ca210185b016dee34e339bcb Mon Sep 17 00:00:00 2001
+From 12617af2799972a775f03ac97f90754c4861ccfc Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 22:58:56 +0000
-Subject: [PATCH 32/41] Keep filters over toastable columns above the scan and
- serve signals between ranges
+Subject: [PATCH] Keep filters over toastable columns above the scan and serve
+ signals between ranges
 
 DuckDB pushed a filter on a text column into the local read's PostgreSQL
 scan, where it ran as a qual. Reading a damaged compressed or out-of-line
@@ -25,7 +25,7 @@ serves them at each page. The attestation becomes pg_duckdb.local_select.32.
  4 files changed, 24 insertions(+), 3 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index 4792dc9..b592b3a 100644
+index 4792dc92030099361c6a110c960c9b7d358cffcd..b592b3ac34b1415bd14a894f299f4c03583c25c5 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -31,6 +31,11 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
@@ -41,10 +41,10 @@ index 4792dc9..b592b3a 100644
  // compressed data or an unreadable out-of-line value, and the failure left no PostgreSQL resources behind. A
  // materialising read can then return to PostgreSQL before it exposes any row.
 diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
-index 53ef282..4be2364 100644
+index f2ecaea62d52ea75869e986b45e9fc24b4f26207..09c4accd0bb5f7976927bd75c41298cc3e9958bb 100644
 --- a/src/catalog/pgduckdb_table.cpp
 +++ b/src/catalog/pgduckdb_table.cpp
-@@ -71,6 +71,7 @@ PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_pt
+@@ -81,6 +81,7 @@ PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_pt
  		scan.filter_pushdown = local->HasLocalPushdown();
  		scan.filter_prune = false;
  		scan.pushdown_expression = nullptr;
@@ -53,10 +53,10 @@ index 53ef282..4be2364 100644
  	}
  	return scan;
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index de4a7da..96fcf68 100644
+index 0cf28ae0b7602f9e2294829e72a9a9310793c8d1..eb77111e1fd135d2c1347c6be668ef2fd4d833d4 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
-@@ -180,13 +180,26 @@ CheckLocalReadSignals() {
+@@ -181,13 +181,26 @@ CheckLocalReadSignals() {
  	PG_END_TRY();
  }
  
@@ -83,8 +83,8 @@ index de4a7da..96fcf68 100644
 +
  duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
  InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input) {
- 	auto local_read = context.registered_state->Get<LocalReadPreviewContext>(LOCAL_READ_PREVIEW_CONTEXT);
-@@ -2538,7 +2551,7 @@ QualifiedReadProvider() {
+ 	if (!MainThreadDispatcher::IsMainThread()) {
+@@ -2542,7 +2555,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -94,10 +94,10 @@ index de4a7da..96fcf68 100644
  	    engine_scans,
  	};
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index a31ce7e..6e168bd 100644
+index e5fe28aa242dfb3065127f74342a81dd6b53871a..7ebe2314cbe704d7136974fcb7fe45cfc0b4d7d8 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -483,10 +483,12 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+@@ -560,10 +560,12 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
  		if (next_bound_block == bound_blocks) {
  			return ExecClearTuple(slot);
  		}
@@ -111,6 +111,3 @@ index a31ce7e..6e168bd 100644
  		const auto count = Min(bound_blocks - next_bound_block, blocks_per_range);
  		ExecReScan(table_scan_planstate);
  		heap_setscanlimits(descriptor, next_bound_block, count);
--- 
-2.34.1
-

@@ -1,8 +1,8 @@
-From aa8e87602b5ea40cc4cd3ccf63bdd4c722811b0a Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 601b277e9aefdf1e6c11e5b8049e08bd51aa1bec Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:15:39 +0000
-Subject: [PATCH 12/41] Prove visible ordering and read-only repeatable
- snapshots for local SELECTs
+Subject: [PATCH] Prove visible ordering and read-only repeatable snapshots for
+ local SELECTs
 
 ---
  .../pgduckdb/pgduckdb_local_select_proof.hpp  |  13 +++
@@ -11,7 +11,7 @@ Subject: [PATCH 12/41] Prove visible ordering and read-only repeatable
  3 files changed, 104 insertions(+), 13 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
-index fdb185e..cf43305 100644
+index fdb185e0897a525d0611440a07604e87b800ffaf..cf43305e5a059d3ee451994e026f869c45552db1 100644
 --- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
 +++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 @@ -23,6 +23,18 @@ struct LocalCountOutput {
@@ -42,7 +42,7 @@ index fdb185e..cf43305 100644
  };
  
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 4f41850..66a3635 100644
+index 4f41850322f93a7c5f98320cbdd3b85cce50cf4b..66a3635e5b4c6cb963c8899b47af42617b153bea 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -1051,7 +1051,7 @@ Adopt(Query *query, const List *values, Oid relation, Snapshot snapshot, LocalRe
@@ -64,7 +64,7 @@ index 4f41850..66a3635 100644
  	};
  	return provider;
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
-index fce065b..a47c8df 100644
+index fce065b1a0a00c67f745336861dfa575ee8ea75e..a47c8dfbcf5e650e9c12fe7d913fc8e0ead5844d 100644
 --- a/src/pgduckdb_local_select_proof.cpp
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -6,6 +6,7 @@
@@ -256,6 +256,3 @@ index fce065b..a47c8df 100644
  	result.scalar = output.scalar;
  	return true;
  }
--- 
-2.34.1
-

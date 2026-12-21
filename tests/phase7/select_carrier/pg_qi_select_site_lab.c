@@ -94,6 +94,10 @@ static bool benefit_veto;
 static bool cache_uncovered;
 static bool runtime_changed;
 static bool stats_unconfident;
+/* Held-out completion pairs of every fixture window, and whether the two windows overlap. */
+static int heldout_pairs = 64;
+static int heldout_wins = 64;
+static bool overlapping_windows;
 static bool shared_capacity;
 static char *expected_structure;
 static char *expected_provider_structure;
@@ -409,7 +413,10 @@ observe(void *lease, const QiSelectCandidate *candidate, const QiBenefitWorkload
         if (*expected_provider_structure != '\0')
             window->lower[QI_BENEFIT_PROVIDER_STRUCTURE] = window->upper[QI_BENEFIT_PROVIDER_STRUCTURE] =
                 strtoull(expected_provider_structure, NULL, 10);
+        window->completion_margin = (QiBenefitHeldOut) {(uint32_t) heldout_pairs, (uint32_t) heldout_wins};
     }
+    fixture_windows[1].lower[QI_BENEFIT_CONCURRENT_QUERIES] = fixture_windows[1].upper[QI_BENEFIT_CONCURRENT_QUERIES] =
+        overlapping_windows ? 1 : 2;
     predicted = true;
     *runtime = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache_uncovered ? 710000 : 990000,
@@ -611,7 +618,7 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     plan_evidence = (QiSelectPlanEvidence) {
         QI_SELECT_PLAN_EVIDENCE_VERSION, plan, alternate_provider.build, alternate_provider.attestation,
         nodes, node_count, alternate_missing_source_value ? &source : NULL,
-        alternate_missing_source_value ? 1 : 0, 1};
+        alternate_missing_source_value ? 1 : 0, 1, 1};
     candidate = (QiSelectCandidate) {
         .request = request, .provider = &alternate_provider, .plan_token = plan, .plan_fingerprint = 1,
         .proofs = QI_SELECT_REQUIRED_PROOFS,
@@ -886,6 +893,11 @@ fixture_window(const char *name, unsigned int load, QiBenefitLatencyBounds bound
             .first_row = bounds, .completion = bounds, .partial = bounds, .has_partial = true,
             .absolute_margin_ns = 50000000, .margin_ppm = 200000,
         },
+        /* Synthetic held-out pairs, all of which met the saving. */
+        .margin_confidence_ppm = 950000,
+        .first_row_margin = {64, 64},
+        .completion_margin = {64, 64},
+        .partial_margin = {64, 64},
     };
 
     for (unsigned int i = 0; i < QI_BENEFIT_AXIS_COUNT; i++)
@@ -1007,6 +1019,12 @@ _PG_init(void)
     DefineCustomBoolVariable("qi_select_test.cache_uncovered", NULL, NULL, &cache_uncovered,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.stats_unconfident", NULL, NULL, &stats_unconfident,
+                             false, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.heldout_pairs", NULL, NULL, &heldout_pairs,
+                            64, 0, 64, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.heldout_wins", NULL, NULL, &heldout_wins,
+                            64, 0, 64, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomBoolVariable("qi_select_test.overlapping_windows", NULL, NULL, &overlapping_windows,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.runtime_changed", NULL, NULL, &runtime_changed,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);

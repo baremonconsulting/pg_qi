@@ -1,8 +1,8 @@
-From ad00e74439304c65a152f9889ec5a5431a214ce4 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From dcb8113e2445d5b580c8aff894a22f93046c422a Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:27:53 +0000
-Subject: [PATCH 13/41] Attest physical plan sources and check live provider
- resource ceilings
+Subject: [PATCH] Attest physical plan sources and check live provider resource
+ ceilings
 
 ---
  include/pgduckdb/qi_select_provider.h |  39 +++++-
@@ -10,7 +10,7 @@ Subject: [PATCH 13/41] Attest physical plan sources and check live provider
  2 files changed, 180 insertions(+), 40 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 52cbba0..137c4c1 100644
+index 52cbba0cd59e27776f15481ad061ef43225818b0..137c4c1c076a6b992da66d86f7800137774d6bf1 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,9 +11,11 @@
@@ -75,7 +75,7 @@ index 52cbba0..137c4c1 100644
  
  typedef struct QiSelectProviderReceipt
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 66a3635..064b7c1 100644
+index 66a3635e5b4c6cb963c8899b47af42617b153bea..064b7c1dc4d7c09ac39b17049c7d97d9c9b95bd3 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -22,8 +22,11 @@
@@ -391,6 +391,3 @@ index 66a3635..064b7c1 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

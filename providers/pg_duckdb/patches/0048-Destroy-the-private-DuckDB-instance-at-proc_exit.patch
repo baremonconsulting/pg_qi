@@ -1,0 +1,61 @@
+From b07691195b79255fe8f80523704f0d4a9f6f5259 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Thu, 3 Dec 2026 19:01:25 +0000
+Subject: [PATCH] Destroy the private DuckDB instance at proc_exit
+
+DuckDB's BlockAllocator destructor binds the thread's allocator state to the
+allocator it destroys. Replacing the private instance during a session leaves
+that state bound to the replaced instance. exit() runs the state's thread_local
+destructor before the static destructors, so destroying the last private
+instance from its static destructor reused the destroyed state and released
+the replaced instance's alive token a second time, which corrupted the heap.
+
+Destroy the instance in an on_proc_exit callback instead, while the thread's
+state still exists. An exit that interrupted a DuckDB call keeps the instance,
+like the read's other objects.
+---
+ src/pgduckdb_local_read.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index be36a19afe0bbf21e12fa556c99dc185b46e7a28..26c6b0f5819a035872897cf154a7d2412ffa26df 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -1380,10 +1380,26 @@ CanInitializeLocalRead() {
+ 	return IsExtensionRegistered() && IsDuckdbExecutionAllowedFromCache();
+ }
+ 
++// DuckDB's BlockAllocator destructor binds the thread's allocator state to the allocator it destroys. After the
++// private instance is replaced, that state belongs to the replaced instance, and exit() runs its thread_local
++// destructor before the static destructors. Destroying the last instance from a static destructor would then reuse
++// the destroyed state and release a reference it no longer holds. The instance is destroyed at proc_exit instead,
++// unless the exit interrupted a DuckDB call, whose objects are kept until the process ends.
++static void
++ReleaseLocalReadDatabase(int, Datum arg) {
++	auto &local = *reinterpret_cast<duckdb::unique_ptr<duckdb::DuckDB> *>(DatumGetPointer(arg));
++	if (LocalReadExitInsideDuckdb()) {
++		(void)local.release();
++		return;
++	}
++	local.reset();
++}
++
+ static duckdb::DuckDB *
+ LocalReadColdDatabase(LocalReadStartup &startup) {
+ 	static duckdb::unique_ptr<duckdb::DuckDB> local;
+ 	static int memory_mb = 0;
++	static bool released_at_exit = false;
+ 
+ 	if (duckdb_maximum_memory <= 0) {
+ 		return nullptr;
+@@ -1392,6 +1408,10 @@ LocalReadColdDatabase(LocalReadStartup &startup) {
+ 		startup = LocalReadStartup::PRIVATE_REUSED;
+ 		return local.get();
+ 	}
++	if (!released_at_exit) {
++		PostgresFunctionGuard(::on_proc_exit, ReleaseLocalReadDatabase, PointerGetDatum(&local));
++		released_at_exit = true;
++	}
+ 	// This instance owns only an in-memory PostgreSQL catalog attachment.
+ 	// Initialization has no external loaders, secrets or writable temp files.
+ 	ThreadSignalBlockGuard signals;

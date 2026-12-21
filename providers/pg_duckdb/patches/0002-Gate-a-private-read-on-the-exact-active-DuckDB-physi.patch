@@ -1,8 +1,7 @@
-From 57b360011d39df429ffc6bac31d426e960ff9874 Mon Sep 17 00:00:00 2001
-From: Codex <codex@localhost>
+From cc65368881f817fc6511137cb3ccecda54b1bbae Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 18:55:10 +0000
-Subject: [PATCH 02/41] Gate a private read on the exact active DuckDB physical
- plan
+Subject: [PATCH] Gate a private read on the exact active DuckDB physical plan
 
 ---
  include/pgduckdb/pgduckdb_local_read.h        |  24 +-
@@ -20,7 +19,7 @@ Subject: [PATCH 02/41] Gate a private read on the exact active DuckDB physical
  12 files changed, 412 insertions(+), 53 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index 0b55b9b..c4c536a 100644
+index 0b55b9b86fef0b644f4c8db377859001e961dbdf..c4c536a858f72960bd58c144764227743ce24173 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -2,9 +2,10 @@
@@ -73,7 +72,7 @@ index 0b55b9b..c4c536a 100644
  
  extern void RegisterPgDuckdbLocalReadProbe(void);
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index fe88a68..bc54b3d 100644
+index fe88a6895419ae970c2095f9029d95de898f8934..bc54b3d98d5fc4b8d85e7b626dce6c643cf09de5 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -1,12 +1,26 @@
@@ -105,7 +104,7 @@ index fe88a68..bc54b3d 100644
 +
  } // namespace pgduckdb
 diff --git a/include/pgduckdb/pgduckdb_metadata_cache.hpp b/include/pgduckdb/pgduckdb_metadata_cache.hpp
-index fbfc6af..248d366 100644
+index fbfc6af2819af2c8977e340e672ae860be306364..248d3664db34773db6f73a28724727828647f5ba 100644
 --- a/include/pgduckdb/pgduckdb_metadata_cache.hpp
 +++ b/include/pgduckdb/pgduckdb_metadata_cache.hpp
 @@ -25,5 +25,6 @@ bool IsDuckdbTable(Relation relation);
@@ -116,7 +115,7 @@ index fbfc6af..248d366 100644
  void RequireDuckdbExecution();
  } // namespace pgduckdb
 diff --git a/include/pgduckdb/pgduckdb_userdata_cache.hpp b/include/pgduckdb/pgduckdb_userdata_cache.hpp
-index bcc21e2..79c1f19 100644
+index bcc21e2dd31f51552763eff6497f9152e7213602..79c1f193d5d93c8c3b47a1aa652bc69474f48691 100644
 --- a/include/pgduckdb/pgduckdb_userdata_cache.hpp
 +++ b/include/pgduckdb/pgduckdb_userdata_cache.hpp
 @@ -5,6 +5,7 @@
@@ -128,7 +127,7 @@ index bcc21e2..79c1f19 100644
  char *MotherDuckPostgresUserName();
  void InvalidateUserDataCache();
 diff --git a/include/pgduckdb/scan/postgres_scan.hpp b/include/pgduckdb/scan/postgres_scan.hpp
-index ad85a3b..11ae078 100644
+index f44530091d36e0264a0d991a4211fe63f5fbc259..70cdcc8b18c1e2cc7e1fec8a6a575bec4a03f9eb 100644
 --- a/include/pgduckdb/scan/postgres_scan.hpp
 +++ b/include/pgduckdb/scan/postgres_scan.hpp
 @@ -16,7 +16,8 @@ namespace pgduckdb {
@@ -142,32 +141,32 @@ index ad85a3b..11ae078 100644
  	idx_t
  	MaxThreads() const override {
 diff --git a/include/pgduckdb/scan/postgres_table_reader.hpp b/include/pgduckdb/scan/postgres_table_reader.hpp
-index b1cfdfe..0197292 100644
+index 161bbd4683dd485c97d2560a9033f8169911f483..f06bff1b7faf5fb97092ca829c3c22945760c7e8 100644
 --- a/include/pgduckdb/scan/postgres_table_reader.hpp
 +++ b/include/pgduckdb/scan/postgres_table_reader.hpp
-@@ -13,7 +13,7 @@ public:
+@@ -69,7 +69,7 @@ public:
  	PostgresTableReader();
  	~PostgresTableReader();
  	TupleTableSlot *GetNextTuple();
--	void Init(const char *table_scan_query, bool count_tuples_only);
-+	void Init(const char *table_scan_query, bool count_tuples_only, Oid expected_relation);
- 	void Cleanup();
- 	bool GetNextMinimalWorkerTuple(std::vector<uint8_t> &minimal_tuple_buffer);
- 	TupleTableSlot *InitTupleSlot();
-@@ -26,7 +26,7 @@ private:
+-	void Init(std::string table_scan_query, bool count_tuples_only);
++	void Init(std::string table_scan_query, bool count_tuples_only, Oid expected_relation);
+ 	void Cleanup(bool query_failed = false);
+ 	void CleanupIfNeeded(bool query_failed = false) noexcept;
+ 	bool GetNextWorkerBatch(ByteBuffer &batches, std::vector<size_t> &batch_offsets);
+@@ -88,7 +88,7 @@ private:
  	PostgresTableReader(const PostgresTableReader &) = delete;
  	PostgresTableReader &operator=(const PostgresTableReader &) = delete;
  
--	void InitUnsafe(const char *table_scan_query, bool count_tuples_only);
-+	void InitUnsafe(const char *table_scan_query, bool count_tuples_only, Oid expected_relation);
+-	void InitUnsafe(bool count_tuples_only);
++	void InitUnsafe(bool count_tuples_only, Oid expected_relation);
  	void InitRunWithParallelScan(PlannedStmt *, bool);
  	void CleanupUnsafe();
  	void FinishCleanupUnsafe();
 diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
-index 5cbef69..9dff6c2 100644
+index 5548f039e1893818639c59b9db95a077f04a98f6..b65cef970b83223ce4d9524d647ef7d953205deb 100644
 --- a/src/catalog/pgduckdb_table.cpp
 +++ b/src/catalog/pgduckdb_table.cpp
-@@ -66,6 +66,7 @@ PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_pt
+@@ -76,6 +76,7 @@ PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_pt
  		scan.filter_pushdown = false;
  		scan.filter_prune = false;
  		scan.pushdown_expression = nullptr;
@@ -176,7 +175,7 @@ index 5cbef69..9dff6c2 100644
  	return scan;
  }
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 8f42432..36df915 100644
+index 8f424321dd55685dbab961fa25b93b5ec61bd5bc..36df91533a2a2d44fac8845f158495c374a5e601 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -1,8 +1,13 @@
@@ -686,10 +685,10 @@ index 8f42432..36df915 100644
  	*find_rendezvous_variable(PGDUCKDB_LOCAL_READ_PROBE_SLOT) = &probe;
  }
 diff --git a/src/pgduckdb_metadata_cache.cpp b/src/pgduckdb_metadata_cache.cpp
-index c11029b..3d0c30d 100644
+index 83ac10a00a9cdbd494f2664af15581998741e9db..2623adc7850906af0e13306b6bf3ab181a37fc23 100644
 --- a/src/pgduckdb_metadata_cache.cpp
 +++ b/src/pgduckdb_metadata_cache.cpp
-@@ -512,6 +512,11 @@ IsDuckdbExecutionAllowed() {
+@@ -524,6 +524,11 @@ IsDuckdbExecutionAllowed() {
  	return has_privs_of_role(GetUserId(), cache.postgres_role_oid);
  }
  
@@ -700,9 +699,9 @@ index c11029b..3d0c30d 100644
 +
  void
  RequireDuckdbExecution() {
- 	if (!pgduckdb::IsDuckdbExecutionAllowed()) {
+ 	/*
 diff --git a/src/pgduckdb_userdata_cache.cpp b/src/pgduckdb_userdata_cache.cpp
-index 400e440..e324bdf 100644
+index 400e4403c62ab01d288b726a2113270a7b4fa2be..e324bdfa549a91c18f516f447300d53a2fd9c056 100644
 --- a/src/pgduckdb_userdata_cache.cpp
 +++ b/src/pgduckdb_userdata_cache.cpp
 @@ -113,6 +113,11 @@ IsMotherDuckEnabled() {
@@ -718,10 +717,10 @@ index 400e440..e324bdf 100644
  MotherDuckPostgresUserOid() {
  	Assert(cache.valid);
 diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
-index 39d5028..0fdf50f 100644
+index eb7ddccf4fab272e1620190c8a4fc05870771806..e634110e845251329c4a72800ab01b2f2fde7532 100644
 --- a/src/scan/postgres_scan.cpp
 +++ b/src/scan/postgres_scan.cpp
-@@ -405,13 +405,14 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
+@@ -446,7 +446,8 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
  }
  
  PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _rel,
@@ -731,14 +730,16 @@ index 39d5028..0fdf50f 100644
      : snapshot(_snapshot), rel(_rel), table_tuple_desc(RelationGetDescr(rel)), count_tuples_only(false),
        output_columns(), total_row_count(0), registered_local_states(0), scan_query(),
        table_reader_global_state(nullptr), duckdb_scan_memory_ctx(nullptr), max_threads(1) {
- 	ConstructTableScanQuery(input);
- 	table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>();
--	table_reader_global_state->Init(scan_query.str().c_str(), count_tuples_only);
-+	table_reader_global_state->Init(scan_query.str().c_str(), count_tuples_only, expected_relation);
- 	// Dedicated Postgres memory context for temporary allocations during type conversion in scans.
- 	{
- 		std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
-@@ -520,7 +521,7 @@ PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
+@@ -461,7 +462,7 @@ PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _r
+ 			scope->AddCleanup(
+ 			    [reader = table_reader_global_state](bool query_failed) { reader->CleanupIfNeeded(query_failed); });
+ 		}
+-		table_reader_global_state->Init(scan_query.str(), count_tuples_only);
++		table_reader_global_state->Init(scan_query.str(), count_tuples_only, expected_relation);
+ 		// Dedicated Postgres memory context for temporary allocations during type conversion in scans.
+ 		duckdb_scan_memory_ctx = pg::MemoryContextCreate(CurrentMemoryContext, "DuckdbScanContext");
+ 
+@@ -566,7 +567,7 @@ PostgresScanTableFunction::ToString(duckdb::TableFunctionToStringInput &input) {
  duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
  PostgresScanTableFunction::PostgresScanInitGlobal(duckdb::ClientContext &, duckdb::TableFunctionInitInput &input) {
  	auto &bind_data = input.bind_data->CastNoConst<PostgresScanFunctionData>();
@@ -748,31 +749,28 @@ index 39d5028..0fdf50f 100644
  
  duckdb::unique_ptr<duckdb::LocalTableFunctionState>
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index fe92eef..a6c713b 100644
+index 30f4c8e595c107f634935b2e18180bdc4c942918..24c163231cb74e67ba562840d2170fc9c94d5e2e 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -44,16 +44,16 @@ PostgresTableReader::PostgresTableReader()
+@@ -49,13 +49,13 @@ PostgresTableReader::PostgresTableReader()
  }
  
  void
--PostgresTableReader::Init(const char *table_scan_query, bool count_tuples_only) {
-+PostgresTableReader::Init(const char *table_scan_query, bool count_tuples_only, Oid expected_relation) {
- 	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
- 	// Setting up a parallel scan creates DSM segments, which saves and restores the signal mask
- 	ThreadSignalUnblockGuard signal_mask_guard;
- 	PostgresScopedStackReset scoped_stack_reset;
--	PostgresMemberGuard(PostgresTableReader::InitUnsafe, table_scan_query, count_tuples_only);
-+	PostgresMemberGuard(PostgresTableReader::InitUnsafe, table_scan_query, count_tuples_only, expected_relation);
+-PostgresTableReader::Init(std::string _table_scan_query, bool count_tuples_only) {
++PostgresTableReader::Init(std::string _table_scan_query, bool count_tuples_only, Oid expected_relation) {
+ 	table_scan_query = std::move(_table_scan_query);
+-	PostgresMemberGuard(PostgresTableReader::InitUnsafe, count_tuples_only);
++	PostgresMemberGuard(PostgresTableReader::InitUnsafe, count_tuples_only, expected_relation);
  }
  
  void
--PostgresTableReader::InitUnsafe(const char *table_scan_query, bool count_tuples_only) {
-+PostgresTableReader::InitUnsafe(const char *table_scan_query, bool count_tuples_only, Oid expected_relation) {
- 	List *raw_parsetree_list = pg_parse_query(table_scan_query);
+-PostgresTableReader::InitUnsafe(bool count_tuples_only) {
++PostgresTableReader::InitUnsafe(bool count_tuples_only, Oid expected_relation) {
+ 	const char *query_text = table_scan_query.c_str();
+ 	List *raw_parsetree_list = pg_parse_query(query_text);
  	Assert(list_length(raw_parsetree_list) == 1);
- 	RawStmt *raw_parsetree = linitial_node(RawStmt, raw_parsetree_list);
-@@ -64,9 +64,19 @@ PostgresTableReader::InitUnsafe(const char *table_scan_query, bool count_tuples_
- 	List *query_list = pg_analyze_and_rewrite(raw_parsetree, table_scan_query, nullptr, 0, nullptr);
+@@ -67,9 +67,19 @@ PostgresTableReader::InitUnsafe(bool count_tuples_only) {
+ 	List *query_list = pg_analyze_and_rewrite(raw_parsetree, query_text, nullptr, 0, nullptr);
  #endif
  
 +	if (OidIsValid(expected_relation) && list_length(query_list) != 1) {
@@ -791,6 +789,3 @@ index fe92eef..a6c713b 100644
  	Assert(list_length(query->rtable) == 1);
  	RangeTblEntry *rte = linitial_node(RangeTblEntry, query->rtable);
  
--- 
-2.34.1
-

@@ -1,8 +1,8 @@
-From 474b0b9b98db2d61593a0327d87d35fe830c567c Mon Sep 17 00:00:00 2001
-From: Codex <codex@localhost>
+From d42158e83444fa98e3317d411c4d2abe5ce818df Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 21:45:02 +0000
-Subject: [PATCH 07/41] Prove operations and output provenance on the retained
- local SELECT plan
+Subject: [PATCH] Prove operations and output provenance on the retained local
+ SELECT plan
 
 ---
  include/pgduckdb/pgduckdb_local_read.h        |  18 +-
@@ -14,7 +14,7 @@ Subject: [PATCH 07/41] Prove operations and output provenance on the retained
  create mode 100644 src/pgduckdb_local_select_proof.cpp
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index 076e8be..1336141 100644
+index 076e8bee9dd9a3ae09d29e04472952ac0a88f319..1336141f84b6351ba6ce468eed6a52be3561d7dd 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -6,7 +6,7 @@
@@ -66,7 +66,7 @@ index 076e8be..1336141 100644
  typedef struct PgDuckdbLocalReadProbe {
 diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 new file mode 100644
-index 0000000..8f5fe25
+index 0000000000000000000000000000000000000000..8f5fe25e7918f9da97bec4383d6f3af63dd2360e
 --- /dev/null
 +++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 @@ -0,0 +1,28 @@
@@ -99,7 +99,7 @@ index 0000000..8f5fe25
 +
 +} // namespace pgduckdb
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index c505c6d..5d9b1ed 100644
+index c505c6da18c657ac3ac72476ed5f27c3468155db..5d9b1edf0035e6e30c45f71b1fe023c3a7f5a8d8 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -22,6 +22,7 @@
@@ -197,7 +197,7 @@ index c505c6d..5d9b1ed 100644
  	auto &config = duckdb::ClientConfig::GetConfig(context);
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
 new file mode 100644
-index 0000000..551e48a
+index 0000000000000000000000000000000000000000..551e48abb1229cff975bd1f02ea18d346ff7f190
 --- /dev/null
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -0,0 +1,736 @@
@@ -937,6 +937,3 @@ index 0000000..551e48a
 +}
 +
 +} // namespace pgduckdb
--- 
-2.34.1
-

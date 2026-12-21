@@ -1,8 +1,8 @@
-From 2fc9285a3adf6ff100efa29d352a9ed44e8355b2 Mon Sep 17 00:00:00 2001
-From: Codex <codex@localhost>
+From 19841f1f502ac26efd0854457d562ea78d23140c Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 23:10:15 +0000
-Subject: [PATCH 08/41] Prove composable pg_duckdb SELECT plans against the
- native portal
+Subject: [PATCH] Prove composable pg_duckdb SELECT plans against the native
+ portal
 
 ---
  .../pgduckdb/catalog/pgduckdb_transaction.hpp |   8 +-
@@ -22,14 +22,14 @@ Subject: [PATCH 08/41] Prove composable pg_duckdb SELECT plans against the
  src/pgduckdb_local_select_proof.cpp           | 536 ++++++++++--
  src/pgduckdb_types.cpp                        | 178 ++--
  src/scan/postgres_scan.cpp                    |  10 +-
- src/scan/postgres_table_reader.cpp            |  11 +-
- 18 files changed, 1761 insertions(+), 238 deletions(-)
+ src/scan/postgres_table_reader.cpp            |  12 +-
+ 18 files changed, 1762 insertions(+), 238 deletions(-)
  create mode 100644 include/pgduckdb/pgduckdb_local_operators.h
  create mode 100644 include/pgduckdb/qi_loaded_build_id.h
  create mode 100644 include/pgduckdb/qi_select_provider.h
 
 diff --git a/include/pgduckdb/catalog/pgduckdb_transaction.hpp b/include/pgduckdb/catalog/pgduckdb_transaction.hpp
-index 346d2f0..87614b7 100644
+index 346d2f0b5a10cb1e8db54b166c411bdd5e531efc..87614b7f31ec4a217b21b4f098dac7372b631d2b 100644
 --- a/include/pgduckdb/catalog/pgduckdb_transaction.hpp
 +++ b/include/pgduckdb/catalog/pgduckdb_transaction.hpp
 @@ -15,13 +15,14 @@ class PostgresSchema;
@@ -61,7 +61,7 @@ index 346d2f0..87614b7 100644
  
 diff --git a/include/pgduckdb/pgduckdb_local_operators.h b/include/pgduckdb/pgduckdb_local_operators.h
 new file mode 100644
-index 0000000..b8c88d5
+index 0000000000000000000000000000000000000000..b8c88d57bc34186ced6ca1a40ef635dd9a6d2088
 --- /dev/null
 +++ b/include/pgduckdb/pgduckdb_local_operators.h
 @@ -0,0 +1,20 @@
@@ -86,7 +86,7 @@ index 0000000..b8c88d5
 +
 +#endif
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index 1336141..6ddb059 100644
+index 1336141f84b6351ba6ce468eed6a52be3561d7dd..6ddb059f4cbae960dd34dfe66b581ca73c4d1e2c 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -7,7 +7,7 @@
@@ -99,7 +99,7 @@ index 1336141..6ddb059 100644
  
  typedef enum PgDuckdbLocalReadProbeStatus {
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
-index 4d1bc14..6f4c3bf 100644
+index 4d1bc14de55aaaa6e65b3fbfaa9d9d2badbd43b9..6f4c3bf70e83100a2bc94644d56a4a6e500154ed 100644
 --- a/include/pgduckdb/pgduckdb_local_read.hpp
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -2,6 +2,7 @@
@@ -126,7 +126,7 @@ index 4d1bc14..6f4c3bf 100644
  	}
  };
 diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
-index 8f5fe25..fdb185e 100644
+index 8f5fe25e7918f9da97bec4383d6f3af63dd2360e..fdb185e0897a525d0611440a07604e87b800ffaf 100644
 --- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
 +++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 @@ -5,12 +5,22 @@
@@ -171,7 +171,7 @@ index 8f5fe25..fdb185e 100644
                            const LocalSelectProof &native, LocalSelectProof &result);
  
 diff --git a/include/pgduckdb/pgduckdb_local_types.h b/include/pgduckdb/pgduckdb_local_types.h
-index 6bec591..e73f1d6 100644
+index 6bec591f2b5b874bd6834e13255536d13574750f..e73f1d69842b3feef8f62e96ab54fcdf839d8b26 100644
 --- a/include/pgduckdb/pgduckdb_local_types.h
 +++ b/include/pgduckdb/pgduckdb_local_types.h
 @@ -5,7 +5,7 @@
@@ -242,7 +242,7 @@ index 6bec591..e73f1d6 100644
  #endif
 diff --git a/include/pgduckdb/qi_loaded_build_id.h b/include/pgduckdb/qi_loaded_build_id.h
 new file mode 100644
-index 0000000..b54cad2
+index 0000000000000000000000000000000000000000..b54cad23b3a51093101618f9e69adfb0242470d2
 --- /dev/null
 +++ b/include/pgduckdb/qi_loaded_build_id.h
 @@ -0,0 +1,126 @@
@@ -374,7 +374,7 @@ index 0000000..b54cad2
 +#endif
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
 new file mode 100644
-index 0000000..02bf409
+index 0000000000000000000000000000000000000000..02bf409f607e7f2e3123a8cc883ebdaad6eef684
 --- /dev/null
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -0,0 +1,176 @@
@@ -555,7 +555,7 @@ index 0000000..02bf409
 +
 +#endif
 diff --git a/include/pgduckdb/scan/postgres_scan.hpp b/include/pgduckdb/scan/postgres_scan.hpp
-index e33113a..761a553 100644
+index cd4d5745c397e5bb49ea01544c757544540d3bed..d34dc653c4b9d53fb371444ec2a3e1f79ef3d838 100644
 --- a/include/pgduckdb/scan/postgres_scan.hpp
 +++ b/include/pgduckdb/scan/postgres_scan.hpp
 @@ -17,7 +17,7 @@ namespace pgduckdb {
@@ -568,32 +568,32 @@ index e33113a..761a553 100644
  	idx_t
  	MaxThreads() const override {
 diff --git a/include/pgduckdb/scan/postgres_table_reader.hpp b/include/pgduckdb/scan/postgres_table_reader.hpp
-index bd0e838..09c69ad 100644
+index 936c38aa5badd32e5af8dc90b6fb15058a09968e..8c7927648fca66cfe99f74bed0b3e6b4f5808f67 100644
 --- a/include/pgduckdb/scan/postgres_table_reader.hpp
 +++ b/include/pgduckdb/scan/postgres_table_reader.hpp
-@@ -14,7 +14,7 @@ public:
+@@ -70,7 +70,7 @@ public:
  	~PostgresTableReader();
  	TupleTableSlot *GetNextTuple();
- 	void Init(const char *table_scan_query, bool count_tuples_only, Relation bound_relation,
+ 	void Init(std::string table_scan_query, bool count_tuples_only, Relation bound_relation,
 -	          const AttrNumber *columns, int column_count);
 +	          const AttrNumber *columns, int column_count, List *bound_quals);
- 	void Cleanup();
- 	bool GetNextMinimalWorkerTuple(std::vector<uint8_t> &minimal_tuple_buffer);
- 	TupleTableSlot *InitTupleSlot();
-@@ -28,7 +28,7 @@ private:
+ 	void Cleanup(bool query_failed = false);
+ 	void CleanupIfNeeded(bool query_failed = false) noexcept;
+ 	bool GetNextWorkerBatch(ByteBuffer &batches, std::vector<size_t> &batch_offsets);
+@@ -90,7 +90,7 @@ private:
  	PostgresTableReader &operator=(const PostgresTableReader &) = delete;
  
- 	void InitUnsafe(const char *table_scan_query, bool count_tuples_only, Relation bound_relation,
+ 	void InitUnsafe(bool count_tuples_only, Relation bound_relation,
 -	                const AttrNumber *columns, int column_count);
 +	                const AttrNumber *columns, int column_count, List *bound_quals);
  	void InitRunWithParallelScan(PlannedStmt *, bool);
  	void CleanupUnsafe();
  	void FinishCleanupUnsafe();
 diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
-index 546971e..53ef282 100644
+index df46a7895c1a905123c63c81099d655a26d44165..f2ecaea62d52ea75869e986b45e9fc24b4f26207 100644
 --- a/src/catalog/pgduckdb_table.cpp
 +++ b/src/catalog/pgduckdb_table.cpp
-@@ -67,8 +67,8 @@ duckdb::TableFunction
+@@ -77,8 +77,8 @@ duckdb::TableFunction
  PostgresTable::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::FunctionData> &bind_data) {
  	bind_data = duckdb::make_uniq<PostgresScanFunctionData>(rel, cardinality, snapshot);
  	auto scan = PostgresScanTableFunction();
@@ -605,7 +605,7 @@ index 546971e..53ef282 100644
  		scan.pushdown_expression = nullptr;
  		scan.init_global = InitializeLocalReadScan;
 diff --git a/src/catalog/pgduckdb_transaction.cpp b/src/catalog/pgduckdb_transaction.cpp
-index 40cc344..1af3592 100644
+index 40cc344314794bfd060b36d74bcc0367605ee694..1af35922193fefbbd8db6cafa83ac6d330e43d78 100644
 --- a/src/catalog/pgduckdb_transaction.cpp
 +++ b/src/catalog/pgduckdb_transaction.cpp
 @@ -20,8 +20,10 @@ ClosePostgresRelations(duckdb::ClientContext &context) {
@@ -654,7 +654,7 @@ index 40cc344..1af3592 100644
  	case duckdb::CatalogType::SCHEMA_ENTRY: {
  		return GetSchema(schema);
 diff --git a/src/pgduckdb_hooks.cpp b/src/pgduckdb_hooks.cpp
-index df8c531..0c83ab1 100644
+index 961f85fad18987ac08f43c1b10e7d731883b776b..c72462edd4bc736f9bf79cd09dcdac8894d7f1f3 100644
 --- a/src/pgduckdb_hooks.cpp
 +++ b/src/pgduckdb_hooks.cpp
 @@ -22,7 +22,9 @@ extern "C" {
@@ -667,7 +667,7 @@ index df8c531..0c83ab1 100644
  #include "parser/analyze.h"
  }
  
-@@ -322,6 +324,17 @@ DuckdbPlannerHook(Query *parse, const char *query_string, int cursor_options, Pa
+@@ -327,6 +329,17 @@ DuckdbPlannerHook(Query *parse, const char *query_string, int cursor_options, Pa
  
  namespace pgduckdb {
  
@@ -686,7 +686,7 @@ index df8c531..0c83ab1 100644
   * Plans a query that pg_duckdb runs with Postgres itself, e.g. the scan of a
   * Postgres table for DuckDB. This has to go through the planner hooks of other
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 5d9b1ed..92e2e5b 100644
+index 5d9b1edf0035e6e30c45f71b1fe023c3a7f5a8d8..92e2e5b2ad6f1f50dc74922e2e005b17400a5f8c 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -7,6 +7,7 @@
@@ -1851,7 +1851,7 @@ index 5d9b1ed..92e2e5b 100644
 +	*providers = &provider;
  }
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
-index 551e48a..fce065b 100644
+index 551e48abb1229cff975bd1f02ea18d346ff7f190..fce065b1a0a00c67f745336861dfa575ee8ea75e 100644
 --- a/src/pgduckdb_local_select_proof.cpp
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -1,9 +1,11 @@
@@ -2658,10 +2658,10 @@ index 551e48a..fce065b 100644
  	return true;
  }
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index fcca443..2beaf4a 100644
+index 2fbe366304edeb04257610192605afc16941c9b2..b32831b768b44d31feac6fd74eb43e25933d64e1 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -191,7 +191,8 @@ static inline bool
+@@ -193,7 +193,8 @@ static inline bool
  ValidDate(duckdb::date_t dt) {
  	if (dt == duckdb::date_t::infinity() || dt == duckdb::date_t::ninfinity())
  		return true;
@@ -2671,7 +2671,7 @@ index fcca443..2beaf4a 100644
  }
  
  static inline bool
-@@ -1746,68 +1747,44 @@ AppendJsonb(duckdb::Vector &result, Datum value, idx_t offset) {
+@@ -1748,68 +1749,44 @@ AppendJsonb(duckdb::Vector &result, Datum value, idx_t offset) {
  	data[offset] = duckdb::StringVector::AddString(result, json_str, str->len);
  }
  
@@ -2764,7 +2764,7 @@ index fcca443..2beaf4a 100644
  }
  
  template <class T, class OP = DecimalConversionInteger>
-@@ -1940,20 +1917,23 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
+@@ -1942,20 +1919,23 @@ ConvertPostgresParameterToDuckValue(Datum value, Oid postgres_type) {
  		return duckdb::Value::BIGINT(DatumGetInt64(value));
  	case BPCHAROID:
  	case TEXTOID:
@@ -2793,7 +2793,7 @@ index fcca443..2beaf4a 100644
  	case INTERVALOID:
  		return duckdb::Value::INTERVAL(DatumGetInterval(value));
  	case BITOID:
-@@ -1991,7 +1971,6 @@ enum class LocalReadTypmod {
+@@ -1993,7 +1973,6 @@ enum class LocalReadTypmod {
  
  struct LocalReadTypeRule {
  	Oid oid;
@@ -2801,7 +2801,7 @@ index fcca443..2beaf4a 100644
  	LocalReadTypmod modifier;
  	bool storage;
  	bool collatable;
-@@ -2000,21 +1979,21 @@ struct LocalReadTypeRule {
+@@ -2002,21 +1981,21 @@ struct LocalReadTypeRule {
  using duckdb::LogicalTypeId;
  
  static constexpr LocalReadTypeRule local_read_types[] = {
@@ -2836,7 +2836,7 @@ index fcca443..2beaf4a 100644
  };
  
  static bool
-@@ -2063,15 +2042,28 @@ LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage) {
+@@ -2065,15 +2044,28 @@ LocalReadTransportType(Oid type, int32_t typmod, Oid collation, bool storage) {
  	if (!rule) {
  		return LogicalTypeId::INVALID;
  	}
@@ -2873,7 +2873,7 @@ index fcca443..2beaf4a 100644
  }
  
  static bool
-@@ -2100,9 +2092,7 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
+@@ -2102,9 +2094,7 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
  		if (type == VARCHAROID && typmod != -1 && pg_mbstrlen_with_len(bytes, size) > typmod - VARHDRSZ) {
  			return false;
  		}
@@ -2884,7 +2884,7 @@ index fcca443..2beaf4a 100644
  	}
  	case NUMERICOID: {
  		auto exact = ConvertExactNumericParameter(value);
-@@ -2126,16 +2116,10 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
+@@ -2128,16 +2118,10 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
  	}
  	case DATEOID: {
  		const auto date = DatumGetDateADT(value);
@@ -2903,7 +2903,7 @@ index fcca443..2beaf4a 100644
  	}
  	case TIMEOID: {
  		const auto time = DatumGetInt64(value);
-@@ -2147,19 +2131,11 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
+@@ -2149,19 +2133,11 @@ TryConvertLocalReadParameter(Datum value, Oid type, int32_t typmod, bool is_null
  	case TIMESTAMPOID:
  	case TIMESTAMPTZOID: {
  		const auto timestamp = static_cast<int64_t>(DatumGetTimestamp(value));
@@ -2926,7 +2926,7 @@ index fcca443..2beaf4a 100644
  	}
  	default:
  		break;
-@@ -2202,17 +2178,17 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
+@@ -2204,17 +2180,17 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
  		break;
  	}
  	case duckdb::LogicalTypeId::DATE:
@@ -2948,10 +2948,10 @@ index fcca443..2beaf4a 100644
  	case duckdb::LogicalTypeId::INTERVAL:
  		Append<duckdb::interval_t>(result, DatumGetInterval(value), offset);
 diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
-index 72ea7b6..c2b7054 100644
+index 6aa9e56e4927bbc76660b2df0c186d63047d9a90..378edfa66285fccee5c07da170d1331ed0550a38 100644
 --- a/src/scan/postgres_scan.cpp
 +++ b/src/scan/postgres_scan.cpp
-@@ -385,6 +385,12 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
+@@ -426,6 +426,12 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
  
  	scan_query << " FROM " << GenerateQualifiedRelationName(rel);
  
@@ -2964,7 +2964,7 @@ index 72ea7b6..c2b7054 100644
  	duckdb::vector<duckdb::string> query_filters;
  	for (auto const &[attr_num, duckdb_scanned_index] : columns_to_scan) {
  		auto filter = column_filters[duckdb_scanned_index];
-@@ -407,7 +413,7 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
+@@ -448,7 +454,7 @@ PostgresScanGlobalState::ConstructTableScanQuery(const duckdb::TableFunctionInit
  
  PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _rel,
                                                   const duckdb::TableFunctionInitInput &input,
@@ -2973,36 +2973,33 @@ index 72ea7b6..c2b7054 100644
      : snapshot(_snapshot), rel(_rel), table_tuple_desc(RelationGetDescr(rel)), count_tuples_only(false),
        bound_scan(use_bound_relation),
        output_columns(), total_row_count(0), registered_local_states(0), scan_query(),
-@@ -416,7 +422,7 @@ PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _r
- 	table_reader_global_state = duckdb::make_shared_ptr<PostgresTableReader>();
- 	table_reader_global_state->Init(scan_query.str().c_str(), count_tuples_only,
- 	                                use_bound_relation ? rel : nullptr, output_columns.data(),
--	                                output_columns.size());
-+	                                output_columns.size(), bound_quals);
- 	// Dedicated Postgres memory context for temporary allocations during type conversion in scans.
- 	{
- 		std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
+@@ -466,7 +472,7 @@ PostgresScanGlobalState::PostgresScanGlobalState(Snapshot _snapshot, Relation _r
+ 		}
+ 		table_reader_global_state->Init(scan_query.str(), count_tuples_only,
+ 		                                use_bound_relation ? rel : nullptr, output_columns.data(),
+-		                                output_columns.size());
++		                                output_columns.size(), bound_quals);
+ 		// Dedicated Postgres memory context for temporary allocations during type conversion in scans.
+ 		duckdb_scan_memory_ctx = pg::MemoryContextCreate(CurrentMemoryContext, "DuckdbScanContext");
+ 
 diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
-index fe245be..16f64d7 100644
+index 77c4c39cdd35713d89dc2145261c965cc0fdb9d3..1ac2d4e29c623457ed750726e615fb8fe33523d0 100644
 --- a/src/scan/postgres_table_reader.cpp
 +++ b/src/scan/postgres_table_reader.cpp
-@@ -51,13 +51,13 @@ PostgresTableReader::PostgresTableReader()
+@@ -56,9 +56,10 @@ PostgresTableReader::PostgresTableReader()
  
  void
- PostgresTableReader::Init(const char *table_scan_query, bool count_tuples_only, Relation bound_relation,
+ PostgresTableReader::Init(std::string _table_scan_query, bool count_tuples_only, Relation bound_relation,
 -                          const AttrNumber *columns, int column_count) {
 +                          const AttrNumber *columns, int column_count, List *bound_quals) {
- 	std::lock_guard<std::recursive_mutex> lock(GlobalProcessLock::GetLock());
- 	// Setting up a parallel scan creates DSM segments, which saves and restores the signal mask
- 	ThreadSignalUnblockGuard signal_mask_guard;
- 	PostgresScopedStackReset scoped_stack_reset;
- 	PostgresMemberGuard(PostgresTableReader::InitUnsafe, table_scan_query, count_tuples_only,
--	                    bound_relation, columns, column_count);
+ 	table_scan_query = std::move(_table_scan_query);
+-	PostgresMemberGuard(PostgresTableReader::InitUnsafe, count_tuples_only, bound_relation, columns, column_count);
++	PostgresMemberGuard(PostgresTableReader::InitUnsafe, count_tuples_only,
 +	                    bound_relation, columns, column_count, bound_quals);
  }
  
  static Query *
-@@ -77,13 +77,14 @@ ParseScanQuery(const char *table_scan_query) {
+@@ -78,13 +79,14 @@ ParseScanQuery(const char *query_text) {
  }
  
  static PlannedStmt *
@@ -3018,12 +3015,13 @@ index fe245be..16f64d7 100644
  
  	auto *plan = makeNode(PlannedStmt);
  	plan->commandType = CMD_SELECT;
-@@ -116,13 +117,13 @@ BuildBoundScanPlan(Relation relation, const AttrNumber *columns, int column_coun
+@@ -117,14 +119,14 @@ BuildBoundScanPlan(Relation relation, const AttrNumber *columns, int column_coun
  
  void
- PostgresTableReader::InitUnsafe(const char *table_scan_query, bool count_tuples_only, Relation bound_relation,
+ PostgresTableReader::InitUnsafe(bool count_tuples_only, Relation bound_relation,
 -                                const AttrNumber *columns, int column_count) {
 +                                const AttrNumber *columns, int column_count, List *bound_quals) {
+ 	const char *query_text = table_scan_query.c_str();
  	PlannedStmt *planned_stmt;
  	char persistence;
  	bound_scan = bound_relation != nullptr;
@@ -3032,8 +3030,5 @@ index fe245be..16f64d7 100644
 -		planned_stmt = BuildBoundScanPlan(bound_relation, columns, column_count);
 +		planned_stmt = BuildBoundScanPlan(bound_relation, columns, column_count, bound_quals);
  	} else {
- 		auto *query = ParseScanQuery(table_scan_query);
+ 		auto *query = ParseScanQuery(query_text);
  		Assert(list_length(query->rtable) == 1);
--- 
-2.34.1
-

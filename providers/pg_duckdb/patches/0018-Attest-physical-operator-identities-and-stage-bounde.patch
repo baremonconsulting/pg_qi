@@ -1,7 +1,7 @@
-From 5bb54a091e564c61303c9700bffcca12ad34eb01 Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From ce0fc00dda9f07fd109c25f34ace02dd21f0ed12 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 01:34:35 +0000
-Subject: [PATCH 18/41] Attest physical operator identities and stage bounded
+Subject: [PATCH] Attest physical operator identities and stage bounded
  materialization
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 18/41] Attest physical operator identities and stage bounded
  5 files changed, 197 insertions(+), 90 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
-index 6ddb059..70b58b1 100644
+index 6ddb059f4cbae960dd34dfe66b581ca73c4d1e2c..70b58b1c5f80a2d885cb039738fb67ba80c5640c 100644
 --- a/include/pgduckdb/pgduckdb_local_read.h
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -15,7 +15,8 @@ typedef enum PgDuckdbLocalReadProbeStatus {
@@ -27,7 +27,7 @@ index 6ddb059..70b58b1 100644
  
  typedef struct PgDuckdbLocalReadProbeResult {
 diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
-index cf43305..095ace6 100644
+index cf43305e5a059d3ee451994e026f869c45552db1..095ace66b84d9510f2002e69ab8a2691e92d3e55 100644
 --- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
 +++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 @@ -36,6 +36,7 @@ struct LocalSelectOrder {
@@ -50,7 +50,7 @@ index cf43305..095ace6 100644
  
  bool ProveLocalSelect(const Query *query, LocalSelectProof *result);
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 4b2e8a4..c9976b6 100644
+index 4b2e8a457ca5c82b654a74054adffd7d7abf14ca..c9976b6dc1ecb080395006e1874629b3f0ed9453 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,10 +11,10 @@
@@ -102,7 +102,7 @@ index 4b2e8a4..c9976b6 100644
   * The memory context current during adopt remains live until decline or
   * cursor close. The provider owns its cursor and copies any borrowed request,
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 3752c75..34244d0 100644
+index 3752c75d9e66893ab10c6312a77a721a5018dbfc..34244d035e7493eceaeb022365a050572f401954 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -122,8 +122,10 @@ struct LocalReadPlanProof {
@@ -536,7 +536,7 @@ index 3752c75..34244d0 100644
  	};
  	return provider;
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
-index a47c8df..a0a5fd3 100644
+index a47c8dfbcf5e650e9c12fe7d913fc8e0ead5844d..a0a5fd3e6533d1459bdcee0102a5b652a71c451b 100644
 --- a/src/pgduckdb_local_select_proof.cpp
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -527,16 +527,24 @@ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &s
@@ -692,6 +692,3 @@ index a47c8df..a0a5fd3 100644
  			    group.grouping_sets[0].find(duckdb::ProjectionIndex(i)) == group.grouping_sets[0].end() ||
  			    (type != duckdb::LogicalType::BOOLEAN && SignedWidth(type) == 0)) {
  				return false;
--- 
-2.34.1
-

@@ -1,8 +1,8 @@
-From 658ffced552b9f426d93ad5233610a5725b4adc9 Mon Sep 17 00:00:00 2001
+From a237a2fea36e969279fd37bd974bc1104a18841d Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 10:34:27 +0000
-Subject: [PATCH 24/41] Name DuckDB's planner scan and decline forced execution
- in the provider
+Subject: [PATCH] Name DuckDB's planner scan and decline forced execution in
+ the provider
 
 pg_qi provider interface 13 lets a provider declare the custom scans through
 which its own planner integration runs a statement. pg_duckdb declares
@@ -18,7 +18,7 @@ Attestation pg_duckdb.local_select.26.
  2 files changed, 14 insertions(+), 4 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 3c6b203..d859c68 100644
+index 3c6b2033fce1a1c49cda27bfd4fa55d1975f1801..d859c68974ed0d0da2038984ae8eeb0ecbe7631a 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -11,8 +11,8 @@
@@ -46,7 +46,7 @@ index 3c6b203..d859c68 100644
  
  #endif
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 0b5dacd..6b686a5 100644
+index 0b5dacd096e5f4e3582bba093cb1a89c5e751fd4..6b686a5dc049473cb9e51f9b18e23a71fbc78639 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -2264,7 +2264,8 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
@@ -75,6 +75,3 @@ index 0b5dacd..6b686a5 100644
  	};
  	return provider;
  }
--- 
-2.34.1
-

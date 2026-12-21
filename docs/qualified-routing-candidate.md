@@ -1,0 +1,102 @@
+# Operate the remediated qualified-routing candidate
+
+This page covers the integration candidate for the QIB-06 remediation (PQ-83 to PQ-92). The published beta
+remains `v0.1.0-beta.1`, and the [public beta pages](public-beta.md) describe that released build. A push, a pull request, a merge or a release of this
+candidate needs its own approval. Use the exact commit from the Human Review record of the candidate.
+
+## Supported stack
+
+The target stack for qualification uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,
+pg_duckdb 1.2.3 with the pinned 48-patch provider series and the official DuckDB 2.0.1 library. The earlier
+qualification results apply to the build with pg_duckdb 1.2.2. The integration candidate requires its own
+qualification evidence and build-bound calibration. The reference environment is Ubuntu 24.04 with GCC 13
+and Clang 18. The build manifest records the exact revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
+
+The measured site must be built and calibrated on those exact binaries. Its calibration uses schema
+`pg_qi.select_site.v4` and calibration version 10. A site built for an earlier calibration version keeps every read
+in PostgreSQL with reason `calibration`. The CI compiles pg_qi and runs the regression, integration and routing
+suites on PostgreSQL 16, 17, 18 and 19 with stock pg_duckdb. Those runs check native behaviour and fail-closed
+routing. They do not qualify delegation on those majors. [Measured site](../tools/phase7/select_site/README.md)
+
+## Workload conditions
+
+The site delegates only reads that match a calibrated window. Every other read keeps its PostgreSQL plan, and the
+receipt records the reason.
+
+- **Query and protocol.** The site is calibrated for one analytic query on the synthetic comparison heap. That query
+  is seven `count(DISTINCT ...)` aggregates with a numeric literal. It is calibrated in two forms: the simple-protocol
+  literal and the custom-plan Bind. Both use text results and materialised delivery. Other queries, generic plans,
+  binary output, partial reads and cache states outside the calibrated window stay native.
+- **Sessions.** The site counts every client connection to the server, idle or active, in any database.
+  - With one connection, the site covers fresh, reused and reinitialised provider instances.
+  - With four connections, it covers fresh and reused instances.
+  - Any other count keeps reads native. An extra monitoring, pooler or idle `psql` connection is enough to do that.
+  - Delegated reads share one capacity lease. A read that finds the lease taken stays native with reason `capacity`.
+  - When the connections occupy every CPU the server may run on, or the backend affinity mask is unavailable or empty,
+    reads stay native with reason `capacity` (PQ-91). On the four-vCPU qualification host this applies to four connections,
+    so only the one-connection windows delegate there.
+- **Server scope.**
+  - The server allows at most five connections.
+  - Transactions are read-only and the process address-space limit is 3 GiB.
+  - Settings must equal the fitted values: `work_mem` (4 MB), `shared_buffers`, `jit` (off),
+    `max_parallel_workers_per_gather` (0), `enable_presorted_aggregate` (off), `TimeZone`, the server and client
+    encodings and `duckdb.max_memory` (768).
+- **Provider settings.**
+  - Set `duckdb.threads = 1` and `duckdb.async_threads = 0`.
+  - Allow at most 512 MB of DuckDB temporary files.
+  - Keep external access and extension autoloading off.
+- **Benefit margin.** A window is accepted only when the validated provider latency beats the native one by at least
+  30 ms plus 5 %, for both first-row and completion time. The held-out pairs must confirm the same saving.
+- **Calibration lifetime.** A calibration is valid for 12 hours after the measured sequence prepares it. After that,
+  reads stay native until the site is measured again.
+- **Excluded contexts.** These stay native:
+  - read-write transactions, SERIALIZABLE and standbys;
+  - other planner or path hooks, such as `pg_stat_statements`.
+
+`off` is the default. `shadow` records the decision and keeps one native downstream plan. `qualified` delegates only
+with valid evidence for the exact binaries. Missing, stale or incompatible evidence keeps the read native.
+[Configuration](configuration.md) · [Receipt and reasons](production-decision-contract.md#receipt-fields-and-reason-codes)
+
+## Claim boundary
+
+- **Analytical benefit.** Any benefit claim applies only to the QIB-06 corpus and its independent holdout on this stack
+  and host class. The gates are fixed:
+  - Rows, types, SQLSTATE and transaction state match native PostgreSQL in every read.
+  - Every read has a routing receipt, and there are zero false accepts.
+  - At least half of the 120 warm one-session analytic controls are delegated.
+  - The upper paired completion ratio of the analytic reads is below 1, against native PostgreSQL in the same blocks.
+  - Short-read p95 and p99 overhead in `off`, `shadow` and `qualified` stays within min(25 µs, 15 %) and
+    min(50 µs, 20 %) of stock PostgreSQL in every cell.
+  - The memory, spill, cancellation and STOP/restore controls pass.
+
+  The archived pilot at `93af2aab` is the baseline for comparison. The results belong to the Human Review evidence
+  of the exact candidate, not to this page.
+  [Pilot gate](../tools/phase7/qib06/README.md)
+- **OLTP.** TAOBench is an independent check of native writes, result parity, fail-closed routing and overhead on
+  synthetic data. Its results are reported separately and support no analytical benefit claim.
+  [TAOBench](../scripts/taobench/README.md)
+- **No general claim.** There is no claim of benefit for other workloads, hardware, cache states, providers or
+  PostgreSQL majors.
+
+## Qualify and stop
+
+Run the beta build and the measured qualification as for the public beta, with the candidate's full commit SHA.
+Within the 12-hour calibration lifetime, run the QIB-06 pilot on that installation and its measured site. Then run
+the TAOBench frozen-candidate replay, which builds its own stack from the same commit. Their READMEs list the
+commands. The measured gate checks `engine=duckdb`, `reason=selected` and a positive
+`provider_scans` count in its one-session control. The concurrency control requires
+PostgreSQL with zero provider scans and `reason=capacity` when the two connected
+sessions exhaust the recorded backend CPU affinity, or `reason=profile_unknown`
+when spare CPUs remain.
+
+Qualification starts from a fresh isolated database cluster. Migration of an existing
+pg_duckdb 1.2.2 catalog to 1.2.3 and rollback of that catalog require separate
+qualification. Retain the prior installation prefix and its matching cluster/catalog
+together for recovery.
+
+To stop delegation, follow every step of [Upgrade, STOP and restore](public-beta-rollback.md):
+
+1. Set `pg_qi.routing_mode = off` and verify it.
+2. Close or complete any portals and cursors that DuckDB already accepted.
+3. Check that the next read runs the native plan.
+4. Before routing again, restore the complete stack and its calibration.

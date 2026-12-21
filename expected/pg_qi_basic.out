@@ -54,6 +54,12 @@ SELECT qi.test_v2_snapshot_contract();
 t
 SELECT qi.test_lifecycle_contract();
 t
+-- PQ-89: off and shadow fingerprint every client SELECT plan, and a cached plan twice. On the read path a SHA-256
+-- digest through OpenSSL cost 1.8 us. The lifecycle digest must cost at most 60 % of a SHA-256 digest of the same
+-- chunks, both timed in this call. Sanitizer builds skip the timing: instrumentation slows the two unevenly.
+SELECT CASE WHEN (SELECT setting FROM pg_config WHERE name = 'CFLAGS') LIKE '%-fsanitize%' THEN true
+            ELSE qi.test_lifecycle_fingerprint_permille() BETWEEN 0 AND 600 END AS lifecycle_fingerprint_is_cheap;
+t
 SELECT depth, cleanup_broken, accounting_valid FROM qi.test_frame_state();
 0|f|t
 SHOW pg_qi.spike_stack_depth;

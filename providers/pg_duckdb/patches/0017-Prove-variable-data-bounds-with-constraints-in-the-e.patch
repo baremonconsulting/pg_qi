@@ -1,15 +1,15 @@
-From 7e1c3d1a76a0fff5ff2a4c70a33ed8766534a3af Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 20bcce54e5ae54f303090af69980fbe50c61fcf9 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 01:10:48 +0000
-Subject: [PATCH 17/41] Prove variable data bounds with constraints in the
- execution snapshot
+Subject: [PATCH] Prove variable data bounds with constraints in the execution
+ snapshot
 
 ---
  src/pgduckdb_local_read.cpp | 122 ++++++++++++++++++++++++++++++++----
  1 file changed, 110 insertions(+), 12 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 6843aab..3752c75 100644
+index 6843aabfb7395adf22d9588fd561eb2160b05fd3..3752c75d9e66893ab10c6312a77a721a5018dbfc 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -46,12 +46,15 @@
@@ -270,6 +270,3 @@ index 6843aab..3752c75 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr,
  	};
  	return provider;
--- 
-2.34.1
-

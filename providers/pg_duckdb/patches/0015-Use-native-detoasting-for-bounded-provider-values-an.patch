@@ -1,17 +1,17 @@
-From c8e2648a6750151fbe9afa425f93cb3d9027dc8c Mon Sep 17 00:00:00 2001
-From: Codex <codex@users.noreply.github.com>
+From 4b35c56a4444053abbc07e70c819554668081a5b Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 00:50:50 +0000
-Subject: [PATCH 15/41] Use native detoasting for bounded provider values and
- reserve conversion buffers
+Subject: [PATCH] Use native detoasting for bounded provider values and reserve
+ conversion buffers
 
 ---
  src/pgduckdb_local_read.cpp | 64 +++++++++++++++++++++++++++++--------
- src/pgduckdb_types.cpp      |  8 +++++
+ src/pgduckdb_types.cpp      | 19 +++++++++--
  src/scan/postgres_scan.cpp  |  7 +++-
- 3 files changed, 64 insertions(+), 15 deletions(-)
+ 3 files changed, 72 insertions(+), 18 deletions(-)
 
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 528d377..481b06c 100644
+index 528d377c51057a0a5d7a4bde7c2024ff537cfef1..481b06c7358902649e308811fb660f172c39ae82 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -116,6 +116,7 @@ struct LocalReadPlanProof {
@@ -160,29 +160,61 @@ index 528d377..481b06c 100644
  	};
  	return provider;
 diff --git a/src/pgduckdb_types.cpp b/src/pgduckdb_types.cpp
-index 2beaf4a..9d32bb6 100644
+index b32831b768b44d31feac6fd74eb43e25933d64e1..0148f8e994f2738ea331e56eb2b17fc314946397 100644
 --- a/src/pgduckdb_types.cpp
 +++ b/src/pgduckdb_types.cpp
-@@ -2354,6 +2354,14 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+@@ -2339,8 +2339,9 @@ ConvertPostgresToDuckValue(Oid attr_type, Datum value, duckdb::Vector &result, i
+ /*
+  * Writes the values of the slot, which must all be deformed already, to the given row of output.
+  */
+-void
+-ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row) {
++static void
++ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row,
++                             bool bound_scan) {
+ 	for (int duckdb_output_index = 0; duckdb_output_index < slot->tts_tupleDescriptor->natts; duckdb_output_index++) {
+ 		auto &result = output.data[duckdb_output_index];
+ 		if (slot->tts_isnull[duckdb_output_index]) {
+@@ -2349,6 +2350,13 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
  		} else {
  			auto attr = TupleDescAttr(slot->tts_tupleDescriptor, duckdb_output_index);
  			if (attr->attlen == -1) {
-+				if (scan_global_state->bound_scan) {
++				if (bound_scan) {
 +					auto *original = reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]);
 +					auto *detoasted = PostgresFunctionGuard(pg_detoast_datum, original);
 +					std::unique_ptr<varlena, decltype(&pfree)> copy(detoasted == original ? nullptr : detoasted, pfree);
-+					ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result,
-+					                           scan_local_state.output_vector_size);
++					ConvertPostgresToDuckValue(attr->atttypid, PointerGetDatum(detoasted), result, row);
 +					continue;
 +				}
  				bool should_free = false;
  				Datum detoasted_value = DetoastPostgresDatum(
  				    reinterpret_cast<varlena *>(slot->tts_values[duckdb_output_index]), &should_free);
+@@ -2363,6 +2371,11 @@ ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, du
+ 	}
+ }
+ 
++void
++ConvertPostgresSlotToDuckRow(TupleTableSlot *slot, duckdb::DataChunk &output, duckdb::idx_t row) {
++	ConvertPostgresSlotToDuckRow(slot, output, row, false);
++}
++
+ void
+ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_local_state, TupleTableSlot *slot) {
+ 
+@@ -2374,7 +2387,7 @@ InsertTupleIntoChunk(duckdb::DataChunk &output, PostgresScanLocalState &scan_loc
+ 		scan_local_state.output_vector_size += slot->tts_values[0];
+ 		return;
+ 	}
+-	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size);
++	ConvertPostgresSlotToDuckRow(slot, output, scan_local_state.output_vector_size, scan_global_state->bound_scan);
+ 
+ 	scan_local_state.output_vector_size++;
+ 	scan_global_state->total_row_count++;
 diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
-index c2b7054..435f2db 100644
+index 378edfa66285fccee5c07da170d1331ed0550a38..302b2cbb3e30f5c00a6bb0f7342b6599ab66b5ab 100644
 --- a/src/scan/postgres_scan.cpp
 +++ b/src/scan/postgres_scan.cpp
-@@ -574,7 +574,12 @@ ScanSingleTuple(duckdb::DataChunk &output, PostgresScanLocalState &local_state)
+@@ -620,7 +620,12 @@ ScanSingleTuple(duckdb::DataChunk &output, PostgresScanLocalState &local_state)
  	// actual tuple to survive until the next call to GetNextTuple(), to be able to do index scans.
  	// Cf. issue 796 and 802
  	MemoryContext old_context = pg::MemoryContextSwitchTo(local_state.global_state->duckdb_scan_memory_ctx);
@@ -196,6 +228,3 @@ index c2b7054..435f2db 100644
  	pg::MemoryContextSwitchTo(old_context);
  	return true;
  }
--- 
-2.34.1
-

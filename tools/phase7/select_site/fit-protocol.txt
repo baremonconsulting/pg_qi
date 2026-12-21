@@ -7,32 +7,84 @@ allows two connections, PostgreSQL work_mem 4 MB, no parallel workers, JIT and p
 duckdb.threads=1, duckdb.max_memory=768 and a 3 GiB RLIMIT_AS. The relation files are read into the OS cache before
 each lane. Delivery is materialised and the result is one row, so first-row and completion latency nearly coincide.
 
-Training and validation run with the collecting fixture window, which permits both lanes and copies the observed
-categorical identities. Training takes 12 pairs per form and validation 18 further independent pairs per form, each
-pair on fresh backends in random lane order.
+The profile groups pair each SQL form with the provider's private instance class. A fresh backend measures initial
+creation. The reuse group prepares an instance by running the same request untimed in its assigned lane. To measure
+replacement, the lane runs one untimed request with a different positive memory budget before restoring the measured
+budget. The measured provider must report a separate categorical identity for each of the three classes, and the same
+physical shape across classes for each SQL form. The sampling plan randomises instance, form, input and lane order.
 
-Bounds come from the fitting pairs. Without an earlier calibration on the same site the prior is neutral, otherwise
-an earlier interval can only widen the new one. Native lower = min x 0.90, native upper = max x 1.3, provider
+Training and validation use the collecting fixture window with the observed categorical identities. Each group has
+12 fitting pairs and 18 independent validation pairs. Native lower = min x 0.90, native upper = max x 1.3, provider
 upper = max x 1.08 + 100 ms. The proposal axis gets the same 100 ms allowance. Other numerical workload axes span the
-fitting observations, cache residency included. Categorical axes must take a single value.
+fitting observations, cache residency included. Each categorical axis has one value in its window.
 
 Revision after round 9 (2026-11-30): cache residency was fixed to the site's admission range of 900000 to 1000000 ppm,
 which admitted residencies that no sample had measured; every routed sample of the earlier runs was at 1000000 ppm.
 It now spans the fitting observations like the other numerical axes, which can only narrow the windows.
 
-A form passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
-binomial) and both latency envelopes keep provider upper + 30 ms below native lower x 0.95.
+Revision for PQ-86 (2026-12-03): the groups were one per SQL form, measured on new backends only, and the provider
+folded its instance state into the physical shape. A repeated read in the same backend therefore missed every window.
+The provider now reports the instance class on its own axis, and each form has a group per class. Before training,
+check-lifecycle.sh runs the instance lifecycle controls with the fixture windows: 30 new backends each create and reuse
+an instance, replace it within the session, and run the replacement sequence with routing off, which must stay native
+and leave no instance. Every backend must exit cleanly.
 
-Confirmation then takes 12 untouched pairs per form at the held-out thresholds with the compiled windows. Every routed
+Revision for PQ-87 (2026-12-04), fixed before the first measurement under it: margin_evidence.py states the rule.
+For each latency measure, the independent validation pairs of a group must show the saving that the intervals claim.
+A pair wins when provider + 30 ms < native x 0.95. More than half of the 18 pairs must win, by a one-sided exact sign
+test at 95 percent confidence (13 wins or more). The windows carry the pairs and wins, and pg_qi repeats the test
+before it delegates. Every lane also records the stage report of its run (pg_qi.measure_select_stages): planning,
+proposal, transport, provider startup and execution, conversion and delivery. The fit and the confirmation check
+that each report belongs to its run and lies inside the client's completion time, and they report the medians.
+calibration.json (schema pg_qi.select_site.v3; v4 from PQ-88) lists the training and validation inputs, and the
+confirmation must use none of them.
+
+Revision for PQ-88 (2026-12-04), fixed before the first measurement under it: the groups also carry the session load.
+Every instance class and SQL form keeps a one-session group. The fresh and reused classes of each form also have a
+four-session group: three other sessions stay connected for the whole block and run the native analytic read (id >=
+190001, routing off, so they never take the capacity slot) in a loop. A long-lived client of a four-session server
+creates its instance once and then reuses it, so the reinitialised class has no four-session group. The site counts
+the client connections of the whole server for each request. Each lane starts once that count, read from SHOW
+qi_select_test.connections, equals the group's number of sessions, and the attested concurrency of every routed
+sample must equal it, so each window holds one session count. The measured servers allow five connections (the
+QIB-06 pilot's limit for four clients), which replaces the two-connection server above; the site treats the limit as
+an upper bound. calibration.json has schema pg_qi.select_site.v4, and windows are named
+form-instance-<sessions>s-<sample hash>. The coverage, envelope and margin rules below are unchanged and apply to
+every group, with 12 fitting, 18 validation and 12 confirmation pairs each. The gates add, besides the one-session
+control: the same control in the pilot's cooler cohort (native), a session connected to another database (two
+connections, native), the fresh and reused four-session reads (DuckDB, with first-row and completion times, declared
+memory and spill, each backend's peak resident memory and the delegated backend's writes), two reads that ask for the
+slot at once (one DuckDB, one `capacity`) and three connected sessions (native).
+
+Revision for PQ-91: measure, fit and confirm a session-count group only if its number of client connections is
+smaller than the number of CPUs in the running PostgreSQL backends' affinity mask. Record the mask in the samples
+and in calibration.json. Training, validation, confirmation and runtime gates agree on the observed mask.
+On a four-CPU host there are six fitted groups, with one session for every instance class and form. On a host
+with five or more available CPUs the four additional groups keep their four-session paired measurements and
+one-slot contention control. The original seed and the surviving groups' relative order, inputs, pair counts
+and limits are unchanged. At saturation the runtime gate requires native result parity with reason capacity and
+zero provider proposals and scans. The full four-session QIB-06 workload keeps its own independent gates.
+
+A group passes only when its independent pairs meet 80 percent coverage at 90 percent confidence (one-sided exact
+binomial), both latency envelopes keep provider upper + 30 ms below native lower x 0.95, and its held-out pairs confirm
+that saving for first row and completion.
+
+Confirmation then takes 12 untouched pairs per group at the held-out thresholds with the compiled windows. Every routed
 confirmation run must select DuckDB under the fitted profile, every pair must fall inside its intervals, and the
 one-sided 95 percent upper bound of the median paired completion ratio must be below 1. Finally an A/B/A replacement
 swaps in a provider whose only change is the attestation string. It must fall back to PostgreSQL with
 reason=calibration, while both controls select DuckDB.
 
+check-instances.sh runs after the confirmation report with the compiled windows. In one backend per SQL form, a new,
+a reused and a reinitialised instance must each select DuckDB under the window of its own class, with the same rows,
+types and SQLSTATE and the same plan fingerprint. A read with a changed DuckDB memory budget in between must fall
+back to PostgreSQL with a reason.
+
 check-gates.sh then runs gates.py on the confirmed binaries. One session must select DuckDB. With a second connected
-session the site reports two concurrent queries, outside every window, so 8 runs must fall back to PostgreSQL with
-reason=profile_unknown after the provider has planned its candidate; their completion time against routing off is
-the cost of a declined proposal. A partial FETCH from a cursor is outside the calibrated fetch demand and invocation,
+session and spare CPU capacity the site reports two concurrent queries, outside every window, so 8 runs must fall back
+to PostgreSQL with reason=profile_unknown after the provider has planned its candidate. Their completion time
+against routing off is the cost of a declined proposal. With two available CPUs the same workload requires native
+fallback with reason=capacity before a provider proposal. A partial FETCH from a cursor is outside the calibrated fetch demand and invocation,
 so the site must refuse it with reason=site_scope before the provider is asked. The calibrated Bind with a row limit
 on Execute is inside the windows except for its fetch demand, and must be refused the same way. The Bind's generic
 plan must have no carrier (not_observed;reason=uncalibrated). The calibrated query with an added oid comparison must

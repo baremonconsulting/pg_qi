@@ -1,8 +1,8 @@
-From 1573c00a608d737667e7b30825b49604745477c1 Mon Sep 17 00:00:00 2001
+From 24a0c9d1a0849b12d39c7cc4796472e734b31555 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sun, 29 Nov 2026 09:08:52 +0000
-Subject: [PATCH 22/41] Declare the streaming buffer and key the plan structure
- by relation position
+Subject: [PATCH] Declare the streaming buffer and key the plan structure by
+ relation position
 
 DuckDB buffers streamed vectors ahead of PostgreSQL's fetches, up to 10 MiB by
 default. The provider declared only one vector for a streaming result. The
@@ -21,7 +21,7 @@ Attestation pg_duckdb.local_select.25.
  3 files changed, 57 insertions(+), 9 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
-index 095ace6..3d4dde3 100644
+index 095ace66b84d9510f2002e69ab8a2691e92d3e55..3d4dde342b8f240600e4bfc126edc25a92c8ee92 100644
 --- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
 +++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
 @@ -1,5 +1,7 @@
@@ -52,7 +52,7 @@ index 095ace6..3d4dde3 100644
  
  bool ProveLocalSelect(const Query *query, LocalSelectProof *result);
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 5ef98a4..95e23f1 100644
+index 5ef98a4651d4d8a64b79b35022d86ddde2b38aa5..95e23f120fc64bcbaed1732e82e687080dab6e03 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -5,6 +5,8 @@
@@ -178,7 +178,7 @@ index 5ef98a4..95e23f1 100644
  	};
  	return provider;
 diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
-index 66efeed..4aca5df 100644
+index 66efeedaae6091136abbe12230b5bcd3bbeb0b39..4aca5dfd9f377b04106df22652a1c7d938e9a6b8 100644
 --- a/src/pgduckdb_local_select_proof.cpp
 +++ b/src/pgduckdb_local_select_proof.cpp
 @@ -948,7 +948,7 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
@@ -199,6 +199,3 @@ index 66efeed..4aca5df 100644
  		state.proof.RecordStructure(scan.column_ids.size());
  		for (const auto &column : scan.column_ids) {
  			state.proof.RecordStructure(column.GetPrimaryIndex());
--- 
-2.34.1
-

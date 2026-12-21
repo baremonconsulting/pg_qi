@@ -183,6 +183,15 @@ The site reserves capacity before the provider prepares its candidate.
 A refused reservation names its cause: `capacity` when no lease is free,
 `site_scope` when the request is outside the configuration the site was
 calibrated for, and `site_storage` when the site cannot measure a relation.
+The reference site has one cluster-wide lease, and for each request it
+attests the client connections of the whole server, whatever database they
+use. A server that allows more connections than the measured one is out of
+scope, but the number of connections it allows grants nothing. A delegated
+read needs a confirmed window for the attested connection count, and while
+one read holds the lease every other read that the site would admit gets
+`capacity`. A lease is returned when the provider
+declines, when the read fails or is cancelled, and when its portal closes or
+its transaction ends.
 PostgreSQL and the provider supply plan estimates. The site observes cache
 residency and concurrency and reports whether the planner statistics are
 current. Unconfident statistics leave the benefit unknown, with the reason
@@ -191,7 +200,14 @@ measurements, delivery mode, fetch demand, result size, resource bounds and
 proposal time to find a unique calibrated workload region. The region
 includes held-out observations and bounds for first row, completion and the
 requested partial fetch where applicable. A one-sided exact binomial test
-requires at least 80 percent coverage at 90 percent confidence. Each region
+requires at least 80 percent coverage at 90 percent confidence. The region
+also counts, for each of these measures, the independent held-out pairs in
+which the provider met the region's required saving: its latency plus the
+absolute margin below the native latency less the relative margin. A
+one-sided exact sign test must show at 95 percent confidence that more than
+half of such pairs meet it. The pairs are end-to-end latencies, so they
+include the proposal, the provider's startup, conversion, execution and
+delivery. Each region
 fixes the shape of the native and provider plans, the runtime identity, the
 invocation, the delivery and the wire formats. A shape covers node types,
 resolved procedures and operators, types, collations, sort keys, column
@@ -299,7 +315,9 @@ The benefit envelope compares both latency measures with the same required
 savings. It can reject a candidate when even the optimistic comparison
 misses the margin. A pass requires both conservative comparisons to meet
 the margin under calibrated ranges, trustworthy statistics and verified
-resource limits.
+resource limits. It also requires the region's held-out pairs to confirm
+the saving for every measure the envelope compares. The intervals are fitted
+on other pairs, so they alone do not show that the margin holds.
 
 ### Preconditions
 
@@ -404,6 +422,20 @@ every SELECT keeps its native plan, and the receipt names the cause.
   workload has been measured, `workload` with the benefit axes in the order of
   `QiBenefitWorkloadAxis`.
 
+Workload version 5 carries separate identities for the provider's physical
+shape and execution class. The execution class is a categorical value in the
+provider build and attestation namespace. A measured provider can use
+different classes for initial allocation, reuse and replacement of a private
+instance. Each class requires its own calibrated interval on the exact stack.
+A class without a calibrated window keeps the native plan
+(`profile_unknown`), and a candidate without a class has no valid plan
+evidence. The `plan` fingerprint continues to identify the inspected
+candidate.
+
+Calibration version 10 adds each window's held-out pairs. A site built for an
+earlier version is not used, and its reads keep the native plan with
+`reason=calibration`.
+
 The `reason` of a decision record is one of:
 
 - `selected`: a provider runs the statement.
@@ -436,12 +468,18 @@ The `reason` of a decision record is one of:
   capacity in this backend, or returned to PostgreSQL because a lock that
   its TOAST read needed was held by another transaction.
 - `benefit`: the workload could not be measured.
-- `profile_unknown`, `stats_unconfident`, `unfavourable`, `within_margin`,
-  `limits_unverified`, `input_invalid` and `arithmetic_overflow`: the benefit
-  gate did not pass. No single calibrated region contains the workload, the
-  planner statistics are not current, even the optimistic comparison misses
-  the required saving, only the optimistic comparison meets it, the resource
-  limits are unverified, or the measurements are inconsistent or overflow.
+- `profile_unknown`, `profile_ambiguous`, `stats_unconfident`,
+  `unfavourable`, `within_margin`, `margin_unvalidated`, `limits_unverified`,
+  `input_invalid` and `arithmetic_overflow`: the benefit gate did not pass.
+  No calibrated region contains the workload, more than one does, the
+  planner statistics are not current, or even the optimistic comparison
+  misses the required saving. `within_margin` means that only the optimistic
+  comparison meets the saving, or that the held-out pairs do not confirm it,
+  as for a near tie or a noisy holdout. `margin_unvalidated` means that a
+  compared measure has no held-out pairs, too few to confirm the saving at
+  95 percent confidence, or a lower declared confidence. The remaining
+  reasons mean unverified resource limits, or inconsistent or overflowing
+  measurements.
 - `deadline`: a statement or transaction deadline does not cover the measured
   bounds of the provider attempt and a native retry.
 - `resource_completion` and `source_data`: an approved materialisation was

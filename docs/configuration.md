@@ -26,6 +26,7 @@ verify the effective setting and close or drain accepted portals.
 |---|---|---|---|
 | `pg_qi.enabled` | `superuser` | `on` | Enables pg_qi policy evaluation. |
 | `pg_qi.routing_mode` | `superuser` | `off` | Selects the routing mode. |
+| `pg_qi.measure_select_stages` | `superuser` | `off` | Collects optional timings for client SELECT execution in this backend. |
 | `pg_qi.spill_distinct_threshold` | `superuser` | `5.5` | DISTINCT workload threshold for shadow spill estimates. |
 | `pg_qi.spill_group_threshold` | `superuser` | `4` | Grouping threshold for shadow spill estimates. |
 | `pg_qi.spill_sort_threshold` | `superuser` | `2.5` | Sort threshold for shadow spill estimates. |
@@ -55,6 +56,7 @@ The installation also defines settings omitted from `pg_settings` and
 | Setting | Context | Purpose |
 |---|---|---|
 | `pg_qi.qualified_evidence` | `internal` | Qualified execution receipt. A fresh superuser session returns `none` before its first qualifying read. |
+| `pg_qi.select_stage_timings` | `internal` | Last opt-in SELECT stage observation in this backend. |
 | `pg_qi.qualified_plan_id` | `internal` | Backend-local counter of completed, attributable qualified plans for the protocol audit. A prepared reuse can keep this counter while reporting a new execution receipt. |
 | `pg_qi.decision_snapshot` | `internal` | Atomic V3 observation with separately versioned P0 and SELECT records. |
 | `pg_qi.plan_features`, `pg_qi.stats_confidence`, `pg_qi.profile_evidence`, `pg_qi.benefit_evidence`, `pg_qi.spill_evidence`, `pg_qi.select_evidence` | `internal` | Private supporting evidence. Correlate records by their event identity. |
@@ -64,6 +66,35 @@ The installation also defines settings omitted from `pg_settings` and
 Read `qualified_evidence` from a superuser connection. The provider and
 the measured site supply their own settings.
 [Qualified receipt v1](production-decision-contract.md#receipt-fields-and-reason-codes) · [Measured site settings](../tools/phase7/select_site/README.md)
+
+## SELECT stage timings
+
+For a diagnostic run, set `pg_qi.measure_select_stages = on` as a
+superuser. Execute the SELECT and then read `SHOW pg_qi.select_stage_timings`
+on the same connection. Disable the setting for confirmation timings.
+The observation carries `version=1`, a backend-local run number, and the
+V1 receipt sequence for the same execution when a new one was published.
+Sequence zero means the run published no new receipt. The receipt and
+decision snapshot retain their existing formats. The observation includes
+SQLSTATE and captures no SQL text or input values.
+
+The timings are monotonic nanoseconds. A value of `na` marks an absent
+stage, including a reused plan with no new planner call.
+
+| Field | Boundary |
+|---|---|
+| `planner_ns` | Time in the new downstream plan and pg_qi planner hook. A Bind-generated plan can be associated with its subsequent execution. |
+| `qualification_ns` | Time before executor row production, excluding provider execution already measured inside that interval. |
+| `transport_ns` | Provider parameter conversion and result marshalling. Parameter conversion can overlap qualification. |
+| `provider_ns` | Work after the physical plan vote in the provider submit, plus execution during streaming fetches. |
+| `materialise_ns` | Work in the materialising submit after the vote. This interval is included in `provider_ns`. |
+| `delivery_ns` | Time in delivery of rows to the PostgreSQL frontend receiver. |
+| `first_row_ns`, `run_ns` | Time from executor run entry to delivery of the first row and run completion. A failed or empty run can lack a first row. |
+
+These intervals locate cost within the server. Client-side first-row and
+completion clocks also include protocol, transport outside PostgreSQL's
+receiver and application overhead. Compare them on a paired diagnostic
+run and account for overlapping intervals before computing residual time.
 
 ## Shadow snapshots
 

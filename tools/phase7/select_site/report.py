@@ -6,28 +6,31 @@ import sys
 from pathlib import Path
 from statistics import median
 
-from measurement_plan import FORMS, LANES, confirmation_plan
+from margin_evidence import stage_summary
+from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, group_name,
+                              instance_confirmation_plan, measurement_groups, sample_affinity)
 
 
 class ConfirmationFailed(Exception):
     """A complete confirmation did not reproduce a qualified benefit."""
 
 
-def pair_samples(rows):
+def pair_samples(rows, affinity=None):
     if not isinstance(rows, list):
         raise ValueError("confirmation samples must be an array")
     expected = {
-        (block, form, lane): value
-        for block, (form, value, lanes) in enumerate(confirmation_plan())
+        (block, instance, form, sessions, lane): value
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan(affinity))
         for lane in lanes
     }
-    pairs = {form: {} for form in FORMS}
+    pairs = {}
     seen = set()
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("confirmation sample must be an object")
         block, form, lane = row["block"], row["form"], row["lane"]
-        key = (block, form, lane)
+        instance, sessions = row.get("instance"), row.get("sessions")
+        key = (block, instance, form, sessions, lane)
         if type(block) is not int or key not in expected:
             raise ValueError(f"unplanned confirmation sample {key!r}")
         if key in seen:
@@ -35,39 +38,62 @@ def pair_samples(rows):
         if type(row["input"]) is not int or row["input"] != expected[key]:
             raise ValueError(f"wrong input for confirmation sample {key!r}")
         seen.add(key)
-        pairs[form].setdefault(block, {})[lane] = row
+        group = group_name(form, instance, sessions)
+        pairs.setdefault(group, {}).setdefault(block, {})[lane] = row
     missing = expected.keys() - seen
     if missing:
         raise ValueError(f"missing {len(missing)} confirmation samples, starting with {min(missing)!r}")
+    if sample_affinity(rows) != affinity:
+        raise ValueError("confirmation samples use a different backend CPU affinity than calibration")
     return pairs
 
 
+def profiles(calibration):
+    suffix = calibration["sample_sha256"][:16]
+    groups = {}
+    windows = calibration["windows"]
+    for instance, form, sessions in measurement_groups(calibration_affinity(calibration)):
+        group = group_name(form, instance, sessions)
+        name = f"{group}-{suffix}"
+        profile = windows[name]
+        if (profile["form"], profile["instance"], profile["sessions"]) != (form, instance, sessions):
+            raise ValueError(f"{name} has a different calibrated instance, SQL form or session load")
+        groups[group] = name, form, profile
+    if len(groups) != len(windows):
+        raise ValueError("unexpected calibration profiles")
+    return groups
+
+
 def confirm(calibration, rows):
-    samples = pair_samples(rows)
-    if set(calibration["profiles"]) != set(FORMS):
-        raise ValueError("calibration profiles do not match the confirmation forms")
+    # Calibrations are per instance class, SQL form and session load (PQ-86); the per-form ones before it have no schema.
+    if calibration.get("schema") != PROFILE_SCHEMA:
+        raise ValueError("unsupported calibration schema")
+    samples = pair_samples(rows, calibration_affinity(calibration))
+    # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
+    reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
+    if reused:
+        raise ValueError(f"confirmation reuses calibration inputs {reused}")
     report = {}
-    for form in FORMS:
-        profile = calibration["profiles"][form]
-        pairs = samples[form]
+    for group, (profile_id, form, profile) in profiles(calibration).items():
+        pairs = samples[group]
         ratios = []
         latency = {lane: [] for lane in LANES}
         covered = 0
         for block, pair in pairs.items():
             native, adopt = pair["native"], pair["adopt"]
             if native["result"] != adopt["result"]:
-                raise ConfirmationFailed(f"{form} block {block} returned different rows")
+                raise ConfirmationFailed(f"{group} block {block} returned different rows")
             receipt = dict(field.split("=", 1) for field in adopt["witness"].split(";"))
             if receipt["engine"] != "duckdb" or receipt["provider_scans"] != "1":
-                raise ConfirmationFailed(f"{form} block {block} missed the expected DuckDB scan")
-            if receipt["profile"] != f"{form}-{calibration['sample_sha256'][:16]}":
-                raise ConfirmationFailed(f"{form} block {block} selected the wrong profile")
+                raise ConfirmationFailed(f"{group} block {block} missed the expected DuckDB scan")
+            if receipt["profile"] != profile_id:
+                raise ConfirmationFailed(f"{group} block {block} selected the wrong profile")
             workload = list(map(int, receipt["workload"].split(",")))
             lower, upper = profile["lower"], profile["upper"]
             if len(workload) != len(lower) or len(workload) != len(upper):
-                raise ValueError(f"{form} block {block} has the wrong workload dimensions")
+                raise ValueError(f"{group} block {block} has the wrong workload dimensions")
             if any(not lo <= current <= hi for current, lo, hi in zip(workload, lower, upper)):
-                raise ConfirmationFailed(f"{form} block {block} fell outside the fitted workload")
+                raise ConfirmationFailed(f"{group} block {block} fell outside the fitted workload")
             in_interval = True
             for lane, row in pair.items():
                 index = 0 if lane == "native" else 2
@@ -75,7 +101,7 @@ def confirm(calibration, rows):
                 for metric, bounds in profile["latency"].items():
                     observed = row[metric]
                     if not math.isfinite(observed) or observed <= 0:
-                        raise ValueError(f"invalid {metric} in {form} block {block}, lane {lane}")
+                        raise ValueError(f"invalid {metric} in {group} block {block}, lane {lane}")
                     in_interval &= bounds[index] <= observed * 1e6 <= bounds[index + 1]
             covered += in_interval
             ratios.append(adopt["completion_ms"] / native["completion_ms"])
@@ -84,10 +110,10 @@ def confirm(calibration, rows):
                               if sum(math.comb(trials, k) for k in range(rank, trials + 1)) / (2 ** trials) <= .05)
         ratio_bound = sorted(ratios)[one_sided_rank - 1]
         if ratio_bound >= 1:
-            raise ConfirmationFailed(f"{form} upper paired-ratio bound {ratio_bound:.6g} is not below one")
+            raise ConfirmationFailed(f"{group} upper paired-ratio bound {ratio_bound:.6g} is not below one")
         if covered != trials:
-            raise ConfirmationFailed(f"{form} covered {covered} of {trials} planned pairs")
-        report[form] = {
+            raise ConfirmationFailed(f"{group} covered {covered} of {trials} planned pairs")
+        report[group] = {
             "confirmed_pairs": trials,
             "confirmed_interval_hits": covered,
             "upper_95pct_median_paired_ratio": ratio_bound,
@@ -102,6 +128,8 @@ def confirm(calibration, rows):
             "completion_with_parse_ms": None if form == "literal" else {
                 lane: median(row["completion_ms"] + row["parse_ms"] for row in observations)
                 for lane, observations in latency.items()},
+            # Proposal, provider startup and execution, conversion and delivery inside each compared latency.
+            "stages_ms": stage_summary([row for pair in pairs.values() for row in pair.values()]),
         }
     return report
 

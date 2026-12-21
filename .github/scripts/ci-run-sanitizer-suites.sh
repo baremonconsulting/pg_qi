@@ -45,6 +45,7 @@ production_checks() {
     bash tests/phase7/verify_profile.sh "$major"
     bash tests/phase7/verify_profile_parser.sh
     bash tests/phase7/verify_benefit_model.sh
+    bash tests/phase7/verify_site_scope.sh
     python3 -m unittest tests/phase7/test_decision_snapshot.py tests/phase7/test_pq42_ci.py
     bash tests/phase7/verify_noninterference.sh "$major" "$artefacts/noninterference"
     bash tests/explain_guard/verify.sh "$major"

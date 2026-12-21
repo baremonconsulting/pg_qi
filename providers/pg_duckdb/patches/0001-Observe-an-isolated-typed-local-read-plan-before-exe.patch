@@ -1,8 +1,7 @@
-From 35e5090e60310b99012b51f0f6bab02392c7e2d8 Mon Sep 17 00:00:00 2001
+From 458d3ca75f2b51c86ea37223f60b87ba79cd85e3 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Sat, 28 Nov 2026 18:06:07 +0000
-Subject: [PATCH 01/41] Observe an isolated typed local read plan before
- execution
+Subject: [PATCH] Observe an isolated typed local read plan before execution
 
 ---
  include/pgduckdb/pgduckdb_local_read.h   |  42 ++++
@@ -17,7 +16,7 @@ Subject: [PATCH 01/41] Observe an isolated typed local read plan before
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
 new file mode 100644
-index 0000000..0b55b9b
+index 0000000000000000000000000000000000000000..0b55b9b86fef0b644f4c8db377859001e961dbdf
 --- /dev/null
 +++ b/include/pgduckdb/pgduckdb_local_read.h
 @@ -0,0 +1,42 @@
@@ -65,7 +64,7 @@ index 0000000..0b55b9b
 +extern void RegisterPgDuckdbLocalReadProbe(void);
 diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
 new file mode 100644
-index 0000000..fe88a68
+index 0000000000000000000000000000000000000000..fe88a6895419ae970c2095f9029d95de898f8934
 --- /dev/null
 +++ b/include/pgduckdb/pgduckdb_local_read.hpp
 @@ -0,0 +1,12 @@
@@ -82,18 +81,18 @@ index 0000000..fe88a68
 +
 +} // namespace pgduckdb
 diff --git a/src/catalog/pgduckdb_table.cpp b/src/catalog/pgduckdb_table.cpp
-index 9472397..5cbef69 100644
+index 2ae4ac1c5cbb93bd69c1bf385b9c3ba60722bd6c..5548f039e1893818639c59b9db95a077f04a98f6 100644
 --- a/src/catalog/pgduckdb_table.cpp
 +++ b/src/catalog/pgduckdb_table.cpp
 @@ -5,6 +5,7 @@
  #include "pgduckdb/logger.hpp"
  #include "pgduckdb/pg/relations.hpp"
- #include "pgduckdb/pgduckdb_process_lock.hpp"
+ #include "pgduckdb/pg/transactions.hpp"
 +#include "pgduckdb/pgduckdb_local_read.hpp"
  #include "pgduckdb/pgduckdb_types.hpp" // ConvertPostgresToDuckColumnType
+ #include "pgduckdb/pgduckdb_utils.hpp"
  
- #include "duckdb/parser/parsed_data/create_table_info.hpp"
-@@ -58,9 +59,15 @@ PostgresTable::GetStatistics(duckdb::ClientContext &, duckdb::column_t) {
+@@ -68,9 +69,15 @@ PostgresTable::GetStatistics(duckdb::ClientContext &, duckdb::column_t) {
  }
  
  duckdb::TableFunction
@@ -112,7 +111,7 @@ index 9472397..5cbef69 100644
  
  duckdb::TableStorageInfo
 diff --git a/src/pgduckdb.cpp b/src/pgduckdb.cpp
-index a7961e7..3735cbd 100644
+index 1157a5c22cf44a7ffa8675f1bd5b3df9bbf5dbe7..49f2aa2fe5a947f263ba141edde073554c9cb346 100644
 --- a/src/pgduckdb.cpp
 +++ b/src/pgduckdb.cpp
 @@ -6,6 +6,7 @@
@@ -123,8 +122,8 @@ index a7961e7..3735cbd 100644
  }
  
  #include "pgduckdb/pgduckdb_background_worker.hpp"
-@@ -38,5 +39,6 @@ _PG_init(void) {
- 	DuckdbInitNode();
+@@ -40,5 +41,6 @@ _PG_init(void) {
+ 	pgduckdb::InitWorkerBatchScan();
  	pgduckdb::InitBackgroundWorkersShmem();
  	pgduckdb::RegisterDuckdbXactCallback();
 +	RegisterPgDuckdbLocalReadProbe();
@@ -132,7 +131,7 @@ index a7961e7..3735cbd 100644
  } // extern "C"
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
 new file mode 100644
-index 0000000..8f42432
+index 0000000000000000000000000000000000000000..8f424321dd55685dbab961fa25b93b5ec61bd5bc
 --- /dev/null
 +++ b/src/pgduckdb_local_read.cpp
 @@ -0,0 +1,269 @@
@@ -405,6 +404,3 @@ index 0000000..8f42432
 +	};
 +	*find_rendezvous_variable(PGDUCKDB_LOCAL_READ_PROBE_SLOT) = &probe;
 +}
--- 
-2.34.1
-

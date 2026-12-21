@@ -1,4 +1,4 @@
-From b4df1b0c42776dafd8093f5c7a9aee46043af242 Mon Sep 17 00:00:00 2001
+From 218c970e1134a410b6e567432b810a4cfa599bd8 Mon Sep 17 00:00:00 2001
 From: baremonconsulting <baremonconsulting@gmail.com>
 Date: Mon, 30 Nov 2026 15:08:20 +0000
 Subject: [PATCH] Use British spelling in the provider interface's comments
@@ -10,7 +10,7 @@ British spelling. No declaration changes.
  1 file changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
-index 3d20c43..5a1812d 100644
+index 3d20c432f8ea4dffc560dd943873166dd0895f95..5a1812d993048e6b6e64fb22fa9ceaa0814e10bd 100644
 --- a/include/pgduckdb/qi_select_provider.h
 +++ b/include/pgduckdb/qi_select_provider.h
 @@ -155,7 +155,7 @@ typedef struct QiSelectTransportRecord
@@ -40,6 +40,3 @@ index 3d20c43..5a1812d 100644
      bool attests_native_plan;
      /* Required to advertise QI_SELECT_SCROLL. Restore the initial position. */
      bool (*rewind)(void *cursor);
--- 
-2.34.1
-
