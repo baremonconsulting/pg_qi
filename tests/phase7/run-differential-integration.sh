@@ -205,7 +205,8 @@ SQL
 run_case bind-catalogue-read true PASS_OR_FORCE_DECLINED '[{"oid":26,"value":"0"}]' <<'SQL'
 SELECT count(*) FROM pg_catalog.pg_class WHERE oid > $1;
 SQL
-run_case character-typmod true FAIL <<'SQL'
+# The pinned provider preserves the native character descriptor and values.
+run_case character-typmod true PASS <<'SQL'
 SELECT label::varchar(20) AS vc, label::char(20) AS bp
 FROM witness_fixture ORDER BY id LIMIT 1;
 SQL
