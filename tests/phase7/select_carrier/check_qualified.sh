@@ -48,7 +48,7 @@ make -C "$output" PG_CONFIG="$config" all >"$output/build.log" 2>&1
 # The reference measured site must build for every major, with its collecting fixture windows.
 measured="$output/measured-site"
 mkdir -m 0700 "$measured" "$measured/include"
-cp "$site/../../../tools/phase7/select_site/"{Makefile,qi_measured_site.c,site_scope.h} "$measured/"
+cp "$site/../../../tools/phase7/select_site/"{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h} "$measured/"
 cp "$site/../../../tools/phase7/select_site/fixture-windows.h" "$measured/windows.h"
 cp -r "$headers/pg_qi" "$measured/include/"
 sed 's/^#define LAB_\(POSTGRES\|PROVIDER\|ENGINE\)_BUILD/#define SITE_\1_BUILD/; s/^#define LAB_PG_QI_BUILD/#define SITE_ROUTER_BUILD/; s/^#define LAB_ATTESTATION/#define SITE_PROVIDER_ATTESTATION/' \

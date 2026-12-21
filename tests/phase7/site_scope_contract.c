@@ -6,7 +6,29 @@
 
 #include "site_scope.h"
 
+#include <sched.h>
 #include <stdio.h>
+
+/* Substitute only the adapter's system call in this standalone fixture. */
+static cpu_set_t test_mask;
+static int test_status;
+static unsigned int test_calls;
+static bool test_args_valid;
+
+static int
+test_sched_getaffinity(pid_t pid, size_t cpusetsize, cpu_set_t *cpus)
+{
+    test_calls++;
+    test_args_valid = pid == 0 && cpusetsize == sizeof(*cpus);
+    if (!test_args_valid || test_status != 0)
+        return -1;
+    *cpus = test_mask;
+    return 0;
+}
+
+#define sched_getaffinity test_sched_getaffinity
+#include "site_affinity.h"
+#undef sched_getaffinity
 
 typedef struct ScopeCase
 {
@@ -74,6 +96,47 @@ main(void)
             return 100 + (int) i + 1;
         }
     }
+    /* Exercise the actual affinity adapter with a known mask and an unavailable mask. */
+    static const struct
+    {
+        const char *name;
+        int status;
+        int mask_cpus;
+        int connected;
+        int expected_cpus;
+        bool spare;
+    } affinities[] = {
+        {"known mask with spare CPU", 0, 4, 3, 4, true},
+        {"known full mask", 0, 4, 4, 4, false},
+        {"one CPU", 0, 1, 1, 1, false},
+        {"empty mask", 0, 0, 1, 0, false},
+        {"unavailable affinity", -1, 4, 1, 0, false},
+    };
+
+    for (size_t i = 0; i < sizeof(affinities) / sizeof(affinities[0]); i++)
+    {
+        int available;
+        bool spare;
+
+        CPU_ZERO(&test_mask);
+        for (int cpu = 0; cpu < affinities[i].mask_cpus; cpu++)
+            CPU_SET(cpu * 2, &test_mask);
+        test_status = affinities[i].status;
+        test_calls = 0;
+        test_args_valid = false;
+
+        available = site_available_cpus();
+        spare = site_has_spare_cpu(affinities[i].connected, available);
+        if (test_calls != 1 || !test_args_valid ||
+            available != affinities[i].expected_cpus || spare != affinities[i].spare)
+        {
+            printf("affinity case %zu (%s): CPUs=%d, expected %d; spare=%d, expected %d\n",
+                   i + 1, affinities[i].name, available, affinities[i].expected_cpus,
+                   spare, affinities[i].spare);
+            return 200 + (int) i + 1;
+        }
+    }
     puts("PQ-88 site scope contract PASS");
+    puts("PQ-91 CPU affinity adapter contract PASS");
     return 0;
 }

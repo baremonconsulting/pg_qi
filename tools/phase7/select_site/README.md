@@ -15,8 +15,9 @@ windows instead. Their latencies are not measurements.
   therefore never mean four delegations: the one slot lets one read delegate at a time, and any other read that the
   site would admit gets `capacity`. When the client connections occupy every CPU the backend may run on (its CPU
   affinity mask), the site also refuses with `capacity` before it samples anything: a delegated read is one
-  continuous CPU burst and would hold a CPU that the other sessions' short reads need (PQ-91). It samples OS
-  cache residency with `mincore` for the heap, TOAST
+  continuous CPU burst and would hold a CPU that the other sessions' short reads need (PQ-91). An unavailable
+  or empty backend affinity mask also gives `capacity`. The site scope contract test covers the affinity adapter.
+  The site samples OS cache residency with `mincore` for the heap, TOAST
   and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
   foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
   makes it refuse with `site_storage`. It reports whether planner statistics are current, and it digests the

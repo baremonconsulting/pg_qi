@@ -9,9 +9,7 @@
 #include "postgres.h"
 
 #include <fcntl.h>
-#include <limits.h>
 #include <math.h>
-#include <sched.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -38,6 +36,7 @@
 
 #include "build_ids.h"
 #include "windows.h"
+#include "site_affinity.h"
 #include "site_scope.h"
 
 PG_MODULE_MAGIC;
@@ -284,19 +283,6 @@ calibrated_shape(const QiSelectRequest *request)
 }
 #endif
 
-/* PQ-91: the CPUs this backend may run on, from its affinity mask; 0 when unknown. */
-static int
-available_cpus(void)
-{
-    cpu_set_t cpus;
-    long online;
-
-    if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0)
-        return CPU_COUNT(&cpus);
-    online = sysconf(_SC_NPROCESSORS_ONLN);
-    return online > 0 && online <= INT_MAX ? (int) online : 0;
-}
-
 static void *
 reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRefusal *refusal)
 {
@@ -333,7 +319,7 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         return NULL;
     /* PQ-91: no delegation while the client sessions occupy every CPU the server may use. */
     *refusal = QI_SELECT_SITE_CAPACITY;
-    if (!site_has_spare_cpu(connected, available_cpus()))
+    if (!site_has_spare_cpu(connected, site_available_cpus()))
         return NULL;
     *refusal = QI_SELECT_SITE_STORAGE;
     /*

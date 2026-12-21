@@ -19,7 +19,7 @@ dir=$(mktemp -d "$work_root/perf/b.XXXXXX")
 chmod 700 "$dir"
 printf 'Measurement evidence %s\n' "$dir" >&2
 data_root="$dir/bench"
-cp "$template"/{Makefile,qi_measured_site.c,site_scope.h,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
+cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
 mkdir -m 700 "$dir/socket" "$dir/include"
 cp -r "$qi/src/include/pg_qi" "$dir/include/"
 
