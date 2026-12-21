@@ -27,6 +27,10 @@ pin passes bootstrap and the instrumented suite with function checking enabled.
 
 ## pg_duckdb scan query text under ASan
 
+The upstream correction is included in the current pg_duckdb 1.2.3 pin.
+The record below describes the earlier 1.2.2 build and its historical
+sanitiser coverage limitation.
+
 Finding ID: `pg-duckdb-scan-query-text`.
 
 pg_duckdb 1.2.2 at `4e921ffbe4a16b3caec6cf24ca0151fa9d88032d` leaves the
@@ -83,10 +87,9 @@ Upstream fixed [duckdb/pg_duckdb#1150](https://github.com/duckdb/pg_duckdb/issue
 on its main branch in [PR #1153](https://github.com/duckdb/pg_duckdb/pull/1153)
 on 30 November 2026. The stock 1.2.2 pin predates the fix.
 
-The address job sets `PG_QI_KNOWN_FINDINGS=pg-duckdb-scan-query-text`. It skips
-only the `explain_analyze` case of `tests/explain_guard/verify.sh`. The
-undefined job and the ordinary CI still run that case. Remove the variable
-once the pinned pg_duckdb keeps the scan query text alive for the whole scan.
+The earlier address job used a scoped exclusion for one explain-guard case.
+The current 1.2.3 workflow removes that exclusion, so both sanitiser modes
+and ordinary CI run the complete explain-guard suite.
 
 ## Patched provider qualification
 

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Record exact source archives and per-gate evidence for beta qualification.
 - Require every planned lane in the measured site's confirmation report.
+- Restore complete ASan explain-guard coverage with the pg_duckdb 1.2.3
+  pin, retiring the historical scoped provider exclusion.
 
 ## [0.1.0-beta.1] - 2026-12-03
 
