@@ -101,7 +101,7 @@ main(void)
     {
         const char *name;
         int status;
-        int mask_cpus;
+        size_t mask_cpus;
         int connected;
         int expected_cpus;
         bool spare;
@@ -119,7 +119,7 @@ main(void)
         bool spare;
 
         CPU_ZERO(&test_mask);
-        for (int cpu = 0; cpu < affinities[i].mask_cpus; cpu++)
+        for (size_t cpu = 0; cpu < affinities[i].mask_cpus; cpu++)
             CPU_SET(cpu * 2, &test_mask);
         test_status = affinities[i].status;
         test_calls = 0;
