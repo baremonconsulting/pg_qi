@@ -90,6 +90,66 @@ The production matrix rejects any production scenario recorded as `NOT_RUN`; a l
 run may retain that state only when the caller has not enabled the strict
 `PG_QI_REJECT_NOT_RUN=1` gate.
 
+## Generated differential corpus
+
+The [informational workflow](../.github/workflows/generated-differential.yml)
+runs PQ-94 on the pinned PostgreSQL 18.7 and patched-provider stack. It uses
+the existing three-arm oracle with native and shadow PostgreSQL execution and
+externally forced DuckDB execution. The isolated witness must identify the
+engine actually used by each arm, and the arms must import the same snapshot.
+The test driver checks the effective provider worker setting on each connection
+and records the transaction state before execution, after execution and after
+rollback. The provider scan notices record actual launched workers.
+
+The generator covers bounded ordinary heap tables, joins, aggregates including
+DISTINCT, grouping, unordered bags and deterministic ORDER BY with LIMIT. Its
+typed inputs include integer and character values, booleans, temporal values,
+numeric, UUID and JSON, with duplicate, NULL and boundary values in the fixtures.
+Result comparison retains the existing oracle's supported descriptors; other
+attested input types are exercised through predicates and projections returning
+supported result types. This is synthetic differential evidence. The measured
+site's [claim boundary](qualified-claim-boundary.md) governs qualified routing.
+
+The NULL Bind is used in a typed column comparison. A directly projected NULL
+parameter was declined by the external-force path with an UNKNOWN type during
+development. Its oracle verdict was INCONCLUSIVE, and the positive corpus
+requires actual provider execution of the typed comparison.
+
+Use the private installation and manifest produced by the beta build recipe.
+The test harness builds its own production pg_qi and separate execution witness
+and starts a new socket-only cluster. For example, from the exact source tree:
+
+```sh
+export PG_CONFIG=/path/to/beta-build/prefix/bin/pg_config
+export PQ94_PROVIDER_MANIFEST=/path/to/beta-build/manifest.txt
+export PG_QI_BUILD_ID=$(git rev-parse HEAD)
+bash tests/phase7/run-differential-integration.sh 18 /tmp/pgqi-generated-new generated --random-seed
+```
+
+The three fixed seeds are 94, 20261218 and 20261226. The optional random seed
+is retained before acquisition with the generated SQL, bindings, fixture digests
+and build identities. Each seed runs with provider workers set to two and zero.
+The parallel-scan control must show the requested execution mode. A sustained
+`ParallelFinish` wait from a matching backend and query triggers the watchdog;
+the driver and outer case also have bounded deadlines. The evidence includes
+the oracle receipts, provider notices and watchdog log. Each generated positive
+SELECT requires a complete three-arm PASS. Declines, incomplete execution,
+matching unexpected errors and divergences fail the job.
+
+Replay a retained case with its seed and worker setting in another new lab:
+
+```sh
+bash tests/phase7/run-differential-integration.sh 18 /tmp/pgqi-replay-new generated \
+  --seed 94 --workers 2 --case parallel-scan
+```
+
+On a failure the runner retains the original acquisition and replays the case
+from its seed. A bounded fixture reduction keeps only smaller inputs that
+reproduce the same confirmed failure. The regression artefact records the
+retained fixture sizes, SQL, bindings, build and each attempt. The workflow
+reports its real outcome and uploads the evidence. Promotion to a required
+check requires a separate decision.
+
 Run the local checks only against a disposable PostgreSQL test installation.
 The probes create and drop database objects and some install a test fixture:
 
