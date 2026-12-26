@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "records": {
+    "stage_timings": {
+      "identity": {
+        "cid": "0123456789abcdef0123456789abcdef",
+        "g": "1",
+        "e": "1"
+      },
+      "value": "version=1;run=11;receipt_sequence=7;sqlstate=00000;planner_ns=17000;qualification_ns=15000;transport_ns=20000;provider_ns=70000;materialise_ns=60000;delivery_ns=4500;first_row_ns=90000;run_ns=100000"
+    },
+    "qualified_evidence": {
+      "version": 1,
+      "identity": {
+        "cid": "0123456789abcdef0123456789abcdef",
+        "g": "1",
+        "e": "1"
+      },
+      "value": "sequence=7;engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=2;reason=selected;delivery=materialized;proposals=1;invocation=simple;protocol=text;provider=pg_duckdb;plan=1234;profile=synthetic-window"
+    },
+    "decision_snapshot": {
+      "value": "v=3;sv=3;s=complete;cid=0123456789abcdef0123456789abcdef;g=1;e=1;mode=shadow;enabled=on;context=proven_client;barrier=closed;policy=pass_through;request_applied=off;force=off;engine=unknown;verification=unverified;observation=no_authoritative_match;lifecycle=fresh_execution;legacy_p0.present=on;legacy_p0.version=1;legacy_p0.state=execution_unproved;legacy_p0.facts=bounded;legacy_p0.reason=ok;legacy_p0.capability=count_star;legacy_p0.eligible=unknown;legacy_p0.safe=unknown;legacy_p0.beneficial=unknown;legacy_p0.recommendation=insufficient_evidence;legacy_p0.decision_reason=400;legacy_p0.rule=1;legacy_p0.model=1;legacy_p0.certificate=1;select.present=on;select.version=1;select.state=execution_attributed;select.preflight=preflight_passed;select.eligible=unknown;select.safe=unknown;select.beneficial=unknown"
+    }
+  }
+}
