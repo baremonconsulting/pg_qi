@@ -4,8 +4,16 @@ set -euo pipefail
 
 major=${1:?PostgreSQL major version is required}
 output=${2:?private output directory is required}
+mode=${3:-fixed}
+if [[ "$mode" == generated ]]; then
+    shift 3
+elif [[ "$mode" != fixed ]]; then
+    printf 'Unknown differential mode: %s\n' "$mode" >&2
+    exit 2
+fi
 output=$(realpath -m "$output")
 pgconfig=${PG_CONFIG:-/usr/lib/postgresql/$major/bin/pg_config}
+pgconfig=$(realpath "$pgconfig")
 pgbin=$(dirname "$pgconfig")
 port=$((55500 + major))
 data=$output/data
@@ -13,6 +21,17 @@ socket=$output/socket
 log=$output/postgresql.log
 run=$output/run
 libs=$output/libs
+extra_options=
+
+if [[ "$mode" == generated ]]; then
+    provider_manifest=$(realpath "${PQ94_PROVIDER_MANIFEST:?qualified provider build manifest is required}")
+    export PG_QI_BUILD_ID="${PG_QI_BUILD_ID:?exact tested source revision is required}"
+    export PG_QI_POSTGRES_BUILD_ID
+    PG_QI_POSTGRES_BUILD_ID=$(sed -n 's/^postgres_build_identity=//p' "$provider_manifest")
+    [[ $PG_QI_BUILD_ID =~ ^[0-9a-f]{40}$ && $PG_QI_POSTGRES_BUILD_ID =~ ^[0-9a-f]{64}$ ]]
+    site=$(printf '%s\n' "$PG_QI_BUILD_ID" "$output" | sha256sum | cut -d' ' -f1)
+    extra_options=" -c pg_qi.site_build_id=$site -c max_parallel_workers=4 -c max_worker_processes=8 -c autovacuum=off -c jit=off -c TimeZone=UTC -c duckdb.threads=1 -c duckdb.async_threads=0 -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off"
+fi
 
 test ! -e "$output"
 mkdir -m 0700 "$output"
@@ -33,14 +52,49 @@ if strings pg_qi.so | grep -E 'pg_qi_witness|pg_qi_execution_witness' >/dev/null
     exit 1
 fi
 
-"$pgbin/initdb" -D "$data" --no-locale --encoding=UTF8 --no-sync >"$output/initdb.log"
-"$pgbin/pg_ctl" -D "$data" -l "$log" -o \
-    "-p $port -k $socket -c listen_addresses= -c shared_preload_libraries=$($pgconfig --pkglibdir)/pg_duckdb,$libs/pg_qi_execution_witness,$libs/pg_qi -c duckdb.postgres_role=differential_duckdb_access -c max_connections=20" \
-    -w start
 cleanup() {
-    "$pgbin/pg_ctl" -D "$data" -m fast -w stop >/dev/null 2>&1 || true
+    if [[ "$mode" == generated ]]; then
+        if [[ -f "$data/postmaster.pid" ]] &&
+                ! timeout --kill-after=2s 32s "$pgbin/pg_ctl" -D "$data" -m fast -w -t 30 stop \
+                    >>"$output/controller.log" 2>&1; then
+            if [[ -f "$data/postmaster.pid" ]]; then
+                timeout --kill-after=2s 17s "$pgbin/pg_ctl" -D "$data" -m immediate -w -t 15 stop \
+                    >>"$output/controller.log" 2>&1 || true
+            fi
+            return 1
+        fi
+    else
+        "$pgbin/pg_ctl" -D "$data" -m fast -w stop >/dev/null 2>&1 || true
+    fi
 }
+
+"$pgbin/initdb" -D "$data" --no-locale --encoding=UTF8 --no-sync >"$output/initdb.log"
 trap cleanup EXIT
+start_command=("$pgbin/pg_ctl" -D "$data" -l "$log" -o
+    "-p $port -k $socket -c listen_addresses= -c shared_preload_libraries=$("$pgconfig" --pkglibdir)/pg_duckdb,$libs/pg_qi_execution_witness,$libs/pg_qi -c duckdb.postgres_role=differential_duckdb_access -c max_connections=20$extra_options"
+    -w)
+if [[ "$mode" == generated ]]; then
+    timeout --kill-after=2s 62s "${start_command[@]}" -t 60 start >>"$output/controller.log" 2>&1
+    "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres \
+        -c 'CREATE ROLE differential_duckdb_access'
+    site_binding=$("$pgbin/psql" -XAt -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres <<'SQL'
+SELECT system_identifier::text || ':' || pg_catalog.current_setting('pg_qi.site_build_id') || ':' ||
+       pg_catalog.current_setting('server_version_num') || ':' ||
+       (EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time()) * 1000000)::bigint::text
+FROM pg_catalog.pg_control_system();
+SQL
+)
+    python3 tools/phase7/run_generated_differential.py --pg-config "$pgconfig" \
+        --socket "$socket" --port "$port" --user "$(id -un)" \
+        --driver "$PWD/tools/phase7/differential-driver" --run-root "$output/generated" \
+        --site-binding "$site_binding" --pg-qi-library "$libs/pg_qi.so" \
+        --witness-library "$libs/pg_qi_execution_witness.so" \
+        --provider-manifest "$provider_manifest" --source-revision "$PG_QI_BUILD_ID" "$@"
+    cleanup
+    trap - EXIT
+    exit 0
+fi
+"${start_command[@]}" start
 
 "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres <<'SQL'
 CREATE ROLE differential_duckdb_access;

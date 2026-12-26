@@ -66,7 +66,9 @@ def parse_export(line: str) -> tuple[str, str, int, str, str, int, int]:
 
 def parse_arm(line: str) -> dict[str, object]:
     fields = line.split("\t")
-    if len(fields) != 16 or fields[0] != "ARM3":
+    enhanced = fields[0] == "ARM4"
+    if not ((len(fields) == 16 and fields[0] == "ARM3") or
+            (len(fields) == 20 and enhanced)):
         raise DifferentialError(f"invalid arm output field count: {len(fields)}: {line[:1024]!r}")
     if fields[1] not in {"complete", "incomplete"} or not fields[2] or len(fields[2]) > 128:
         raise DifferentialError("invalid arm acquisition state")
@@ -94,13 +96,64 @@ def parse_arm(line: str) -> dict[str, object]:
         raise DifferentialError("invalid arm identity or row count") from exc
     if fields[5] and not PG_SNAPSHOT.fullmatch(fields[5]):
         raise DifferentialError("invalid arm snapshot")
-    return {"complete": fields[1] == "complete", "reason": fields[2],
-            "sqlstate": fields[3], "rows": rows, "arm_snapshot": fields[5],
-            "pid": pid, "database": fields[7], "user": fields[8],
-            "database_oid": database_oid, "user_oid": user_oid,
-            "decision_before": fields[11], "decision_after": fields[12],
-            "witness_before": fields[13], "witness_after": fields[14],
-            "terminal_status": fields[15]}
+    result = {"complete": fields[1] == "complete", "reason": fields[2],
+              "sqlstate": fields[3], "rows": rows, "arm_snapshot": fields[5],
+              "pid": pid, "database": fields[7], "user": fields[8],
+              "database_oid": database_oid, "user_oid": user_oid,
+              "decision_before": fields[11], "decision_after": fields[12],
+              "witness_before": fields[13], "witness_after": fields[14],
+              "terminal_status": fields[15]}
+    if enhanced:
+        if any(state not in {"idle", "active", "intrans", "inerror", "unknown"}
+               for state in fields[16:19]):
+            raise DifferentialError("invalid arm transaction state")
+        workers = fields[19]
+        if workers and (not re.fullmatch(r"0|[1-9][0-9]{0,9}", workers) or
+                        int(workers) > 2**31 - 1):
+            raise DifferentialError("invalid provider worker setting")
+        result["transaction_state"] = dict(zip(("before", "after", "after_rollback"),
+                                                fields[16:19]))
+        result["provider_workers"] = int(workers) if workers else None
+    return result
+
+
+def transaction_state_failure(arm: dict, expected_workers: int) -> str | None:
+    if arm.get("transaction_state") is None or arm.get("provider_workers") is None:
+        return "transaction_evidence_missing"
+    if arm["provider_workers"] != expected_workers:
+        return "provider_workers_mismatch"
+    if not arm["complete"]:
+        return "acquisition_incomplete"
+    expected_after = "inerror" if arm["terminal_status"] == "error" else "intrans"
+    if arm["transaction_state"] != {"before": "intrans", "after": expected_after,
+                                    "after_rollback": "idle"}:
+        return "transaction_state_mismatch"
+    return None
+
+
+def scan_worker_counts(stderr: str) -> list[int]:
+    """Read the provider's notice of workers actually launched per heap scan."""
+    header = "(PGDuckDB/PostgresTableReader)"
+    counts = re.findall(r"(?m)^[ \t]*RUNNING: (?:IN PROCESS THREAD|"
+                        r"ON ([1-9][0-9]*) PARALLEL WORKER\(S\))\.$", stderr)
+    if len(counts) != stderr.count(header):
+        raise DifferentialError("incomplete provider scan notice")
+    return [int(value) if value else 0 for value in counts]
+
+
+def capture_execution_evidence(root: Path, arm: str, result: dict, stderr: str) -> dict:
+    encoded = stderr.encode("utf-8")
+    if len(encoded) > 1024 * 1024:
+        raise DifferentialError("provider notice evidence exceeds its bound")
+    path = root / f"{arm}.stderr"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(encoded)
+    return {"pid": result.get("pid"),
+            "transaction_state": result.get("transaction_state"),
+            "provider_workers": result.get("provider_workers"),
+            "scan_workers": scan_worker_counts(stderr),
+            "stderr_sha256": hashlib.sha256(encoded).hexdigest()}
 
 
 def arm_receipt(manifest: dict, arm: str, result: dict, spool: Path,
@@ -166,6 +219,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--concurrent-sql-file", type=Path)
     result.add_argument("--site-binding", help="require this site on every isolated-lab connection")
     result.add_argument("--deadline-ms", type=int, default=30000)
+    result.add_argument("--provider-workers", type=int,
+                        help="verify this scan worker setting and retain transaction state")
     return result
 
 
@@ -175,8 +230,14 @@ def main(argv: list[str] | None = None) -> int:
     site_args = ["--site-binding", args.site_binding] if args.site_binding else []
     exporter: subprocess.Popen[str] | None = None
     proven_failure: dict[str, object] | None = None
+    state_failure: str | None = None
+    execution_evidence: dict[str, dict] = {}
+    evidence_fields = ({"execution_evidence": execution_evidence}
+                       if args.provider_workers is not None else {})
     try:
         private_directory(args.run_root)
+        if args.provider_workers is not None and not 0 <= args.provider_workers <= 2**31 - 1:
+            raise RunError("provider worker setting is outside its integer range")
         manifest = validate_manifest(load_json(args.manifest))
         if manifest["schema_version"] != ACTIVE_DIFFERENTIAL_SCHEMA:
             raise RunError("live acquisition requires a current differential manifest")
@@ -221,6 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         arm_command = [str(args.driver), "--conninfo", args.conninfo, "--snapshot", token,
                        "--sql-file", str(subject_copy), "--subject-token", subject_token,
                        "--deadline-ms", str(args.deadline_ms), *site_args, *binding_args]
+        if args.provider_workers is not None:
+            arm_command.extend(("--provider-workers", str(args.provider_workers)))
         if args.concurrent_sql_file is not None:
             mutation = subprocess.run(
                 [str(args.driver), "--mode", "command", "--conninfo", args.conninfo,
@@ -241,6 +304,9 @@ def main(argv: list[str] | None = None) -> int:
                 capture_output=True, text=True, check=False)
             lines = process.stdout.splitlines()
             if not lines:
+                if args.provider_workers is not None:
+                    execution_evidence[arm] = capture_execution_evidence(
+                        args.run_root, arm, {}, process.stderr)
                 if spool.exists():
                     spool_descriptor = os.open(spool, os.O_RDONLY | os.O_NOFOLLOW |
                                                os.O_NONBLOCK)
@@ -265,6 +331,15 @@ def main(argv: list[str] | None = None) -> int:
             if len(lines) != 1:
                 raise DifferentialError(f"{arm} produced multiple result lines")
             arm_result = parse_arm(lines[0])
+            if args.provider_workers is not None:
+                execution_evidence[arm] = capture_execution_evidence(
+                    args.run_root, arm, arm_result, process.stderr)
+                if arm_result["complete"]:
+                    failure = transaction_state_failure(arm_result, args.provider_workers)
+                    if failure is not None:
+                        state_failure = state_failure or failure
+                        if failure != "transaction_evidence_missing":
+                            proven_failure = {"result": "FAIL", "reason": failure}
             if arm_result["complete"] and process.returncode != 0:
                 raise DifferentialError("complete arm has nonzero driver status")
             spool_available = spool.exists()
@@ -455,10 +530,13 @@ def main(argv: list[str] | None = None) -> int:
                 "reason": str(proven_failure["reason"]) if proven_failure else
                           "acquisition_incomplete",
                 "incomplete_arms": incomplete_arms,
-                "missing_import_control": {"result": "NOT_RUN"}}
+                "missing_import_control": {"result": "NOT_RUN"}, **evidence_fields}
             write_json_exclusive(args.run_root / "result.json", report)
             return 1
         verdict = evaluate(manifest, receipts, args.run_root)
+        if state_failure is not None and verdict["result"] != "FAIL":
+            verdict = {"result": ("INCONCLUSIVE" if state_failure == "transaction_evidence_missing"
+                                  else "FAIL"), "reason": state_failure}
         control: dict[str, object] = {"result": "NOT_RUN"}
         if args.concurrent_sql_file is not None:
             negative = args.run_root / "missing-import.spool"
@@ -470,6 +548,11 @@ def main(argv: list[str] | None = None) -> int:
             if len(lines) != 1:
                 raise RunError("missing-import control did not produce one result")
             negative_result = parse_arm(lines[0])
+            if args.provider_workers is not None:
+                execution_evidence["missing-import"] = capture_execution_evidence(
+                    args.run_root, "missing-import", negative_result, process.stderr)
+                if transaction_state_failure(negative_result, args.provider_workers) is not None:
+                    raise RunError("missing-import control transaction evidence failed")
             if process.returncode != 0 or not negative_result["complete"] or \
                     negative_result["terminal_status"] != "complete":
                 raise RunError("missing-import control acquisition failed")
@@ -489,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
                 verdict = {"result": "INCONCLUSIVE",
                            "reason": "missing_import_control_ineffective"}
         report = {"schema_version": 1, "document_type": "pq31_differential_result",
-                  **verdict, "missing_import_control": control}
+                  **verdict, "missing_import_control": control, **evidence_fields}
         if args.site_binding:
             report["site_binding"] = args.site_binding
         write_json_exclusive(args.run_root / "result.json", report)
@@ -502,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
                 write_json_exclusive(result_path, {"schema_version": 1,
                     "document_type": document_type,
                     "result": "INVALID", "reason": str(exc)[:512],
-                    "missing_import_control": {"result": "NOT_RUN"}})
+                    "missing_import_control": {"result": "NOT_RUN"}, **evidence_fields})
         except OSError:
             pass
         return 2
@@ -517,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
                     "reason": str(proven_failure["reason"]) if proven_failure else
                               "acquisition_failure",
                     "detail": str(exc)[:512],
-                    "missing_import_control": {"result": "NOT_RUN"}})
+                    "missing_import_control": {"result": "NOT_RUN"}, **evidence_fields})
         except OSError:
             pass
         return 2

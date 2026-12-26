@@ -31,6 +31,25 @@ safe_field(const char *value)
         strchr(value, '\r') == NULL && strchr(value, '\n') == NULL;
 }
 
+static const char *
+transaction_state_name(PGTransactionStatusType state)
+{
+    switch (state)
+    {
+        case PQTRANS_IDLE:
+            return "idle";
+        case PQTRANS_ACTIVE:
+            return "active";
+        case PQTRANS_INTRANS:
+            return "intrans";
+        case PQTRANS_INERROR:
+            return "inerror";
+        case PQTRANS_UNKNOWN:
+            return "unknown";
+    }
+    return "unknown";
+}
+
 /* Optional isolated-lab attestation, before arming the execution witness. */
 static bool
 verify_site(PGconn *connection, const char *expected, int64_t deadline)
@@ -232,7 +251,7 @@ static int
 run_arm(const char *conninfo, const char *arm, const char *snapshot,
         const char *sql_path, const char *spool_path, uint64_t deadline_ms,
         bool import_snapshot, const char *subject_token, const char *site,
-        const char *bindings_path, Limits *limits)
+        const char *bindings_path, const char *provider_workers, Limits *limits)
 {
     PGconn *connection = NULL;
     FILE *spool = NULL;
@@ -243,6 +262,7 @@ run_arm(const char *conninfo, const char *arm, const char *snapshot,
     char *decision_after = NULL;
     char *witness_before = NULL;
     char *witness_after = NULL;
+    char *observed_workers = NULL;
     const char *configuration = arm_configuration(arm);
     const char *reason = "setup";
     char sqlstate[6] = "";
@@ -251,6 +271,10 @@ run_arm(const char *conninfo, const char *arm, const char *snapshot,
     const char *parameter_values[MAX_SUBJECT_PARAMETERS];
     int controlled_error = 0;
     int complete = 0;
+    int streamed;
+    PGTransactionStatusType tx_before = PQTRANS_UNKNOWN;
+    PGTransactionStatusType tx_after = PQTRANS_UNKNOWN;
+    PGTransactionStatusType tx_rollback = PQTRANS_UNKNOWN;
     int64_t deadline = now_ms() + (int64_t) deadline_ms;
 
     if (bindings_path != NULL && !read_parameters(bindings_path, &parameters))
@@ -288,6 +312,18 @@ run_arm(const char *conninfo, const char *arm, const char *snapshot,
     reason = "configuration";
     if (!commands_bounded(connection, configuration, deadline))
         goto done;
+    if (provider_workers != NULL)
+    {
+        /* Verify the setting in the same backend as the eventual read. */
+        reason = "provider_workers";
+        observed_workers = show_scalar(connection, "duckdb.max_workers_per_postgres_scan",
+                                       deadline);
+        if (!safe_field(observed_workers) ||
+                strcmp(observed_workers, provider_workers) != 0 ||
+                !commands_bounded(connection, "SET LOCAL client_min_messages=notice; "
+                                  "SET LOCAL duckdb.log_pg_explain=on", deadline))
+            goto done;
+    }
     reason = "before_readback";
     decision_before = show_scalar(connection, "pg_qi.decision_snapshot", deadline);
     witness_before = show_scalar(connection, "pg_qi_witness.last_record", deadline);
@@ -306,6 +342,8 @@ run_arm(const char *conninfo, const char *arm, const char *snapshot,
 
     for (uint32_t i = 0; i < parameters.count; ++i)
         parameter_values[i] = parameters.text[i];
+    if (provider_workers != NULL)
+        tx_before = PQtransactionStatus(connection);
     interval_start(limits);
     if (!PQsendQueryParams(connection, sql, (int) parameters.count, parameters.types,
                            parameter_values, NULL, NULL, 0) ||
@@ -315,7 +353,10 @@ run_arm(const char *conninfo, const char *arm, const char *snapshot,
         interval_finish(limits, 2);
         goto rollback;
     }
-    if (!stream(connection, spool, limits, deadline, 2, &reason, sqlstate))
+    streamed = stream(connection, spool, limits, deadline, 2, &reason, sqlstate);
+    if (provider_workers != NULL)
+        tx_after = PQtransactionStatus(connection);
+    if (!streamed)
     {
         interval_finish(limits, !strcmp(reason, "query_deadline") ? 3 : 2);
         controlled_error = !strcmp(reason, "server_error") &&
@@ -355,6 +396,8 @@ rollback:
         reason = "rollback";
         goto done;
     }
+    if (provider_workers != NULL)
+        tx_rollback = PQtransactionStatus(connection);
     decision_after = show_scalar(connection, "pg_qi.decision_snapshot",
                            now_ms() + (int64_t) deadline_ms);
     witness_after = show_scalar(connection, "pg_qi_witness.last_record",
@@ -372,7 +415,8 @@ rollback:
         complete = 1;
 
 done:
-    printf("ARM3\t%s\t%s\t%s\t%llu\t%s\t%s\t%s\t%s\t%s\t%s",
+    printf("%s\t%s\t%s\t%s\t%llu\t%s\t%s\t%s\t%s\t%s\t%s",
+           provider_workers != NULL ? "ARM4" : "ARM3",
            complete ? "complete" : "incomplete", reason, sqlstate,
            (unsigned long long) limits->rows,
            identity != NULL ? identity : "\t\t\t\t\t",
@@ -381,6 +425,10 @@ done:
            witness_before != NULL ? witness_before : "",
            witness_after != NULL ? witness_after : "",
            controlled_error ? "error" : (complete ? "complete" : "incomplete"));
+    if (provider_workers != NULL)
+        printf("\t%s\t%s\t%s\t%s", transaction_state_name(tx_before),
+               transaction_state_name(tx_after), transaction_state_name(tx_rollback),
+               safe_field(observed_workers) ? observed_workers : "");
     putchar('\n');
     fflush(stdout);
     if (connection != NULL)
@@ -394,6 +442,7 @@ done:
     free(decision_after);
     free(witness_before);
     free(witness_after);
+    free(observed_workers);
     for (uint32_t i = 0; i < MAX_SUBJECT_PARAMETERS; ++i)
         free(parameters.text[i]);
     return complete ? 0 : 1;
@@ -411,6 +460,7 @@ main(int argc, char **argv)
     const char *spool_path = NULL;
     const char *subject_token = NULL;
     const char *site = NULL;
+    const char *provider_workers = NULL;
     bool import_snapshot = true;
     uint64_t deadline_ms = 30000;
     uint64_t value;
@@ -443,6 +493,8 @@ main(int argc, char **argv)
         else if (!strcmp(option, "--spool")) spool_path = argument;
         else if (!strcmp(option, "--subject-token")) subject_token = argument;
         else if (!strcmp(option, "--site-binding") && *argument) site = argument;
+        else if (!strcmp(option, "--provider-workers") &&
+                 parse_u64(argument, INT_MAX, &value)) provider_workers = argument;
         else if (!strcmp(option, "--snapshot-mode") &&
                  (!strcmp(argument, "import") || !strcmp(argument, "skip")))
             import_snapshot = !strcmp(argument, "import");
@@ -455,7 +507,8 @@ main(int argc, char **argv)
         }
     }
     if (mode == NULL || conninfo == NULL ||
-            (bindings_path != NULL && strcmp(mode, "arm") != 0))
+            ((bindings_path != NULL || provider_workers != NULL) &&
+             strcmp(mode, "arm") != 0))
     {
         phase7_usage(argv[0]);
         return 64;
@@ -468,6 +521,7 @@ main(int argc, char **argv)
             sql_path != NULL && spool_path != NULL && subject_token != NULL)
         return run_arm(conninfo, arm, snapshot, sql_path, spool_path,
                        deadline_ms, import_snapshot, subject_token, site, bindings_path,
+                       provider_workers,
                        &limits);
     phase7_usage(argv[0]);
     return 64;
