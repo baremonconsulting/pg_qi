@@ -494,7 +494,8 @@ main(int argc, char **argv)
         else if (!strcmp(option, "--subject-token")) subject_token = argument;
         else if (!strcmp(option, "--site-binding") && *argument) site = argument;
         else if (!strcmp(option, "--provider-workers") &&
-                 parse_u64(argument, INT_MAX, &value)) provider_workers = argument;
+                 (!strcmp(argument, "0") || parse_u64(argument, INT_MAX, &value)))
+            provider_workers = argument;
         else if (!strcmp(option, "--snapshot-mode") &&
                  (!strcmp(argument, "import") || !strcmp(argument, "skip")))
             import_snapshot = !strcmp(argument, "import");
