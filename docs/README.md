@@ -5,8 +5,11 @@
 - [Public beta quickstart](public-beta.md) covers the pinned source build,
   installation, preflight, actual delegation and a native refusal.
 - [Remediated candidate](qualified-routing-candidate.md) states the
-  supported stack, workload conditions and claim boundary of the local
-  post-beta.1 candidate.
+  supported stack and workload conditions of the integrated post-beta.1
+  candidate.
+- [Qualified-routing claim boundary](qualified-claim-boundary.md) lists
+  the supported conditions, native refusal reasons and limits of the
+  evaluation.
 - [Configuration](configuration.md) lists the routing modes, production
   settings and versioned diagnostics.
 - [Upgrade, STOP and restore](public-beta-rollback.md) covers configuration

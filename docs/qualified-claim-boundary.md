@@ -1,0 +1,74 @@
+# Qualified-routing claim boundary
+
+Use this matrix to assess the integrated post-beta.1 candidate for an isolated
+technical evaluation. Its reference source is
+[`6d5a36a`](https://github.com/baremonconsulting/pg_qi/commit/6d5a36aaf3793541760fb1c7703b808f98fc8649).
+The public [Qualified beta run](https://github.com/baremonconsulting/pg_qi/actions/runs/50811505163)
+and [compatibility CI run](https://github.com/baremonconsulting/pg_qi/actions/runs/50811505323)
+identify the checks at that revision. The published `v0.1.0-beta.1` uses
+pg_duckdb 1.2.2. Its archive, measurements and release evidence are recorded
+in the [public beta evidence](public-beta-evidence.md).
+
+The [production decision contract](production-decision-contract.md) is the
+normative source. Routing defaults to `off`. With external provider force
+off and the reference hook chain in place, `qualified` preserves the native
+plan until the actual execution passes every gate. Each evaluation requires
+matching build identities, configuration, calibration and evidence.
+
+## Supported
+
+| Area | Qualified evaluation scope | Contract or evidence |
+|---|---|---|
+| Stack | Linux x86_64, PostgreSQL 18.7 with assertions, pg_duckdb 1.2.3 with the pinned 48-patch series, and official DuckDB 2.0.1. The reference environment is Ubuntu 24.04 with GCC 13 and Clang 18. Match the exact build manifest. | [Supported stack](qualified-routing-candidate.md#supported-stack), [dependency pins](../deps/pg_duckdb.env) |
+| Calibration | The measured site uses schema `pg_qi.select_site.v4` and calibration version 10, bound to the exact binaries, provider attestation, settings and CPU affinity. It expires after 12 hours. Fit, validate and confirm on separate pairs. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Workload and plan | The synthetic comparison heap and its seven `count(DISTINCT ...)` aggregates, with a matching native and provider plan shape and all measured axes inside one confirmed window. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Protocol and plan type | Simple query protocol with the literal predicate, or extended query protocol with a typed Bind and a custom plan. Each execution is decided again. | [Measured site](../tools/phase7/select_site/README.md), [prepared plans](production-decision-contract.md#prepared-and-generic-plans) |
+| Result and delivery | Text-format results, materialised delivery and a complete read of the calibrated single-row result. | [Measured site](../tools/phase7/select_site/README.md) |
+| Cache state | Fully cached relation files in the measured OS cache, within the fitted residency bounds. | [Measured site](../tools/phase7/select_site/README.md) |
+| One connected session | One client connection to the entire server, counting idle clients and connections to other databases. Separate windows cover fresh, reused and reinitialised private provider instances. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Four connected sessions | Separate fresh and reused instance windows may be fitted and confirmed only when the recorded backend CPU affinity contains more than four CPUs. On a four-CPU host, four connected sessions stay native. The reference site has one cluster-wide capacity slot. | [Measured site](../tools/phase7/select_site/README.md), [PQ-91 fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Configuration and resources | A read-only transaction, at most five allowed connections, finite 3 GiB address-space limit, 4 MB `work_mem`, `duckdb.max_memory = 768`, one DuckDB calling thread, zero asynchronous threads and at most 512 MB of temporary files. Match the other fitted settings, provider permissions and hook preconditions. Keep external access and extension autoloading off. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [preconditions](production-decision-contract.md#preconditions) |
+| Benefit | Positive semantic, transport and resource evidence, a unique current window, and a measured saving of at least 30 ms plus 5% for both first-row and completion latency, confirmed by its independent held-out pairs. | [Qualification contract](production-decision-contract.md#qualification-of-general-select-routing), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+
+## Stays native
+
+These are the refusal reasons for the reference configuration when the
+corresponding gate is reached. An earlier gate can refuse the same read.
+The [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes)
+defines the complete versioned reason codes and the form of each record.
+
+| Context or request | Expected reason | Contract or evidence |
+|---|---|---|
+| Read-write transaction block | `context` | [Preconditions](production-decision-contract.md#preconditions) |
+| SERIALIZABLE transaction | `context` | [Preconditions](production-decision-contract.md#preconditions) |
+| Standby server | `context` | [Preconditions](production-decision-contract.md#preconditions) |
+| Additional planner or path hook, including `pg_stat_statements` | `provider` when loaded before pg_duckdb or between pg_duckdb and pg_qi, `capture` when loaded after pg_qi. These can appear in `not_observed` receipts. | [Preconditions](production-decision-contract.md#preconditions) |
+| Stock pg_duckdb without the qualified provider interface | `provider` | [Preconditions](production-decision-contract.md#preconditions), [README](../README.md#evaluate-the-full-qualified-stack) |
+| Generic plan of the calibrated Bind query | `not_observed;reason=uncalibrated` because its native estimates fall outside every fitted window. | [Measured site](../tools/phase7/select_site/README.md), [prepared plans](production-decision-contract.md#prepared-and-generic-plans) |
+| Binary output | `site_scope` | [Measured site](../tools/phase7/select_site/README.md) |
+| Partial read through a forward-only cursor or an Execute row limit | `site_scope` | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Connected-client count at least the number of CPUs in the backend affinity mask, or an unavailable or empty affinity mask | `capacity` before provider preparation, with zero provider proposals and scans. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Site capacity slot already held | `capacity` | [Measured site](../tools/phase7/select_site/README.md) |
+| Two or three connected sessions with spare CPUs, or the cooler cache control | `profile_unknown` when the provider candidate reaches the benefit gate. | [Measured site](../tools/phase7/select_site/README.md) |
+| Missing, expired or incompatible build-bound calibration | `calibration` when the calibration gate is reached. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
+| Unmeasurable source relation or missing value transport proof | `site_storage` or `transport`, respectively. | [Measured site](../tools/phase7/select_site/README.md), [qualification contract](production-decision-contract.md#qualification-of-general-select-routing) |
+| Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
+
+After the test read, use `SHOW pg_qi.qualified_evidence` in the same
+superuser session. A selected read of this workload has `engine=duckdb`,
+`reason=selected` and a positive `provider_scans` count. For a native
+control, check `engine=postgresql` and the refusal reason. `off` and `shadow`
+leave caller-owned downstream force in effect. Follow the complete
+[STOP procedure](public-beta-rollback.md) for accepted portals.
+[Decision evidence](configuration.md#settings-queried-explicitly) · [Fallback contract](production-decision-contract.md#fallback-contract)
+
+## Not guaranteed
+
+| Area | Limit of the claim | Contract or evidence |
+|---|---|---|
+| Analytical benefit and overhead | A measured benefit or short-read overhead bound applies to the frozen corpus, independent holdout, exact stack and measured host and cache conditions. The paired gates give no unconditional short-read latency bound between runs. Other workloads, plan shapes, cache states, resource settings and hardware require their own evidence. | [Claim boundary](qualified-routing-candidate.md#claim-boundary), [QIB-06 pilot](../tools/phase7/qib06/README.md) |
+| Other PostgreSQL versions and stock providers | The stock-provider CI matrix checks native behaviour and fail-closed routing on PostgreSQL 16–19. Delegation on other majors or provider builds requires matching qualification. | [Compatibility CI](production-compatibility-ci.md), [supported stack](qualified-routing-candidate.md#supported-stack) |
+| Natural and customer workloads | The analytical comparison and TAOBench use synthetic data. An evaluation of real workloads requires its own approved workload, correctness oracle and measured benefit evidence. | [Claim boundary](qualified-routing-candidate.md#claim-boundary), [TAOBench](../scripts/taobench/README.md) |
+| Production use | The prerelease and this candidate are for isolated technical evaluation. Resource controls, privilege boundaries and STOP/restore apply throughout evaluation. | [Public beta](public-beta.md), [security policy](../SECURITY.md#current-safety-boundary), [STOP and restore](public-beta-rollback.md) |
+| Runtime failures and spill | The contract permits a native retry when an approved private materialisation fails for resources or source data before exposing any row. Other execution errors follow the error contract. The documented disk-spill limitation for pg_duckdb 1.2.1 and 1.2.2 also carries file-privilege restrictions. | [Fallback contract](production-decision-contract.md#fallback-contract), [known issues](../README.md#known-issues), [file privileges](../SECURITY.md#file-privileges-for-disk-spill) |
+| Existing installation and catalogue migration | Upgrading or restoring a pg_duckdb 1.2.2 catalogue with the 1.2.3 stack requires separate qualification and a retained matching installation and cluster. | [Qualify and stop](qualified-routing-candidate.md#qualify-and-stop), [upgrade and restore](public-beta-rollback.md) |

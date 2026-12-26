@@ -45,6 +45,8 @@ The query returns `1 | 2`. The shadow decision reports `pass_through` and `decis
 
 The [beta quickstart](docs/public-beta.md) verifies the released source archive, builds PostgreSQL 18.7, pg_duckdb 1.2.2 with the pinned 45-patch series, and DuckDB 2.0.1 on Linux x86_64. It builds the reference measured site, then shows one real delegation and one native refusal. The technical beta is for isolated evaluation of the documented stack and workload.
 
+For the integrated post-beta.1 candidate, the [claim-boundary matrix](docs/qualified-claim-boundary.md) lists the qualification conditions, native refusal reasons and limits of the evaluation.
+
 The stock pg_duckdb release lacks the qualified provider interface, so pg_qi retains the PostgreSQL plan and reports `reason=provider`. The reference setup preloads the patched provider, the calibrated site module and then pg_qi. An additional planner or path hook, such as a preloaded `pg_stat_statements`, keeps the query native. [Provider patch series](providers/pg_duckdb/README.md) · [Qualification preconditions](docs/production-decision-contract.md#preconditions) · [Measured site](tools/phase7/select_site/README.md)
 
 Use `SELECT qi.version()` for the installed SQL extension version (`0.0.1`). The release tag, source SHA and archive checksums identify the public beta build. [Release notes](docs/public-beta-release-notes.md)

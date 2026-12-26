@@ -59,6 +59,10 @@ with valid evidence for the exact binaries. Missing, stale or incompatible evide
 
 ## Claim boundary
 
+The [claim-boundary matrix](qualified-claim-boundary.md) summarises the
+qualification conditions, refusal reasons and limits of the integrated
+candidate.
+
 - **Analytical benefit.** Any benefit claim applies only to the QIB-06 corpus and its independent holdout on this stack
   and host class. The gates are fixed:
   - Rows, types, SQLSTATE and transaction state match native PostgreSQL in every read.
