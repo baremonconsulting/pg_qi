@@ -95,7 +95,7 @@ def generate_cases(seed: int) -> tuple[Case, ...]:
         Case("typed-varchar", "typed", "SELECT id, label FROM pq94_left WHERE label = $1 ORDER BY id",
              True, ((1043, rng.choice(("", "a", "a ", "é", "𐐀"))),)),
         Case("typed-null", "typed",
-             "SELECT id, $1::integer AS supplied FROM pq94_left "
+             "SELECT id, v32 = $1 AS comparison FROM pq94_left "
              f"ORDER BY id LIMIT {limit}", True, ((23, None),)),
         # The existing row oracle compares integral, boolean and character
         # results. Exercise additional attested input types through typed

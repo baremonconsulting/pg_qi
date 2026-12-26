@@ -110,6 +110,11 @@ attested input types are exercised through predicates and projections returning
 supported result types. This is synthetic differential evidence. The measured
 site's [claim boundary](qualified-claim-boundary.md) governs qualified routing.
 
+The NULL Bind is used in a typed column comparison. A directly projected NULL
+parameter was declined by the external-force path with an UNKNOWN type during
+development. Its oracle verdict was INCONCLUSIVE, and the positive corpus
+requires actual provider execution of the typed comparison.
+
 Use the private installation and manifest produced by the beta build recipe.
 The test harness builds its own production pg_qi and separate execution witness
 and starts a new socket-only cluster. For example, from the exact source tree:
