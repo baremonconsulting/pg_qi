@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import random
+import re
 from typing import Callable
 
 
@@ -60,14 +61,16 @@ def generate_cases(seed: int) -> tuple[Case, ...]:
              "WHERE l.id BETWEEN $1 AND $2 ORDER BY l.id, r.id NULLS FIRST",
              True, interval),
         Case("aggregates", "aggregate",
-             "SELECT count(*), count(s16), min(v32), max(v64), count(DISTINCT join_key) "
+             "SELECT count(*) AS row_count, count(s16) AS present_values, "
+             "min(v32), max(v64), count(DISTINCT join_key) AS distinct_keys "
              "FROM pq94_left WHERE id BETWEEN $1 AND $2", True, interval),
         Case("group-distinct", "group_by",
-             "SELECT bucket, count(*), count(DISTINCT join_key), min(v32), max(v64) "
+             "SELECT bucket, count(*) AS row_count, count(DISTINCT join_key) AS distinct_keys, "
+             "min(v32), max(v64) "
              "FROM pq94_left WHERE id >= $1 GROUP BY bucket ORDER BY bucket NULLS FIRST",
              True, ((23, str(start)),)),
         Case("group-unordered", "group_by",
-             "SELECT flag, count(*), count(DISTINCT bucket) FROM pq94_left "
+             "SELECT flag, count(*) AS row_count, count(DISTINCT bucket) AS distinct_buckets FROM pq94_left "
              "WHERE id BETWEEN $1 AND $2 GROUP BY flag", False, interval),
         Case("distinct-values", "distinct",
              "SELECT DISTINCT bucket, flag, label FROM pq94_left WHERE id BETWEEN $1 AND $2",
@@ -120,9 +123,10 @@ def generate_cases(seed: int) -> tuple[Case, ...]:
                                        "63ad5352-c84b-47f8-bdf7-cea2e77ab181",
                                        "ffffffff-ffff-ffff-ffff-ffffffffffff"))),)),
         Case("typed-json", "typed",
-             "SELECT count(doc), count(*) FROM pq94_typed", True),
+             "SELECT id, doc::text AS document, $1::text AS supplied FROM pq94_typed ORDER BY id",
+             True, ((114, rng.choice(('{ "a":1, "a":2 }', '[]', 'null'))),)),
         Case("parallel-scan", "parallel_scan",
-             "SELECT bucket, count(*), count(DISTINCT item), min(id), max(id) "
+             "SELECT bucket, count(*) AS row_count, count(DISTINCT item) AS distinct_items, min(id), max(id) "
              "FROM pq94_scan GROUP BY bucket ORDER BY bucket", True),
     ]
     return tuple(cases)
@@ -220,7 +224,8 @@ def case_verdict(report: dict, workers: int, *, require_scan: bool = False) -> d
     """A positive generated SELECT cannot pass without all three proved arms."""
     verdict = report.get("result")
     if verdict != "PASS":
-        return {"result": "FAIL" if verdict in {"FAIL", "ERROR_PARITY"} else "INCONCLUSIVE",
+        return {"result": ("FAIL" if verdict == "ERROR_PARITY" else verdict
+                           if verdict in {"FAIL", "INCONCLUSIVE", "INVALID"} else "INVALID"),
                 "reason": "unexpected_error_parity" if verdict == "ERROR_PARITY"
                 else report.get("reason", "missing_oracle_verdict")}
     comparisons = report.get("comparisons", [])
@@ -239,7 +244,7 @@ def case_verdict(report: dict, workers: int, *, require_scan: bool = False) -> d
         scans = item.get("scan_workers")
         if not isinstance(scans, list) or any(type(n) is not int or n < 0 for n in scans):
             return {"result": "INCONCLUSIVE", "reason": "invalid_scan_evidence"}
-        if (arm != "forced" and scans) or (workers == 0 and any(scans)):
+        if (arm != "forced" and scans) or any(n > workers for n in scans):
             return {"result": "FAIL", "reason": "unexpected_provider_workers"}
     scans = evidence["forced"]["scan_workers"]
     if require_scan and (not scans or (workers > 0 and not any(scans))):
@@ -247,19 +252,30 @@ def case_verdict(report: dict, workers: int, *, require_scan: bool = False) -> d
     return {"result": "PASS", "reason": "three_arm_equivalent"}
 
 
-def reduce_fixture(initial: FixtureSize, failure: tuple[str, str],
-                   replay: Callable[[FixtureSize], dict], *, max_attempts: int = 16
+def failure_signature(result: dict) -> tuple:
+    return result["result"], result["reason"], result.get("failure_context", {})
+
+
+def reduction_fields(case: Case) -> tuple[str, ...]:
+    return tuple(name for name in ("left", "right", "scan", "typed")
+                 if re.search(rf"\bpq94_{name}\b", case.sql))
+
+
+def reduce_fixture(initial: FixtureSize, failure: tuple,
+                   replay: Callable[[FixtureSize], dict], *,
+                   fields: tuple[str, ...] = ("left", "right", "scan", "typed"),
+                   max_attempts: int = 16
                    ) -> tuple[FixtureSize, list[dict]]:
     """Keep only reductions reproducing the same confirmed failure."""
     if failure[0] != "FAIL":
         raise ValueError("only a proved failure can be reduced")
     current = initial
     attempts = []
-    for field in ("left", "right", "scan", "typed"):
+    for field in fields:
         while getattr(current, field) > 1 and len(attempts) < max_attempts:
             candidate = replace(current, **{field: max(1, getattr(current, field) // 2)})
             result = replay(candidate)
-            accepted = (result.get("result"), result.get("reason")) == failure
+            accepted = failure_signature(result) == failure
             attempts.append({"size": candidate.__dict__, "result": result,
                              "accepted": accepted})
             if not accepted:
@@ -277,6 +293,10 @@ class ParallelFinishWatch:
         self.last = None
         self.first = {}
         self.reported = set()
+
+    def forget(self, key: tuple[int, str, str]) -> None:
+        self.first.pop(key, None)
+        self.reported.discard(key)
 
     def observe(self, keys: set[tuple[int, str, str]], now: float
                 ) -> list[tuple[int, str, str]]:

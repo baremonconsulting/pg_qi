@@ -104,9 +104,9 @@ rollback. The provider scan notices record actual launched workers.
 The generator covers bounded ordinary heap tables, joins, aggregates including
 DISTINCT, grouping, unordered bags and deterministic ORDER BY with LIMIT. Its
 typed inputs include integer and character values, booleans, temporal values,
-numeric and UUID, with duplicate, NULL and boundary values in the fixtures.
+numeric, UUID and JSON, with duplicate, NULL and boundary values in the fixtures.
 Result comparison retains the existing oracle's supported descriptors; other
-attested input types are exercised through predicates and aggregates returning
+attested input types are exercised through predicates and projections returning
 supported result types. This is synthetic differential evidence. The measured
 site's [claim boundary](qualified-claim-boundary.md) governs qualified routing.
 
@@ -134,7 +134,7 @@ matching unexpected errors and divergences fail the job.
 Replay a retained case with its seed and worker setting in another new lab:
 
 ```sh
-bash tests/phase7/run-differential-integration.sh 18 /tmp/pgqi-replay-new generated \\
+bash tests/phase7/run-differential-integration.sh 18 /tmp/pgqi-replay-new generated \
   --seed 94 --workers 2 --case parallel-scan
 ```
 

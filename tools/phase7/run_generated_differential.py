@@ -21,9 +21,10 @@ sys.path.insert(0, str(ROOT))
 
 from tools.phase5.corpus_oracle import load_json, write_json_exclusive
 from tools.phase7.generated_differential import (FIXED_SEEDS, MAX_SEED, WORKER_MODES,
-    Case, FixtureSize, ParallelFinishWatch, case_verdict, fixture_sql,
-    generate_cases, reduce_fixture)
+    Case, FixtureSize, ParallelFinishWatch, case_verdict, failure_signature, fixture_sql,
+    generate_cases, reduce_fixture, reduction_fields)
 from tools.phase7.run_differential import private_directory
+from tools.phase7.witness_record import parse_witness
 
 
 SITE_SQL = ("SELECT system_identifier::text || ':' || "
@@ -59,6 +60,24 @@ def assignments(path: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
 
 
+def provider_runtime_identity(provider: Path, duckdb: Path, pid: int) -> dict:
+    linkage = subprocess.run(["ldd", str(provider)], check=True, capture_output=True,
+                             text=True, timeout=10).stdout
+    resolved = re.findall(r"(?m)^\s*libduckdb\.so\s+=>\s+(\S+)\s+\(", linkage)
+    if len(resolved) != 1 or Path(resolved[0]).resolve() != duckdb.resolve():
+        raise CorpusError("provider resolves a different DuckDB library")
+    mapped = set()
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        parts = line.split(maxsplit=5)
+        if len(parts) == 6 and parts[5].startswith("/") and not parts[5].endswith(" (deleted)"):
+            mapped.add((Path(parts[5]).resolve(), int(parts[4])))
+    for library in (provider, duckdb):
+        if (library.resolve(), library.stat().st_ino) not in mapped:
+            raise CorpusError("private postmaster did not load the attested provider library")
+    return {"pg_duckdb": str(provider.resolve()), "libduckdb": str(duckdb.resolve()),
+            "libduckdb_sha256": sha256(duckdb)}
+
+
 def build_identity(args) -> dict:
     provider = assignments(args.provider_manifest)
     pins = assignments(ROOT / "deps/pg_duckdb.env")
@@ -78,6 +97,11 @@ def build_identity(args) -> dict:
                  "prefix/lib/postgresql/libduckdb.so"):
         if sha256(args.provider_manifest.parent / name) != install.get(name):
             raise CorpusError(f"installed binary identity differs: {name}")
+    runtime = provider_runtime_identity(expected_prefix / "lib/postgresql/pg_duckdb.so",
+                                        expected_prefix / "lib/postgresql/libduckdb.so",
+                                        args.postmaster_pid)
+    if runtime["libduckdb_sha256"] != install["prefix/lib/postgresql/libduckdb.so"]:
+        raise CorpusError("loaded DuckDB library digest differs")
     if not re.fullmatch(r"[a-f0-9]{40}", args.source_revision):
         raise CorpusError("source revision must be the full tested Git SHA")
     if args.source_revision.encode() not in args.pg_qi_library.read_bytes():
@@ -92,7 +116,8 @@ def build_identity(args) -> dict:
                 "differential_driver": sha256(args.driver)}
     return {"source_revision": args.source_revision, "provider_manifest": provider,
             "provider_manifest_sha256": sha256(args.provider_manifest),
-            "binaries_sha256": binaries, "python_version": sys.version.split()[0]}
+            "binaries_sha256": binaries, "provider_runtime": runtime,
+            "python_version": sys.version.split()[0]}
 
 
 def conninfo_value(value: str) -> str:
@@ -202,15 +227,25 @@ def run_owned_case(lab: Lab, command: list[str], app: str, directory: Path) -> t
                 if now >= next_sample:
                     try:
                         keys = lab.sample(app)
+                        if keys:
+                            log.write(json.dumps({"elapsed_seconds": now - start,
+                                                  "parallel_finish": sorted(keys)}) + "\n")
+                            log.flush()
                         stuck = watchdog.observe(keys, time.monotonic())
                         if stuck:
                             for key in stuck:
-                                response = lab.cancel(app, key)
+                                response = lab.cancel(app, key).strip()
                                 log.write(json.dumps({"wait": "ParallelFinish",
                                                       "identity": key, "cancel": response}) + "\n")
                                 log.flush()
-                            fault = "parallel_finish_watchdog"
-                            break
+                                if response == "":
+                                    watchdog.forget(key)
+                                elif response in ("t", "f"):
+                                    fault = "parallel_finish_watchdog"
+                                else:
+                                    raise CorpusError("invalid watchdog cancellation result")
+                            if fault:
+                                break
                     except (CorpusError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
                         fault = "watchdog_observation_failed"
                         log.write(json.dumps({"error": str(exc)}) + "\n")
@@ -222,6 +257,33 @@ def run_owned_case(lab: Lab, command: list[str], app: str, directory: Path) -> t
         log.write(json.dumps({"elapsed_seconds": time.monotonic() - start,
                               "fault": fault, "exit": process.returncode}) + "\n")
     return process.returncode, fault
+
+
+def failure_context(oracle: dict, directory: Path) -> dict:
+    """Retain the failing comparison and stable arm evidence across replays."""
+    arms = {}
+    for arm in ("native", "forced", "shadow"):
+        path = directory / f"{arm}.receipt.json"
+        if not path.exists():
+            arms[arm] = None
+            continue
+        try:
+            receipt = load_json(path)
+            witness = parse_witness(receipt["witness_after"])
+            spool = receipt["spool"]
+            arms[arm] = {"engine": witness.engine,
+                         "descriptor": [asdict(column) for column in witness.columns],
+                         "terminal_status": spool["terminal_status"], "sqlstate": spool["sqlstate"]}
+        except (ValueError, KeyError, OSError):
+            arms[arm] = {"invalid_receipt": True}
+    execution = {arm: {"transaction_state": item.get("transaction_state"),
+                       "provider_workers": item.get("provider_workers")}
+                 for arm, item in oracle.get("execution_evidence", {}).items()}
+    return {"oracle_result": oracle.get("result"), "oracle_reason": oracle.get("reason"),
+            "sqlstate": oracle.get("sqlstate"),
+            "comparisons": [{"arms": item.get("arms"), "reason": item.get("reason")}
+                            for item in oracle.get("comparisons", []) if item.get("result") != "PASS"],
+            "arms": arms, "execution": execution}
 
 
 def run_case(lab: Lab, seed: int, case: Case, database: str, workers: int,
@@ -260,6 +322,8 @@ def run_case(lab: Lab, seed: int, case: Case, database: str, workers: int,
               "workers": workers, "fixture_sha256": fixture_digest, "driver_exit": code,
               "oracle_result": oracle["result"], "evidence_directory": str(directory),
               "execution_evidence": oracle.get("execution_evidence", {})}
+    if result["result"] != "PASS":
+        result["failure_context"] = failure_context(oracle, directory)
     write_json_exclusive(directory / "case-result.json", result)
     return result
 
@@ -268,23 +332,33 @@ def retain_regression(lab: Lab, seed: int, case: Case, size: FixtureSize,
                       workers: int, original: dict, directory: Path) -> dict:
     directory.mkdir(mode=0o700)
     counter = 0
+    original_record = {"seed": seed, "case": asdict(case), "workers": workers,
+                       "original": original, "original_size": asdict(size)}
+    write_json_exclusive(directory / "regression-request.json",
+                         {**original_record, "replay_pending": True})
+    deadline = time.monotonic() + 300
 
     def replay(candidate: FixtureSize) -> dict:
         nonlocal counter
+        if time.monotonic() >= deadline:
+            return {"result": "INCONCLUSIVE", "reason": "reduction_budget_exhausted"}
         counter += 1
         attempt = directory / f"attempt-{counter}"
-        database, digest = lab.setup(seed, candidate, attempt)
-        return run_case(lab, seed, case, database, workers, attempt / "case", digest)
+        try:
+            database, digest = lab.setup(seed, candidate, attempt)
+            return run_case(lab, seed, case, database, workers, attempt / "case", digest)
+        except (CorpusError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {"result": "INCONCLUSIVE", "reason": "replay_acquisition_failed",
+                    "error": str(exc), "evidence_directory": str(attempt)}
 
-    failure = (original["result"], original["reason"])
+    failure = failure_signature(original)
     reproduced = replay(size)
-    confirmed = (reproduced["result"], reproduced["reason"]) == failure
+    confirmed = failure_signature(reproduced) == failure
     reduced, attempts = size, []
     if confirmed and failure[0] == "FAIL":
-        reduced, attempts = reduce_fixture(size, failure, replay)
-    regression = {"seed": seed, "case": asdict(case), "workers": workers,
-                  "original": original, "replay": reproduced, "confirmed": confirmed,
-                  "original_size": asdict(size), "retained_size": asdict(reduced),
+        reduced, attempts = reduce_fixture(size, failure, replay, fields=reduction_fields(case))
+    regression = {**original_record, "replay": reproduced, "confirmed": confirmed,
+                  "retained_size": asdict(reduced),
                   "reduction_attempts": attempts}
     write_json_exclusive(directory / "regression.json", regression)
     return regression
@@ -296,6 +370,7 @@ def parser() -> argparse.ArgumentParser:
                  "witness-library", "provider-manifest"):
         result.add_argument(f"--{name}", type=Path, required=True)
     result.add_argument("--port", type=int, required=True)
+    result.add_argument("--postmaster-pid", type=int, required=True)
     result.add_argument("--user", required=True)
     result.add_argument("--site-binding", required=True)
     result.add_argument("--source-revision", required=True)

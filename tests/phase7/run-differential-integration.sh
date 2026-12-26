@@ -24,6 +24,10 @@ libs=$output/libs
 extra_options=
 
 if [[ "$mode" == generated ]]; then
+    # Explicitly target the new Unix socket, even with libpq defaults inherited
+    # from a caller working against another PostgreSQL installation.
+    unset PGHOST PGHOSTADDR PGPORT PGDATABASE PGUSER PGSERVICE PGSERVICEFILE PGOPTIONS PGAPPNAME
+    unset LD_PRELOAD
     provider_manifest=$(realpath "${PQ94_PROVIDER_MANIFEST:?qualified provider build manifest is required}")
     export PG_QI_BUILD_ID="${PG_QI_BUILD_ID:?exact tested source revision is required}"
     export PG_QI_POSTGRES_BUILD_ID
@@ -75,17 +79,27 @@ start_command=("$pgbin/pg_ctl" -D "$data" -l "$log" -o
     -w)
 if [[ "$mode" == generated ]]; then
     timeout --kill-after=2s 62s "${start_command[@]}" -t 60 start >>"$output/controller.log" 2>&1
-    "$pgbin/psql" -X -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres \
-        -c 'CREATE ROLE differential_duckdb_access'
-    site_binding=$("$pgbin/psql" -XAt -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -d postgres <<'SQL'
+    cluster_id=$(LC_ALL=C "$pgbin/pg_controldata" "$data" |
+        awk -F: '/^Database system identifier:/{gsub(/ /,"",$2); print $2}')
+    lab_psql=("$pgbin/psql" -XAtw -v ON_ERROR_STOP=1 -h "$socket" -p "$port" -U "$(id -un)" -d postgres)
+    site_binding=$("${lab_psql[@]}" <<'SQL'
 SELECT system_identifier::text || ':' || pg_catalog.current_setting('pg_qi.site_build_id') || ':' ||
        pg_catalog.current_setting('server_version_num') || ':' ||
        (EXTRACT(EPOCH FROM pg_catalog.pg_postmaster_start_time()) * 1000000)::bigint::text
 FROM pg_catalog.pg_control_system();
 SQL
 )
+    IFS=: read -r actual_cluster actual_site version started <<< "$site_binding"
+    if [[ ! $cluster_id =~ ^[0-9]+$ || $actual_cluster != "$cluster_id" ||
+          $actual_site != "$site" || ! $version =~ ^[0-9]{6}$ ||
+          $((version / 10000)) != "$major" || ! $started =~ ^[0-9]+$ ]]; then
+        echo 'Disposable PostgreSQL site identity differs' >&2
+        exit 1
+    fi
+    "${lab_psql[@]}" -c 'CREATE ROLE differential_duckdb_access'
     python3 tools/phase7/run_generated_differential.py --pg-config "$pgconfig" \
         --socket "$socket" --port "$port" --user "$(id -un)" \
+        --postmaster-pid "$(head -n 1 "$data/postmaster.pid")" \
         --driver "$PWD/tools/phase7/differential-driver" --run-root "$output/generated" \
         --site-binding "$site_binding" --pg-qi-library "$libs/pg_qi.so" \
         --witness-library "$libs/pg_qi_execution_witness.so" \

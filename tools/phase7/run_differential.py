@@ -131,29 +131,49 @@ def transaction_state_failure(arm: dict, expected_workers: int) -> str | None:
     return None
 
 
+def combine_transaction_failure(previous: str | None, current: str) -> str:
+    """Keep a proved mismatch ahead of missing transaction evidence."""
+    if previous is None or previous == "transaction_evidence_missing":
+        return current
+    return previous
+
+
 def scan_worker_counts(stderr: str) -> list[int]:
     """Read the provider's notice of workers actually launched per heap scan."""
     header = "(PGDuckDB/PostgresTableReader)"
-    counts = re.findall(r"(?m)^[ \t]*RUNNING: (?:IN PROCESS THREAD|"
-                        r"ON ([1-9][0-9]*) PARALLEL WORKER\(S\))\.$", stderr)
-    if len(counts) != stderr.count(header):
+    headers = list(re.finditer(r"(?m)^(?:NOTICE:[ \t]*)?"
+                               r"\(PGDuckDB/PostgresTableReader\)[ \t]*$", stderr))
+    if len(headers) != stderr.count(header):
         raise DifferentialError("incomplete provider scan notice")
-    return [int(value) if value else 0 for value in counts]
+    counts = []
+    for index, notice in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(stderr)
+        block = stderr[notice.end():end]
+        other = re.search(r"(?m)^(?:NOTICE|WARNING|ERROR|FATAL|PANIC|INFO|LOG|DEBUG[1-5]?):", block)
+        if other:
+            block = block[:other.start()]
+        match = re.match(r"\s*QUERY:[ \t]+.*?^[ \t]*RUNNING: "
+                         r"(?:IN PROCESS THREAD|ON ([1-9][0-9]*) PARALLEL WORKER\(S\))\."
+                         r"[ \t]*\nEXECUTING:[ \t]*(?:\n|$)", block, re.M | re.S)
+        if match is None:
+            raise DifferentialError("incomplete provider scan notice")
+        counts.append(int(match[1]) if match[1] else 0)
+    return counts
 
 
-def capture_execution_evidence(root: Path, arm: str, result: dict, stderr: str) -> dict:
-    encoded = stderr.encode("utf-8")
-    if len(encoded) > 1024 * 1024:
-        raise DifferentialError("provider notice evidence exceeds its bound")
-    path = root / f"{arm}.stderr"
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(encoded)
-    return {"pid": result.get("pid"),
-            "transaction_state": result.get("transaction_state"),
-            "provider_workers": result.get("provider_workers"),
-            "scan_workers": scan_worker_counts(stderr),
-            "stderr_sha256": hashlib.sha256(encoded).hexdigest()}
+def capture_execution_evidence(root: Path, arm: str, stdout: str, stderr: str) -> dict:
+    evidence = {}
+    for name, value in (("driver.stdout", stdout), ("stderr", stderr)):
+        encoded = value.encode("utf-8")
+        if len(encoded) > 1024 * 1024:
+            raise DifferentialError("driver evidence exceeds its bound")
+        path = root / f"{arm}.{name}"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+        evidence[name.replace(".", "_") + "_sha256"] = hashlib.sha256(encoded).hexdigest()
+    evidence["scan_workers"] = scan_worker_counts(stderr)
+    return evidence
 
 
 def arm_receipt(manifest: dict, arm: str, result: dict, spool: Path,
@@ -302,11 +322,11 @@ def main(argv: list[str] | None = None) -> int:
             process = subprocess.run(
                 [*arm_command, "--mode", "arm", "--arm", arm, "--spool", str(spool)],
                 capture_output=True, text=True, check=False)
+            if args.provider_workers is not None:
+                execution_evidence[arm] = capture_execution_evidence(
+                    args.run_root, arm, process.stdout, process.stderr)
             lines = process.stdout.splitlines()
             if not lines:
-                if args.provider_workers is not None:
-                    execution_evidence[arm] = capture_execution_evidence(
-                        args.run_root, arm, {}, process.stderr)
                 if spool.exists():
                     spool_descriptor = os.open(spool, os.O_RDONLY | os.O_NOFOLLOW |
                                                os.O_NONBLOCK)
@@ -332,12 +352,12 @@ def main(argv: list[str] | None = None) -> int:
                 raise DifferentialError(f"{arm} produced multiple result lines")
             arm_result = parse_arm(lines[0])
             if args.provider_workers is not None:
-                execution_evidence[arm] = capture_execution_evidence(
-                    args.run_root, arm, arm_result, process.stderr)
+                execution_evidence[arm].update({key: arm_result.get(key) for key in
+                                                ("pid", "transaction_state", "provider_workers")})
                 if arm_result["complete"]:
                     failure = transaction_state_failure(arm_result, args.provider_workers)
                     if failure is not None:
-                        state_failure = state_failure or failure
+                        state_failure = combine_transaction_failure(state_failure, failure)
                         if failure != "transaction_evidence_missing":
                             proven_failure = {"result": "FAIL", "reason": failure}
             if arm_result["complete"] and process.returncode != 0:
@@ -504,6 +524,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise RunError("exporter and arm principal differ")
             receipt_path = args.run_root / f"{arm}.receipt.json"
             write_json_exclusive(receipt_path, receipt)
+            if args.provider_workers is not None:
+                execution_evidence[arm]["receipt_sha256"] = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
             receipts[arm] = receipt
             validated_receipts[arm] = validate_receipt(copy.deepcopy(receipt), arm)
             validate_cross_bindings(manifest, validated_receipts)
@@ -544,13 +566,16 @@ def main(argv: list[str] | None = None) -> int:
                 [*arm_command, "--mode", "arm", "--arm", "native",
                  "--snapshot-mode", "skip", "--spool", str(negative)], capture_output=True,
                 text=True, check=False)
+            if args.provider_workers is not None:
+                execution_evidence["missing-import"] = capture_execution_evidence(
+                    args.run_root, "missing-import", process.stdout, process.stderr)
             lines = process.stdout.splitlines()
             if len(lines) != 1:
                 raise RunError("missing-import control did not produce one result")
             negative_result = parse_arm(lines[0])
             if args.provider_workers is not None:
-                execution_evidence["missing-import"] = capture_execution_evidence(
-                    args.run_root, "missing-import", negative_result, process.stderr)
+                execution_evidence["missing-import"].update({key: negative_result.get(key) for key in
+                    ("pid", "transaction_state", "provider_workers")})
                 if transaction_state_failure(negative_result, args.provider_workers) is not None:
                     raise RunError("missing-import control transaction evidence failed")
             if process.returncode != 0 or not negative_result["complete"] or \
@@ -560,7 +585,11 @@ def main(argv: list[str] | None = None) -> int:
                                            exporter_identity, exported_snapshot, token_digest,
                                            imported=False)
             validate_no_import_control(manifest, receipts, negative_receipt)
-            write_json_exclusive(args.run_root / "missing-import.receipt.json", negative_receipt)
+            negative_receipt_path = args.run_root / "missing-import.receipt.json"
+            write_json_exclusive(negative_receipt_path, negative_receipt)
+            if args.provider_workers is not None:
+                execution_evidence["missing-import"]["receipt_sha256"] = hashlib.sha256(
+                    negative_receipt_path.read_bytes()).hexdigest()
             comparison = compare_spools(args.run_root / "native.spool", negative,
                                         args.run_root, ordered=manifest["ordered"],
                                         max_field_bytes=1024 * 1024)

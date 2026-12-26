@@ -1,5 +1,9 @@
 """Contract checks for the seeded, test-only differential corpus."""
 
+import re
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
 
 from tools.phase7 import run_differential
@@ -49,6 +53,18 @@ class AcquisitionEvidenceTests(unittest.TestCase):
         with self.assertRaises(run_differential.DifferentialError):
             run_differential.parse_arm(arm_line(before="invented"))
 
+    def test_incomplete_evidence_cannot_mask_proved_transaction_failure(self):
+        fields = arm_line().split("\t")[:16]
+        fields[0] = "ARM3"
+        missing = run_differential.transaction_state_failure(
+            run_differential.parse_arm("\t".join(fields)), 2)
+        mismatch = run_differential.transaction_state_failure(
+            run_differential.parse_arm(arm_line(after="idle")), 2)
+        self.assertEqual(run_differential.combine_transaction_failure(missing, mismatch),
+                         "transaction_state_mismatch")
+        self.assertEqual(run_differential.combine_transaction_failure(mismatch, missing),
+                         "transaction_state_mismatch")
+
     def test_provider_notices_distinguish_launched_workers_from_serial_scan(self):
         log = ("NOTICE:  (PGDuckDB/PostgresTableReader)\n\n"
                "QUERY: SELECT id FROM a\nRUNNING: ON 2 PARALLEL WORKER(S).\n"
@@ -60,9 +76,36 @@ class AcquisitionEvidenceTests(unittest.TestCase):
         self.assertEqual(run_differential.scan_worker_counts("unrelated notice"), [])
         with self.assertRaises(run_differential.DifferentialError):
             run_differential.scan_worker_counts("(PGDuckDB/PostgresTableReader)\n")
+        with self.assertRaises(run_differential.DifferentialError):
+            run_differential.scan_worker_counts(
+                "NOTICE:  (PGDuckDB/PostgresTableReader)\n\nQUERY: SELECT id FROM a\n"
+                "NOTICE:  unrelated diagnostic\nRUNNING: ON 2 PARALLEL WORKER(S).\n"
+                "EXECUTING:\nOther diagnostic\n")
+
+    def test_driver_line_and_notice_are_retained_verbatim(self):
+        stdout = arm_line() + "\n"
+        stderr = ("NOTICE:  (PGDuckDB/PostgresTableReader)\n\nQUERY: SELECT id FROM a\n"
+                  "RUNNING: ON 2 PARALLEL WORKER(S).\nEXECUTING:\nSeq Scan\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = run_differential.capture_execution_evidence(root, "forced", stdout, stderr)
+            self.assertEqual((root / "forced.driver.stdout").read_text(), stdout)
+            self.assertEqual((root / "forced.stderr").read_text(), stderr)
+            self.assertEqual(evidence["driver_stdout_sha256"],
+                             hashlib.sha256(stdout.encode()).hexdigest())
+            self.assertEqual(evidence["scan_workers"], [2])
 
 
 class GeneratedCorpusTests(unittest.TestCase):
+    def test_multiple_count_results_have_distinct_explicit_names(self):
+        from tools.phase7 import generated_differential as gen
+
+        for case in gen.generate_cases(gen.FIXED_SEEDS[0]):
+            aliases = re.findall(r"count\([^)]*\)(?: AS ([a-z_]+))?", case.sql)
+            if len(aliases) > 1:
+                self.assertTrue(all(aliases), case.name)
+                self.assertEqual(len(aliases), len(set(aliases)), case.name)
+
     def test_fixed_seeds_vary_cases_and_keep_all_required_families(self):
         from tools.phase7 import generated_differential as gen
 
@@ -83,7 +126,7 @@ class GeneratedCorpusTests(unittest.TestCase):
             self.assertTrue(any(not c.ordered for c in cases))
             self.assertTrue(any(any(value is None for _, value in c.bindings) for c in cases))
             oids = {oid for c in cases for oid, _ in c.bindings}
-            self.assertTrue({16, 20, 21, 23, 25, 1043, 1082, 1083, 1114,
+            self.assertTrue({16, 20, 21, 23, 25, 114, 1043, 1082, 1083, 1114,
                              1184, 1700, 2950} <= oids)
             fingerprints.add(tuple((c.sql, c.bindings) for c in cases))
             self.assertEqual(gen.fixture_sql(seed), gen.fixture_sql(seed))
@@ -109,6 +152,8 @@ class GeneratedCorpusTests(unittest.TestCase):
                                 "PASS")
         evidence["forced"]["scan_workers"] = [0]
         self.assertNotEqual(gen.case_verdict(report, 2, require_scan=True)["result"], "PASS")
+        evidence["forced"]["scan_workers"] = [3]
+        self.assertNotEqual(gen.case_verdict(report, 2, require_scan=True)["result"], "PASS")
         evidence["forced"]["provider_workers"] = 0
         self.assertNotEqual(gen.case_verdict(report, 2)["result"], "PASS")
 
@@ -123,11 +168,30 @@ class GeneratedCorpusTests(unittest.TestCase):
             return {"result": "INCONCLUSIVE", "reason": "force_declined"}
 
         reduced, attempts = gen.reduce_fixture(
-            initial, ("FAIL", "descriptor_mismatch"), replay, max_attempts=20)
+            initial, gen.failure_signature(replay(initial)), replay, max_attempts=20)
         self.assertEqual(reduced.left, 8)
         self.assertLess(reduced.right, initial.right)
         self.assertTrue(attempts)
         self.assertTrue(any(not attempt["accepted"] for attempt in attempts))
+
+    def test_reduction_preserves_the_failing_pair_and_relevant_tables(self):
+        from tools.phase7 import generated_differential as gen
+
+        initial = gen.FixtureSize(left=32, right=16, scan=16, typed=4)
+        original = {"result": "FAIL", "reason": "value_mismatch",
+                    "failure_context": {"comparisons": [["native", "forced"]]}}
+
+        def replay(size):
+            if size.scan >= 8:
+                return original
+            return dict(original, failure_context={"comparisons": [["native", "shadow"]]})
+
+        case = next(c for c in gen.generate_cases(94) if c.name == "parallel-scan")
+        self.assertEqual(gen.reduction_fields(case), ("scan",))
+        reduced, attempts = gen.reduce_fixture(initial, gen.failure_signature(original),
+                                               replay, fields=gen.reduction_fields(case))
+        self.assertEqual(reduced, gen.FixtureSize(left=32, right=16, scan=8, typed=4))
+        self.assertFalse(attempts[-1]["accepted"])
 
     def test_watchdog_requires_sustained_same_backend_and_query(self):
         from tools.phase7 import generated_differential as gen
@@ -137,6 +201,8 @@ class GeneratedCorpusTests(unittest.TestCase):
         for t in range(0, 60, 5):
             self.assertEqual(tracker.observe({key}, t), [])
         self.assertEqual(tracker.observe({key}, 60), [key])
+        tracker.forget(key)
+        self.assertEqual(tracker.observe({key}, 61), [])
         replacement = (42, "backend-start", "new-query")
         self.assertEqual(tracker.observe({replacement}, 65), [])
         self.assertEqual(tracker.observe({replacement}, 100), [])
