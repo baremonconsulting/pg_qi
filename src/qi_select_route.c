@@ -10,6 +10,7 @@
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/value.h"
+#include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
@@ -128,6 +129,8 @@ qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int fla
     QiSelectExecution *execution;
     const char *downstream = NULL;
     bool any_current = false;
+    QiSelectMonitorProfile monitor;
+    bool monitor_matches;
 
     /* A provider's own engine starts its internal PostgreSQL scans; they are no user's decision. */
     if (qi_select_provider_depth != 0 || qi_select_route_inside_engine() || desc == NULL ||
@@ -150,18 +153,24 @@ qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int fla
              outermost ? "" : "nested ", engine);
         return;
     }
+    monitor = qi_pgss_carrier_profile(captured);
+    monitor_matches = qi_pgss_plan_matches(monitor, captured == NIL ? NULL : linitial_node(Query, captured),
+                                          desc->plannedstmt);
+    if (!monitor_matches)
+        (void) qi_select_accepts_native_plan(&any_current);
     /*
      * A plan without a carrier runs natively unless a current provider attests
      * native plans. An uncalibrated plan has no carrier, and no provider that
      * attests native plans is asked for it either.
      */
-    if (desc->estate == NULL || desc->planstate == NULL ||
+    if (desc->estate == NULL || desc->planstate == NULL || !monitor_matches ||
         (downstream = qi_select_downstream_engine(desc->planstate)) != NULL ||
         (captured == NIL && (!qi_select_accepts_native_plan(&any_current) ||
                              (desc->plannedstmt != NULL &&
                               !qi_select_calibrated_native(desc->plannedstmt->planTree)))))
     {
         const char *reason = !any_current ? "provider" :
+            !monitor_matches && (captured != NIL || qi_pgss_profile() == QI_MONITOR_UNSUPPORTED) ? "capture" :
             captured == NIL && desc->plannedstmt != NULL &&
             !qi_select_calibrated_native(desc->plannedstmt->planTree) ? "uncalibrated" : "capture";
         const char *engine = downstream != NULL ? downstream :
@@ -194,6 +203,7 @@ qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int fla
     memory = desc->estate->es_query_cxt;
     execution = MemoryContextAllocZero(memory, sizeof(*execution));
     execution->desc = desc;
+    execution->monitor_profile = monitor;
     if (captured != NIL)
     {
         execution->query = linitial_node(Query, captured);
@@ -407,7 +417,7 @@ qi_select_route_run(QueryDesc *desc, ScanDirection direction, uint64 count,
         (execution->top_level_run || execution->client_started);
     if (!execution->receipt.committed || execution->exhausted)
         return;
-    if ((execution->contexts & request.context) != request.context ||
+    if (!qi_pgss_execution_matches(execution) || (execution->contexts & request.context) != request.context ||
         execution->snapshot != request.snapshot ||
         execution->snapshot_command_id != request.snapshot_command_id || !qi_select_same_snapshot(&request))
         ereport(ERROR, (errcode(ERRCODE_INVALID_CURSOR_STATE),

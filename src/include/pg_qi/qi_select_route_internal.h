@@ -33,6 +33,7 @@ struct QiSelectExecution
     Oid startup_session_role;
     int flags;
     bool planning_with_params;
+    QiSelectMonitorProfile monitor_profile;
     bool evaluated;
     bool eligible;
     bool safe;

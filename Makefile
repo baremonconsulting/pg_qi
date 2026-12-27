@@ -18,7 +18,7 @@ OBJS = src/pg_qi.o src/qi_context.o src/qi_decision.o \
 
 QI_SELECT_ROUTE_OBJS = src/qi_select_route.o src/qi_select_route_decision.o \
                        src/qi_select_route_provider.o src/qi_select_route_site.o \
-                       src/qi_select_route_receipt.o
+                       src/qi_select_route_receipt.o src/qi_pgss_context.o
 
 DATA = sql/pg_qi--0.0.1.sql
 
@@ -66,6 +66,8 @@ $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): \
     src/include/pg_qi/qi_select_route_provider_internal.h \
     src/include/pg_qi/qi_select_route_site_internal.h \
     src/include/pg_qi/qi_select_route_receipt_internal.h \
+    src/include/pg_qi/qi_pgss_context.h \
     src/include/pg_qi/qi_loaded_build_id.h src/include/pg_qi/qi_decision_v2.h
+src/pg_qi.o src/pg_qi.bc: src/include/pg_qi/qi_pgss_context.h
 src/qi_stage_timing.o src/qi_stage_timing.bc: src/include/pg_qi/qi_stage_timing.h src/include/pg_qi/qi_select_provider.h
 src/qi_benefit_model.o src/qi_benefit_model.bc $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): src/include/pg_qi/qi_benefit_model.h
