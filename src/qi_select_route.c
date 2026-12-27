@@ -6,6 +6,7 @@
 #include "postgres.h"
 
 #include "access/xact.h"
+#include "catalog/pg_class.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/value.h"
@@ -14,6 +15,7 @@
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "tcop/pquery.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
 
 static QiSelectExecution *qi_select_executions;
