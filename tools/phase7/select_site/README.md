@@ -58,7 +58,9 @@ windows instead. Their latencies are not measurements.
   `check-pgss.sh` verifies client query ID, calls and planning counts, row
   parity and the inclusion of actual DuckDB work in pg_stat_statements
   execution time on the fitted site. The profile's nested accounting and
-  native refusals are also checked. The standalone
+  native refusals are also checked, along with cancellation after an observed
+  provider scan, rollback, released capacity and a successful subsequent
+  delegation. The standalone
   [PGSS fixture](../../../tests/phase7/pgss_probe/check.sh) exercises the
   supported and unsupported hook vectors with synthetic windows.
   [Monitoring contract](../../../docs/production-decision-contract.md#monitored-hook-chain).

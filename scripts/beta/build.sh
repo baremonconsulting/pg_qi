@@ -82,6 +82,7 @@ if [ -n "$sanitizer_symbol" ]; then
         verify_instrumentation pg_qi "$pglib/pg_qi.so"
         verify_instrumentation pg_duckdb "$pglib/pg_duckdb.so"
         verify_instrumentation auto_explain "$pglib/auto_explain.so"
+        verify_instrumentation pg_stat_statements "$pglib/pg_stat_statements.so"
         if [ "$sanitizer" = address ]; then
             verify_instrumentation duckdb "$pglib/libduckdb.so"
         else

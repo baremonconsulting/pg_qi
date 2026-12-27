@@ -3,6 +3,8 @@
 set -euo pipefail
 umask 077
 output=${1:?new private test directory}
+fixture=${2:-qualified}
+case "$fixture" in qualified|stock) ;; *) exit 2 ;; esac
 config=${PG_CONFIG:?pg_config of the private installed build}
 module=$(cd "$(dirname "$0")" && pwd)
 source_root=$(cd "$module/../../.." && pwd)
@@ -76,6 +78,16 @@ start setup pg_duckdb,pg_qi,pg_stat_statements top off
     -f "$template/comparison-heap.sql" -c 'CREATE EXTENSION pg_stat_statements' >"$output/setup.log" 2>&1
 stop
 
+if [[ "$fixture" == stock ]]; then
+    start stock pg_duckdb,pg_qi,pg_stat_statements top off
+    python3 -m tests.phase7.pgss_probe.observe "$output/socket" --expect-native --repeats 1 >"$output/stock.json"
+    if grep -F 'pg_qi pg_stat_statements hooks verified' "$output/stock-postmaster.log"; then exit 1; fi
+    stop
+    sha256sum -c "$output/binaries.sha256"
+    printf 'PGSS stock native accounting PASS\n' | tee "$output/result.txt"
+    exit 0
+fi
+
 if [[ ${QI_SELECT_ADDRESS_BASELINE:-} == postmaster ]]; then
     start asan pg_duckdb,pg_qi,pg_stat_statements top off
     python3 -m tests.phase7.pgss_probe.observe "$output/socket" --expect-native --repeats 1 >"$output/asan.json"
@@ -95,7 +107,8 @@ for track in top all; do
         args=(--track "$track")
         if [[ "$planning" == on ]]; then args+=(--planning); fi
         python3 -m tests.phase7.pgss_probe.observe "$output/socket" "${args[@]}" >"$output/$name/attribution.json"
-        python3 -m tests.phase7.pgss_probe.controls "$output/socket" "${args[@]}" --unknown-library "$unknown" >"$output/$name/controls.json"
+        python3 -m tests.phase7.pgss_probe.controls "$output/socket" "${args[@]}" --unknown-library "$unknown" \
+            --server-log "$output/$name-postmaster.log" >"$output/$name/controls.json"
         grep -F 'pg_qi pg_stat_statements hooks verified' "$output/$name-postmaster.log"
         stop
     done

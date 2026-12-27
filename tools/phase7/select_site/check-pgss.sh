@@ -18,5 +18,6 @@ while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"
 args=(--track "$MONITOR_TRACK")
 if [[ "$MONITOR_PLANNING" == on ]]; then args+=(--planning); fi
 (cd "$QI_SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m tests.phase7.pgss_probe.observe "$dir/socket" "${args[@]}") >"$dir/pgss-report.json"
-(cd "$QI_SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m tests.phase7.pgss_probe.controls "$dir/socket" "${args[@]}" --fitted) >"$dir/pgss-controls.json"
+(cd "$QI_SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m tests.phase7.pgss_probe.controls "$dir/socket" "${args[@]}" --fitted \
+    --server-log "$dir/pgss-postmaster.log") >"$dir/pgss-controls.json"
 printf 'Verified pg_stat_statements attribution on the fitted %s/%s site\n' "$MONITOR_TRACK" "$MONITOR_PLANNING"

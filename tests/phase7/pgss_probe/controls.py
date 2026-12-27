@@ -2,10 +2,12 @@
 
 import argparse
 import json
+import os
 import struct
+import time
 from pathlib import Path
 
-from tests.phase7.select_carrier.protocol import (assert_error, checked, connect, data_rows,
+from tests.phase7.select_carrier.protocol import (assert_error, batch, checked, connect, data_rows,
                                                   message, one_value, query, send, sql)
 from tests.phase7.select_carrier.qualified_timings import configure, evidence, observation, read
 from tools.phase7.qib06 import run
@@ -140,6 +142,22 @@ def nested(socket, track):
     return results
 
 
+def untracked_cursor(socket):
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "off", True)
+        reference = data_rows(query(wire, REFERENCE_SQL))
+        query(wire, "SET pg_qi.routing_mode=qualified")
+        query(wire, "BEGIN READ ONLY")
+        query(wire, "DECLARE pq79_gate NO SCROLL CURSOR FOR " + REFERENCE_SQL)
+        assert data_rows(query(wire, "FETCH 1 FROM pq79_gate")) == reference
+        refusal = native_receipt(wire)
+        assert refusal["reason"] == "capture" and refusal["invocation"] == "cursor", refusal
+        query(wire, "CLOSE pq79_gate")
+        query(wire, "COMMIT")
+        assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
+    return refusal
+
+
 def cancel(socket):
     with connect(socket, timeout=120) as wire:
         one_value(wire, "SELECT pg_stat_statements_reset()")
@@ -153,6 +171,55 @@ def cancel(socket):
         assert one_value(wire, "SELECT 1") == b"1"
         assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
     return {"sqlstate": "57014", "completed_calls": calls, "recovered": True}
+
+
+def cancel_provider(socket, server_log):
+    with connect(socket, timeout=120) as wire, server_log.open("rb") as log:
+        one_value(wire, "SELECT pg_stat_statements_reset()")
+        configure(wire, "off", True)
+        reference = result_identity(read(wire, "analytic_literal"))
+        # Remove the native reference's calls before inducing the failure.
+        one_value(wire, "SELECT pg_stat_statements_reset()")
+        query(wire, "SET pg_qi.routing_mode=qualified")
+        query(wire, "SET duckdb.log_pg_explain=on")
+        query(wire, "SET log_min_messages=notice")
+        pid = int(one_value(wire, "SELECT pg_backend_pid()"))
+        query(wire, "BEGIN READ ONLY")
+        log.seek(0, os.SEEK_END)
+        wire.write(sql(REFERENCE_SQL))
+        wire.flush()
+        # Establish the observer only after the actual provider scan begins:
+        # adding it before the vote would change the calibrated connection count.
+        prefix = f"[{pid}]".encode()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if any(prefix in line and b"(PGDuckDB/PostgresTableReader)" in line for line in log.readlines()):
+                break
+            time.sleep(.002)
+        else:
+            raise AssertionError("no provider scan before cancellation")
+        with connect(socket, timeout=120) as observer:
+            assert one_value(observer, f"SELECT state='active' AND query LIKE 'SELECT count(DISTINCT aa),%' "
+                                        f"FROM pg_stat_activity WHERE pid={pid}") == b"t"
+            assert one_value(observer, f"SELECT pg_cancel_backend({pid})") == b"t"
+            assert_error(batch(wire), b"57014", b"E")
+        query(wire, "ROLLBACK")
+        receipt = evidence(wire)
+        assert receipt["sqlstate"] == "57014" and receipt["provider"] == "pg_duckdb", receipt
+        calls = int(one_value(wire, "SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE toplevel "
+                                    "AND query LIKE 'SELECT count(DISTINCT aa),%' AND query LIKE '%comparison_heap%'"))
+        assert calls == 0, calls
+        deadline = time.monotonic() + 5
+        while one_value(wire, "SHOW qi_select_test.connections") != b"1":
+            assert time.monotonic() < deadline, "cancellation observer did not disconnect"
+            time.sleep(.01)
+        assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
+        query(wire, "SET duckdb.log_pg_explain=off")
+        assert result_identity(read(wire, "analytic_literal")) == reference
+        recovered = evidence(wire)
+        assert recovered.get("engine") == "duckdb" and int(recovered["provider_scans"]) > 0, recovered
+        return {"actual_scan_seen": True, "sqlstate": "57014", "completed_calls": calls,
+                "cancelled_receipt": receipt, "recovered_receipt": recovered}
 
 
 def generic_native(socket, planning):
@@ -188,10 +255,15 @@ def main():
     parser.add_argument("--planning", action="store_true")
     parser.add_argument("--unknown-library")
     parser.add_argument("--fitted", action="store_true")
+    parser.add_argument("--server-log", type=Path)
     args = parser.parse_args()
     actual = {"refusals": direct_refusals(args.socket, args.track, args.planning),
               "profile_drift": profile_drift(args.socket, args.planning, args.unknown_library),
               "nested": nested(args.socket, args.track), "cancel": cancel(args.socket)}
+    if args.track == "top":
+        actual["untracked_cursor"] = untracked_cursor(args.socket)
+    if args.server_log is not None:
+        actual["cancel_provider"] = cancel_provider(args.socket, args.server_log)
     if args.fitted:
         actual["generic_native"] = generic_native(args.socket, args.planning)
     print(json.dumps(actual, indent=2, sort_keys=True), flush=True)

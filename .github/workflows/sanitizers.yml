@@ -95,6 +95,7 @@ jobs:
           grep -Fq -- "-fsanitize=$SANITIZER" <<<"$configure"
           test -r "$pkglibdir/file_fdw.so"
           test -r "$pkglibdir/auto_explain.so"
+          test -r "$pkglibdir/pg_stat_statements.so"
           build_id=$(bash .github/scripts/ci-postgres-build-id.sh 18 "$source_sha")
           printf 'PG_QI_POSTGRES_BUILD_ID=%s\n' "$build_id" >>"$GITHUB_ENV"
           printf 'postgresql_build_id=%s\nconfigure=%s\n' "$build_id" "$configure" \
@@ -192,7 +193,7 @@ jobs:
                 status=1
               fi
             done < <(find "$SANITIZER_EVIDENCE_DIR" -type f \
-              \( -name server.log -o -name postgresql.log \) -print0)
+              \( -name server.log -o -name postgresql.log -o -name '*-postmaster.log' \) -print0)
           fi
           exit "$status"
       - &upload-sanitizer-evidence
@@ -207,6 +208,8 @@ jobs:
             ${{ env.SANITIZER_EVIDENCE_DIR }}/**/*.txt
             ${{ env.SANITIZER_EVIDENCE_DIR }}/**/*.tsv
             ${{ env.SANITIZER_EVIDENCE_DIR }}/**/*.json
+            ${{ env.SANITIZER_EVIDENCE_DIR }}/**/*.sha256
+            ${{ env.SANITIZER_EVIDENCE_DIR }}/pgss/**/build_ids.h
             ${{ env.SANITIZER_EVIDENCE_DIR }}/**/schema.sql
             ${{ env.SANITIZER_EVIDENCE_DIR }}/phase4c/**/STATUS
             ${{ env.SANITIZER_EVIDENCE_DIR }}/phase4c/**/*.sha256

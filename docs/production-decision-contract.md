@@ -431,7 +431,8 @@ provider can run, and the outer pg_stat_statements ExecutorEnd records the
 same original query ID, one call per completed execution, and the execution
 time including provider work. The monitor retains its ordinary planning,
 nested, utility and error-accounting semantics. Nested execution untracked
-under `track=top` cannot delegate through this chain. The reference measured
+under `track=top` cannot delegate through this chain, including a cursor
+started within DECLARE. The reference measured
 windows cover the client literal and typed custom Bind, with materialised
 text results; nested execution, generic plans or other contexts need their
 own applicable proof and calibration.

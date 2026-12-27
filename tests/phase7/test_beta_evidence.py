@@ -1,5 +1,6 @@
 import gzip
 import io
+import json
 import tarfile
 import tempfile
 import unittest
@@ -25,13 +26,35 @@ class BetaEvidenceTest(unittest.TestCase):
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
 
-    def lane(self, mode, origin):
+    def lane(self, mode, origin, monitored=False):
         root = self.root / mode
         build, qualification, output = root / "build", root / "qualification", root / "evidence"
         build.mkdir(parents=True)
         qualification.mkdir()
         manifest = f"pg_qi_revision={REVISION}\nsanitizer={mode}\n"
         manifest += "".join(f"{key}={'2' * 40}\n" for key in evidence.PINS)
+        if monitored:
+            manifest += f"pg_stat_statements.so_elf_build_id={'3' * 40}\n"
+            pgss = qualification / "pgss"
+            pgss.mkdir()
+            (pgss / "binaries.sha256").write_text("test checksums\n")
+            if mode == "address":
+                (pgss / "result.txt").write_text("PGSS native accounting PASS (fixture)\n")
+                (pgss / "asan.json").write_text("{}\n")
+                (pgss / "asan-postmaster.log").write_text("test hook verification\n")
+            else:
+                (pgss / "result.txt").write_text("PGSS fixture PASS (fixture)\n")
+                for track in ("top", "all"):
+                    for planning in ("off", "on"):
+                        profile = f"{track}-{planning}"
+                        directory = pgss / profile
+                        directory.mkdir()
+                        for name in ("attribution.json", "controls.json", "build_ids.h", "binaries.sha256"):
+                            (directory / name).write_text("fixture evidence\n")
+                        (pgss / f"{profile}-postmaster.log").write_text("test hook verification\n")
+                for scenario in ("before-provider", "before-router", "after-provider",
+                                 "unknown-inner", "unknown-outer", "wrong-build"):
+                    (pgss / f"{scenario}.json").write_text("{}\n")
         (build / "build.exit").write_text("0\n")
         for name in ("install.sha256", "sources.sha256"):
             (build / name).write_text("test checksum\n")
@@ -50,6 +73,8 @@ class BetaEvidenceTest(unittest.TestCase):
                 (measured / name).write_text("test measurement\n")
         else:
             coverage = dict.fromkeys(evidence.COMPONENTS, mode)
+            if monitored:
+                coverage["pg_stat_statements"] = mode
             if mode == "undefined":
                 coverage["duckdb"] = "prebuilt"
             (qualification / "sanitizer-coverage.txt").write_text(
@@ -61,9 +86,9 @@ class BetaEvidenceTest(unittest.TestCase):
                                          run_url=WORKFLOW_RUN if origin != "azure" else None, sanitizer=mode))
         return output / "evidence.json"
 
-    def release(self, uninstrumented_origin="push", archive=None):
-        lanes = [self.lane("none", uninstrumented_origin),
-                 self.lane("address", "azure"), self.lane("undefined", "azure")]
+    def release(self, uninstrumented_origin="push", archive=None, monitored=False):
+        lanes = [self.lane("none", uninstrumented_origin, monitored),
+                 self.lane("address", "azure", monitored), self.lane("undefined", "azure", monitored)]
         return SimpleNamespace(archive=archive or self.archive, revision=REVISION, evidence=lanes)
 
     def test_exact_archive_and_three_completed_lanes_pass(self):
@@ -74,6 +99,16 @@ class BetaEvidenceTest(unittest.TestCase):
         raw = (self.root / "address/evidence/evidence.json").read_text()
         self.assertIn("abort_on_error", raw)
         self.assertNotIn("/private", raw)
+
+    def test_monitored_fixture_evidence_and_instrumentation_required(self):
+        args = self.release(monitored=True)
+        self.assertEqual(evidence.check_release(args)["technical_status"], "PASS")
+        index = args.evidence[0]
+        record = json.loads(index.read_text())
+        record["files"].pop("pgss/top-off/build_ids.h")
+        index.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "missing the PGSS fixture evidence"):
+            evidence.check_release(args)
 
     def test_pull_request_measurement_is_not_release_evidence(self):
         with self.assertRaisesRegex(ValueError, "measurement needs PASS"):
