@@ -13,6 +13,7 @@
 #include "pg_qi/qi_loaded_build_id.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "portability/instr_time.h"
+#include "utils/lsyscache.h"
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
 
