@@ -37,6 +37,8 @@ static unsigned int qi_select_next_failure;
 static char qi_select_postgres_build[QI_BUILD_ID_CAPACITY];
 static char qi_select_router_build[QI_BUILD_ID_CAPACITY];
 
+static bool qi_select_estimate_ceil(double value, uint64 *estimate);
+
 bool
 qi_select_calibration_current(const QiSelectCalibration *site)
 {
@@ -71,8 +73,6 @@ qi_select_calibration_matches(const QiSelectCalibration *site, const QiSelectPro
  * the plan is made; the router and the site check the others at execution.
  * With no calibration registered, execution records the refusal itself.
  */
-static bool qi_select_estimate_ceil(double value, uint64 *estimate);
-
 bool
 qi_select_calibrated_native(const Plan *plan)
 {

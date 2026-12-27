@@ -8,7 +8,8 @@
 
 #include "pg_qi/qi_select_route_internal.h"
 
-extern void qi_select_choose(QiSelectExecution *execution, const QiSelectRequest *request) QI_SELECT_ROUTE_PRIVATE;
+extern void qi_select_choose(QiSelectExecution *execution,
+                            const QiSelectRequest *request) QI_SELECT_ROUTE_PRIVATE;
 extern bool qi_select_same_snapshot(const QiSelectRequest *request) QI_SELECT_ROUTE_PRIVATE;
 
 #endif /* PG_QI_QI_SELECT_ROUTE_DECISION_INTERNAL_H */
