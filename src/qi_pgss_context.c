@@ -84,18 +84,25 @@ capture_inner_hooks(bool has_site)
     const void *base;
     const QiSelectProvider *provider = *find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);
 
-    /* The pinned provider installs these four query hooks and no other executor or utility hook. */
+    /* The pinned provider also owns ProcessUtility through its DDL integration. */
     if (!library_image((const void *) planner_hook, "pg_duckdb.so", &provider_image))
+    {
+        elog(DEBUG1, "pg_qi monitor refused: provider planner identity");
         return false;
+    }
     base = provider_image.dli_fbase;
     if (!same_image((const void *) ExecutorStart_hook, base) ||
         !same_image((const void *) ExecutorFinish_hook, base) ||
         !same_image((const void *) post_parse_analyze_hook, base) ||
         !same_image((const void *) ExplainOneQuery_hook, base) ||
-        !same_image((const void *) emit_log_hook, base) || ExecutorRun_hook != NULL ||
-        ExecutorEnd_hook != NULL || ProcessUtility_hook != NULL ||
+        !same_image((const void *) emit_log_hook, base) ||
+        !same_image((const void *) ProcessUtility_hook, base) || ExecutorRun_hook != NULL ||
+        ExecutorEnd_hook != NULL ||
         !qi_loaded_build_id((const void *) planner_hook, provider_build))
+    {
+        elog(DEBUG1, "pg_qi monitor refused: provider hook identity");
         return false;
+    }
     if (provider == NULL || provider->version != QI_SELECT_PROVIDER_VERSION ||
         provider->size != sizeof(*provider) || provider->postgres_version != PG_VERSION_NUM ||
         provider->name == NULL || provider->build == NULL || strcmp(provider->name, "pg_duckdb") != 0 ||
@@ -108,7 +115,10 @@ capture_inner_hooks(bool has_site)
         !optional_image((const void *) provider->scan_count, base) ||
         !optional_image((const void *) provider->rewind, base) ||
         !optional_image((const void *) provider->nested_carrier, base))
+    {
+        elog(DEBUG1, "pg_qi monitor refused: provider registry identity");
         return false;
+    }
     if (has_site)
     {
         Dl_info site_image;
@@ -121,7 +131,10 @@ capture_inner_hooks(bool has_site)
             !same_image((const void *) site->observe, site_image.dli_fbase) ||
             !same_image((const void *) site->release, site_image.dli_fbase) ||
             !qi_loaded_build_id((const void *) site->reserve, site_build))
+        {
+            elog(DEBUG1, "pg_qi monitor refused: measured site identity");
             return false;
+        }
         reference_site = site;
     }
     else if (!optional_image((const void *) shmem_startup_hook, base) ||
@@ -147,7 +160,10 @@ capture_pgss_hooks(void)
     if (previous_startup != NULL)
         previous_startup();
     if (IsUnderPostmaster || !library_image((const void *) planner_hook, "pg_stat_statements.so", &monitor_image))
+    {
+        elog(DEBUG1, "pg_qi monitor refused: outer planner identity");
         return;
+    }
     base = monitor_image.dli_fbase;
     if (!same_image((const void *) post_parse_analyze_hook, base) ||
         !same_image((const void *) ExecutorStart_hook, base) ||
@@ -159,7 +175,10 @@ capture_pgss_hooks(void)
         !same_image((const void *) shmem_startup_hook, base) ||
         ExplainOneQuery_hook != provider_explain || emit_log_hook != provider_log ||
         !qi_loaded_build_id((const void *) planner_hook, pgss_build))
+    {
+        elog(DEBUG1, "pg_qi monitor refused: outer hook identity");
         return;
+    }
 
     pgss_hooks = (QiPgssHooks) {
         .planner = planner_hook,
