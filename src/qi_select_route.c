@@ -163,8 +163,8 @@ qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int fla
      * native plans. An uncalibrated plan has no carrier, and no provider that
      * attests native plans is asked for it either.
      */
-    if (desc->estate == NULL || desc->planstate == NULL || !monitor_matches ||
-        (downstream = qi_select_downstream_engine(desc->planstate)) != NULL ||
+    if (desc->estate == NULL || desc->planstate == NULL ||
+        (downstream = qi_select_downstream_engine(desc->planstate)) != NULL || !monitor_matches ||
         (captured == NIL && (!qi_select_accepts_native_plan(&any_current) ||
                              (desc->plannedstmt != NULL &&
                               !qi_select_calibrated_native(desc->plannedstmt->planTree)))))

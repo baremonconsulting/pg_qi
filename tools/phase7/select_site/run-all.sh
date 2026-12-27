@@ -3,7 +3,7 @@ set -euo pipefail
 b=$(cd "$(dirname "$0")" && pwd)
 mkdir -m 700 "$b/.run-all"
 set -o noclobber
-for phase in lifecycle training validation confirmation instances replacement gates points; do
+for phase in lifecycle training validation confirmation instances replacement gates points pgss; do
     test ! -e "$b/.phase-$phase"
 done
 cp "$b/fixture-windows.h" "$b/windows.h"
@@ -18,3 +18,9 @@ bash "$b/check-replacement.sh" >"$b/replacement.log" 2>&1
 bash "$b/check-gates.sh" >"$b/gates.log" 2>&1
 bash "$b/point-reads.sh" >"$b/point-reads.log" 2>&1
 cat "$b/lifecycle.log" "$b/report.log" "$b/instances.log" "$b/replacement.log" "$b/gates.log" "$b/point-reads.log"
+# shellcheck source=/dev/null
+source "$b/env.sh"
+if [[ -n ${MONITOR_TRACK:-} ]]; then
+    bash "$b/check-pgss.sh" >"$b/pgss.log" 2>&1
+    cat "$b/pgss.log"
+fi

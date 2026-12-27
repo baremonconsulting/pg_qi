@@ -88,6 +88,11 @@ bash "$suite/check.sh" "$output/carrier" >"$output/carrier.log" 2>&1
 bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
 bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
 
+# The measured-site fixture requires a finite 3 GiB virtual address limit.
+# AddressSanitizer reserves a much larger shadow, so its PGSS lane verifies
+# the supported no-site chain and native accounting only.
+bash "$root/tests/phase7/pgss_probe/check.sh" "$output/pgss" >"$output/pgss.log" 2>&1
+
 if [ "$sanitizer" != none ]; then
     report=$(find "$output/sanitizer-logs" -type f -size +0c -print -quit)
     if [ -n "$report" ]; then

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepares one measurement directory for the exact binaries installed in a PostgreSQL prefix.
-# Usage: prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT
+# Usage: prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT [PGSS_TRACK PGSS_TRACK_PLANNING]
 # PG_PREFIX holds the pg_qi, pg_duckdb and libduckdb builds to measure. PG_DUCKDB_SOURCE is the
 # built provider tree, used for the attestation-only variant of the A/B/A check. Each attempt keeps
 # its own database, provider variant and evidence under WORK_ROOT. The new directory is printed on stdout.
@@ -13,13 +13,31 @@ qi=$(cd "$template/../../.." && pwd)
 pg_config="$prefix/bin/pg_config"
 pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
+monitor_track=${4:-}
+monitor_planning=${5:-}
+monitor_suffix=""
+monitor_options=""
+monitor_binary=""
+monitor_files=()
+if [[ -n "$monitor_track" || -n "$monitor_planning" ]]; then
+    case "$monitor_track/$monitor_planning" in
+        top/off|top/on|all/off|all/on) ;;
+        *) printf 'Expected pg_stat_statements track=top/all and track_planning=on/off\n' >&2; exit 2 ;;
+    esac
+    test "$("$pg_config" --version)" = 'PostgreSQL 18.7'
+    monitor_binary="$pglib/pg_stat_statements.so"
+    test -f "$monitor_binary"
+    monitor_files+=("$monitor_binary")
+    monitor_suffix=",pg_stat_statements"
+    monitor_options="-c compute_query_id=on -c pg_stat_statements.track=$monitor_track -c pg_stat_statements.track_planning=$monitor_planning -c pg_stat_statements.track_utility=on -c pg_stat_statements.max=5000 -c pg_stat_statements.save=on"
+fi
 mkdir -p -m 700 "$work_root" "$work_root/perf"
 work_root=$(realpath "$work_root")
 dir=$(mktemp -d "$work_root/perf/b.XXXXXX")
 chmod 700 "$dir"
 printf 'Measurement evidence %s\n' "$dir" >&2
 data_root="$dir/bench"
-cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
+cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,check-pgss.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
 mkdir -m 700 "$dir/socket" "$dir/include"
 cp -r "$qi/src/include/pg_qi" "$dir/include/"
 
@@ -56,26 +74,14 @@ mkdir -p "$variant/third_party"
     mkdir -p -m 700 "$data_root" "$data_root/socket"
     "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$data_root/data" >"$data_root/initdb.log"
     "$pgbin/pg_ctl" -D "$data_root/data" -l "$data_root/setup-postmaster.log" -w start \
-        -o "-k $data_root/socket -c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off" >/dev/null
+        -o "-k $data_root/socket -c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi${monitor_suffix} $monitor_options -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off" >/dev/null
     trap '"$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"' EXIT
-    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres >"$data_root/setup.log" 2>&1 <<'SQL'
-CREATE EXTENSION pg_duckdb;
-CREATE EXTENSION pg_qi;
-CREATE TABLE comparison_heap(id bigint, aa smallint, ab smallint, ac smallint, ad smallint,
-                              ae smallint, af smallint, ag smallint);
-INSERT INTO comparison_heap
-SELECT i,
-       ((hashint8(i * 8 + 1)::bigint + 2147483648) % 62500 - 31250)::smallint,
-       ((hashint8(i * 8 + 2)::bigint + 2147483648) % 58640 - 29320)::smallint,
-       ((hashint8(i * 8 + 3)::bigint + 2147483648) % 31850 - 15925)::smallint,
-       ((hashint8(i * 8 + 4)::bigint + 2147483648) % 51390 - 25695)::smallint,
-       ((hashint8(i * 8 + 5)::bigint + 2147483648) % 59120 - 29560)::smallint,
-       ((hashint8(i * 8 + 6)::bigint + 2147483648) % 51230 - 25615)::smallint,
-       ((hashint8(i * 8 + 7)::bigint + 2147483648) % 63870 - 31935)::smallint
-  FROM generate_series(1, 2100000) AS i;
-VACUUM (FREEZE, ANALYZE) comparison_heap;
-SELECT count(*), pg_relation_size('comparison_heap') FROM comparison_heap;
-SQL
+    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
+        -f "$template/comparison-heap.sql" >"$data_root/setup.log" 2>&1
+    if [[ -n "$monitor_binary" ]]; then
+        "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
+            -c 'CREATE EXTENSION pg_stat_statements' >>"$data_root/setup.log" 2>&1
+    fi
     "$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"
     trap - EXIT
     cat > "$data_root/manifest.txt" <<'TXT'
@@ -93,9 +99,17 @@ read -r valid_from expires_at < <(python3 -c 'import time; n = int((time.time() 
     printf '#define SITE_ENGINE_BUILD "%s"\n' "$(build_id "$pglib/libduckdb.so")"
     printf '#define SITE_PROVIDER_ATTESTATION "%s"\n' "$(strings "$pglib/pg_duckdb.so" | grep -E '^pg_duckdb\.local_select\.[0-9]+$')"
     printf '#define SITE_VALID_FROM INT64CONST(%s)\n#define SITE_EXPIRES_AT INT64CONST(%s)\n' "$valid_from" "$expires_at"
+    if [[ -n "$monitor_binary" ]]; then
+        pgss_build=$(build_id "$monitor_binary")
+        test -n "$pgss_build"
+        printf '#define SITE_PGSS_BUILD "%s"\n#define SITE_MONITOR_PROFILE QI_MONITOR_PGSS_%s_%s\n' \
+            "$pgss_build" "${monitor_track^^}" "${monitor_planning^^}"
+    fi
 } >"$dir/build_ids.h"
 printf 'PREFIX=%q\nDATA=%q\nQI_SRC=%q\nVARIANT_PROVIDER=%q\n' \
     "$prefix" "$data_root/data" "$qi" "$variant/pg_duckdb.so" >"$dir/env.sh"
+printf 'MONITOR_TRACK=%q\nMONITOR_PLANNING=%q\nMONITOR_SUFFIX=%q\nMONITOR_OPTIONS=%q\nMONITOR_BINARY=%q\n' \
+    "$monitor_track" "$monitor_planning" "$monitor_suffix" "$monitor_options" "$monitor_binary" >>"$dir/env.sh"
 {
     if [ -e "$qi/.git" ]; then
         printf 'pg_qi %s\n' "$(git -C "$qi" log -1 --format='%H %s')"
@@ -107,7 +121,11 @@ printf 'PREFIX=%q\nDATA=%q\nQI_SRC=%q\nVARIANT_PROVIDER=%q\n' \
     printf 'pg_duckdb %s\n' "$(git -C "$provider" log -1 --format='%H %s')"
     printf 'DuckDB %s\n' "$(git -C "$provider/third_party/duckdb" log -1 --format='%H %s')"
     printf 'pg_duckdb status [%s]\n' "$(git -C "$provider" status --porcelain | tr '\n' ' ')"
+    if [[ -n "$monitor_binary" ]]; then
+        printf 'pg_stat_statements %s, track=%s, track_planning=%s\n' \
+            "$(build_id "$monitor_binary")" "$monitor_track" "$monitor_planning"
+    fi
     printf 'host %s, %s CPUs, %s MiB memory, %s\n' "$(uname -srm)" "$(nproc)" "$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)" "$(ldd --version | head -n 1)"
 } >"$dir/revisions.txt"
-sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$variant/pg_duckdb.so" >"$dir/prepared-binaries.sha256"
+sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$variant/pg_duckdb.so" "${monitor_files[@]}" >"$dir/prepared-binaries.sha256"
 echo "$dir"

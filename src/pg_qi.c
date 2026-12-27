@@ -158,14 +158,14 @@ QI_PLANNER_PROTO(pg_qi_plan_qualified)
     PlannedStmt *plan;
     QiSelectMonitorProfile monitor = qi_pgss_profile();
     bool monitored = qi_pgss_verified(monitor);
-    bool client_carrier = pg_qi_shadow_planner_depth == 1 &&
-        qi_context_carrier_allowed(query_string);
-    uint64 query_id = (uint64) parse->queryId;
+    uint64 query_id = monitored ? (uint64) parse->queryId : 0;
 
     if (pg_qi_enabled && monitor != QI_MONITOR_UNSUPPORTED &&
         (planner_hook == pg_qi_planner || monitored) &&
         !qi_select_route_inside_engine())
     {
+        bool client_carrier = pg_qi_shadow_planner_depth == 1 &&
+            qi_context_carrier_allowed(query_string);
         bool nested_carrier = !client_carrier &&
             qi_context_nested_carrier_allowed(query_string);
 
@@ -187,7 +187,8 @@ QI_PLANNER_PROTO(pg_qi_plan_qualified)
     if (pg_qi_qualified_plan_id < INT_MAX &&
         (qi_context_proven_for_routing(planner_hook == pg_qi_planner,
                                        pg_qi_shadow_planner_depth, query_string) ||
-         (monitored && client_carrier && qi_pgss_profile() == monitor)))
+         (monitored && qi_pgss_profile() == monitor &&
+          qi_context_client_plan(pg_qi_shadow_planner_depth, query_string))))
         pg_qi_qualified_plan_id++;
     return plan;
 }

@@ -53,7 +53,7 @@ esac
 
 (
     cd "$root"
-    find .github/scripts deps providers scripts/beta src sql tests/phase7/select_carrier tools/phase7/select_site \
+    find .github/scripts deps providers scripts/beta src sql tests/phase7/select_carrier tests/phase7/pgss_probe tools/phase7/select_site \
         -type f ! -name '*.o' ! -name '*.bc' ! -name '*.so' ! -path '*/__pycache__/*' -print0 |
         LC_ALL=C sort -z | xargs -0 sha256sum
     sha256sum Makefile pg_qi.control
@@ -69,7 +69,7 @@ provider=$RUNNER_TEMP/pg_duckdb-18
 pgbin=$("$PG_CONFIG" --bindir)
 pglib=$("$PG_CONFIG" --pkglibdir)
 [[ $pgbin == "$PG_SOURCE_PREFIX/"* && $pglib == "$PG_SOURCE_PREFIX/"* ]]
-libraries=("$pglib/pg_qi.so" "$pglib/pg_duckdb.so" "$pglib/libduckdb.so")
+libraries=("$pglib/pg_qi.so" "$pglib/pg_duckdb.so" "$pglib/libduckdb.so" "$pglib/pg_stat_statements.so")
 if [ -n "$sanitizer_symbol" ]; then
     verify_instrumentation() {
         local label=$1 path=$2 symbols="$output/logs/$1-sanitizer-imports.txt"
@@ -91,7 +91,7 @@ if [ -n "$sanitizer_symbol" ]; then
 fi
 (
     cd "$output"
-    sha256sum "${pgbin#"$output/"}/postgres" "${pglib#"$output/"}/"{pg_qi.so,pg_duckdb.so,libduckdb.so,auto_explain.so}
+    sha256sum "${pgbin#"$output/"}/postgres" "${pglib#"$output/"}/"{pg_qi.so,pg_duckdb.so,libduckdb.so,auto_explain.so,pg_stat_statements.so}
 ) >"$output/install.sha256"
 (
     printf 'pg_qi_revision=%s\n' "$revision"

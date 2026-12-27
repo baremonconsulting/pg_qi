@@ -551,8 +551,7 @@ qi_context_inside_executor(void)
 }
 
 bool
-qi_context_proven_for_routing(bool planner_hook_outermost, int planner_depth,
-                              const char *query_string)
+qi_context_client_plan(int planner_depth, const char *query_string)
 {
     bool sql_execute = qi_utility_call_depth == 1 &&
         qi_utility_node_tag == T_ExecuteStmt &&
@@ -564,7 +563,14 @@ qi_context_proven_for_routing(bool planner_hook_outermost, int planner_depth,
         (query_string == debug_query_string || sql_execute) &&
         planner_depth == 1 &&
         qi_executor_call_depth == 0 &&
-        (qi_utility_call_depth == 0 || sql_execute) &&
+        (qi_utility_call_depth == 0 || sql_execute);
+}
+
+bool
+qi_context_proven_for_routing(bool planner_hook_outermost, int planner_depth,
+                              const char *query_string)
+{
+    return qi_context_client_plan(planner_depth, query_string) &&
         planner_hook_outermost &&
         ExecutorStart_hook == qi_executor_start &&
         ExecutorRun_hook == qi_executor_run &&

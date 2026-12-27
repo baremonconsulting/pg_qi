@@ -20,6 +20,16 @@ calibration. To stop new qualified decisions, set the mode to `off`,
 verify the effective setting and close or drain accepted portals.
 [STOP and restore](public-beta-rollback.md) · [Upgrade checks](public-beta-rollback.md#upgrade-routing-configuration)
 
+## pg_stat_statements
+
+For the PostgreSQL 18.7 monitored pilot, preload the reference provider,
+calibrated site, pg_qi and then pg_stat_statements. Match the exact monitor
+binary and the settings that the site's calibration measured. In particular,
+set `compute_query_id=on` and keep `pg_stat_statements.track` and
+`track_planning` at that profile's values throughout the portal lifetime.
+See the [monitored hook-chain contract](production-decision-contract.md#monitored-hook-chain)
+for the remaining settings, attribution and native refusal rules.
+
 ## Settings visible in the production inventory
 
 | Setting | Context | Boot value | Purpose |

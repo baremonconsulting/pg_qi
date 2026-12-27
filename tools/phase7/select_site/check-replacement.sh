@@ -9,7 +9,7 @@ expected=$PREFIX
 replacement=$(mktemp -d "$dir/replacement.XXXXXXXX")
 expected_bin=$(realpath "$("$expected/bin/pg_config" --bindir)")
 expected_lib=$(realpath "$("$expected/bin/pg_config" --pkglibdir)")
-sha256sum "$expected_bin/postgres" "$expected_lib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} \
+sha256sum "$expected_bin/postgres" "$expected_lib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} ${MONITOR_BINARY:+"$MONITOR_BINARY"} \
     >"$dir/replacement-original.sha256"
 cp -a --reflink=auto "$expected/." "$replacement"
 replacement_bin=$(realpath "$("$replacement/bin/pg_config" --bindir)")
@@ -20,7 +20,7 @@ if ! [[ "$replacement_bin" == "$replacement/"* && "$replacement_lib" == "$replac
 fi
 install -m755 "$VARIANT_PROVIDER" "$replacement_lib/pg_duckdb.so"
 cmp "$expected_bin/postgres" "$replacement_bin/postgres"
-for file in pg_qi.so libduckdb.so; do
+for file in pg_qi.so libduckdb.so ${MONITOR_BINARY:+pg_stat_statements.so}; do
     cmp "$expected_lib/$file" "$replacement_lib/$file"
 done
 if cmp -s "$expected_lib/pg_duckdb.so" "$replacement_lib/pg_duckdb.so"; then
@@ -46,7 +46,7 @@ for phase in control-before replaced control-after; do
     if [[ "$phase" == replaced ]]; then pgbin=$replacement_bin; fi
     pgctl="$pgbin/pg_ctl"
     if "$pgctl" -D "$DATA" status >/dev/null 2>&1; then exit 1; fi
-    (ulimit -v 3145728 && "$pgctl" -D "$DATA" -l "$dir/$phase-postmaster.log" -w start -o "-k $dir/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_workers_per_postgres_scan=0 -c duckdb.max_temp_directory_size=512MB")
+    (ulimit -v 3145728 && "$pgctl" -D "$DATA" -l "$dir/$phase-postmaster.log" -w start -o "-k $dir/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi${MONITOR_SUFFIX:-} ${MONITOR_OPTIONS:-} -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_workers_per_postgres_scan=0 -c duckdb.max_temp_directory_size=512MB")
     trap '"$pgctl" -D "$DATA" -m fast -w stop >>"$dir/replacement-cleanup.log"' EXIT
     paths=$("$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" -f "$dir/cache-files.sql" postgres)
     while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"
