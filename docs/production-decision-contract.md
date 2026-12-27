@@ -409,8 +409,10 @@ reference chain, before the stock PostgreSQL implementation.
 At preload the router verifies the provider and site's hook origins and
 registered callbacks using their loaded ELF images. In the postmaster's
 shared-memory startup it captures the final monitoring hook vector and
-monitor ELF build ID. Every later admission checks that vector, the calibrated
-monitor ID and the effective GUCs. Loading the monitor before or between the
+monitor ELF build ID. The verifier resolves the typed GUC variables owned by
+that same loaded monitor image. Every later admission checks the hook vector,
+the calibrated monitor ID and the current values of those variables, including
+changes made by transaction-local settings or configuration reload. Loading the monitor before or between the
 inner modules, using an additional or changed hook, changing the calibrated
 profile, or failing the monitor identity check leaves the native plan.
 Other PostgreSQL versions use the original unmonitored routing contract.

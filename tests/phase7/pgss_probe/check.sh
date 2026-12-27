@@ -64,7 +64,7 @@ start() {
     (
         if [[ ${QI_SELECT_ADDRESS_BASELINE:-} != postmaster ]]; then ulimit -v 3145728; fi
         "$pgbin/pg_ctl" -D "$data" -w -l "$output/$name-postmaster.log" start \
-        -o "-k $output/socket -c listen_addresses= -c max_connections=5 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=$preload -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0 -c compute_query_id=on -c pg_stat_statements.track=$track -c pg_stat_statements.track_planning=$planning -c pg_stat_statements.track_utility=on -c pg_stat_statements.max=5000 -c pg_stat_statements.save=on -c log_min_messages=debug1")
+        -o "-k $output/socket -c listen_addresses= -c max_connections=5 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=$preload -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0 -c compute_query_id=on -c pg_stat_statements.track=$track -c pg_stat_statements.track_planning=$planning -c pg_stat_statements.track_utility=on -c pg_stat_statements.max=5000 -c log_min_messages=debug1")
 }
 
 stop() {
@@ -72,6 +72,8 @@ stop() {
 }
 
 "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$data" >"$output/initdb.log"
+# Let the reload test change the effective setting through the configuration.
+printf '\npg_stat_statements.save=on\n' >>"$data/postgresql.conf"
 trap 'if "$pgbin/pg_ctl" -D "$data" status >/dev/null 2>&1; then stop; fi' EXIT
 start setup pg_duckdb,pg_qi,pg_stat_statements top off
 "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$output/socket" postgres \
@@ -107,8 +109,9 @@ for track in top all; do
         args=(--track "$track")
         if [[ "$planning" == on ]]; then args+=(--planning); fi
         python3 -m tests.phase7.pgss_probe.observe "$output/socket" "${args[@]}" >"$output/$name/attribution.json"
-        python3 -m tests.phase7.pgss_probe.controls "$output/socket" "${args[@]}" --unknown-library "$unknown" \
-            --server-log "$output/$name-postmaster.log" >"$output/$name/controls.json"
+        controls_args=("${args[@]}" --unknown-library "$unknown" --server-log "$output/$name-postmaster.log")
+        if [[ "$name" == top-off ]]; then controls_args+=(--reload-save); fi
+        python3 -m tests.phase7.pgss_probe.controls "$output/socket" "${controls_args[@]}" >"$output/$name/controls.json"
         grep -F 'pg_qi pg_stat_statements hooks verified' "$output/$name-postmaster.log"
         stop
     done

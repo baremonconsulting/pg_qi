@@ -17,10 +17,12 @@ static bool pgss_requested;
 
 #include "commands/explain.h"
 #include "miscadmin.h"
+#include "nodes/queryjumble.h"
 #include "parser/analyze.h"
 #include "pg_qi/qi_loaded_build_id.h"
 #include "storage/ipc.h"
 #include "tcop/utility.h"
+#include "utils/guc_tables.h"
 
 typedef struct QiPgssHooks
 {
@@ -37,7 +39,19 @@ typedef struct QiPgssHooks
 	shmem_startup_hook_type startup;
 } QiPgssHooks;
 
+typedef struct QiPgssSettings
+{
+	const int  *track;
+	const int  *max;
+	const bool *track_planning;
+	const bool *track_utility;
+	const bool *save;
+	int			top;
+	int			all;
+} QiPgssSettings;
+
 static QiPgssHooks pgss_hooks;
+static QiPgssSettings pgss_settings;
 static bool pgss_valid;
 static char pgss_build[QI_BUILD_ID_CAPACITY];
 static char provider_build[QI_BUILD_ID_CAPACITY];
@@ -150,6 +164,58 @@ capture_inner_hooks(bool has_site)
 	return true;
 }
 
+/*
+ * The exact preloaded monitor owns these typed GUC values. PostgreSQL rejects
+ * redefining an already registered non-placeholder GUC, and a forked backend
+ * inherits both the module and its variable addresses. Read the actual values
+ * on every admission (including SET LOCAL, rollback and SIGHUP), without
+ * repeatedly looking up and formatting the same GUC names.
+ */
+static struct config_generic *
+monitor_setting(const char *name, enum config_type type)
+{
+	struct config_generic *record = find_option(name, false, true, DEBUG5);
+
+	if (record == NULL || record->vartype != type || (record->flags & GUC_CUSTOM_PLACEHOLDER))
+		return NULL;
+	return record;
+}
+
+static const bool *
+monitor_bool_setting(const char *name, const void *base)
+{
+	struct config_bool *record = (struct config_bool *) monitor_setting(name, PGC_BOOL);
+
+	if (record == NULL || record->show_hook != NULL || !same_image(record->variable, base))
+		return NULL;
+	return record->variable;
+}
+
+static bool
+capture_monitor_settings(const void *base)
+{
+	struct config_enum *track = (struct config_enum *) monitor_setting("pg_stat_statements.track", PGC_ENUM);
+	struct config_int *max = (struct config_int *) monitor_setting("pg_stat_statements.max", PGC_INT);
+	QiPgssSettings settings = {0};
+
+	settings.track_planning = monitor_bool_setting("pg_stat_statements.track_planning", base);
+	settings.track_utility = monitor_bool_setting("pg_stat_statements.track_utility", base);
+	settings.save = monitor_bool_setting("pg_stat_statements.save", base);
+	if (settings.track_planning == NULL || settings.track_utility == NULL || settings.save == NULL ||
+		track == NULL || track->show_hook != NULL || !same_image(track->variable, base) ||
+		!same_image(track->options, base) ||
+		max == NULL || max->show_hook != NULL || !same_image(max->variable, base) ||
+		!config_enum_lookup_by_name(track, "top", &settings.top) ||
+		!config_enum_lookup_by_name(track, "all", &settings.all) || settings.top == settings.all ||
+		strcmp(config_enum_lookup_by_value(track, settings.top), "top") != 0 ||
+		strcmp(config_enum_lookup_by_value(track, settings.all), "all") != 0)
+		return false;
+	settings.track = track->variable;
+	settings.max = max->variable;
+	pgss_settings = settings;
+	return true;
+}
+
 static void
 capture_pgss_hooks(void)
 {
@@ -160,6 +226,7 @@ capture_pgss_hooks(void)
 	pgss_valid = false;
 	pgss_build[0] = '\0';
 	MemSet(&pgss_hooks, 0, sizeof(pgss_hooks));
+	MemSet(&pgss_settings, 0, sizeof(pgss_settings));
 	if (previous_startup != NULL)
 		previous_startup();
 	if (IsUnderPostmaster || !library_image((const void *) planner_hook, "pg_stat_statements.so", &monitor_image))
@@ -180,6 +247,12 @@ capture_pgss_hooks(void)
 		!qi_loaded_build_id((const void *) planner_hook, pgss_build))
 	{
 		elog(DEBUG1, "pg_qi monitor refused: outer hook identity");
+		return;
+	}
+
+	if (!capture_monitor_settings(base))
+	{
+		elog(DEBUG1, "pg_qi monitor refused: monitor GUC identity");
 		return;
 	}
 
@@ -211,14 +284,6 @@ hooks_current(void)
 		ExecutorEnd_hook == pgss_hooks.end && ProcessUtility_hook == pgss_hooks.utility &&
 		ExplainOneQuery_hook == pgss_hooks.explain && emit_log_hook == pgss_hooks.log &&
 		shmem_request_hook == pgss_hooks.request && shmem_startup_hook == pgss_hooks.startup;
-}
-
-static bool
-setting_is(const char *name, const char *expected)
-{
-	const char *value = GetConfigOption(name, true, false);
-
-	return value != NULL && strcmp(value, expected) == 0;
 }
 #endif
 
@@ -280,17 +345,15 @@ qi_pgss_profile(void)
 	if (!pgss_requested)
 		return QI_MONITOR_NONE;
 #if defined(__linux__) && defined(__ELF__) && !defined(EXEC_BACKEND) && PG_VERSION_NUM == 180007
-	if (hooks_current() && setting_is("compute_query_id", "on") &&
-		setting_is("pg_stat_statements.track_utility", "on") &&
-		setting_is("pg_stat_statements.max", "5000") && setting_is("pg_stat_statements.save", "on"))
+	if (hooks_current() && compute_query_id == COMPUTE_QUERY_ID_ON &&
+		*pgss_settings.track_utility && *pgss_settings.max == 5000 && *pgss_settings.save)
 	{
-		bool		planning = setting_is("pg_stat_statements.track_planning", "on");
+		bool		planning = *pgss_settings.track_planning;
+		int			track = *pgss_settings.track;
 
-		if (!planning && !setting_is("pg_stat_statements.track_planning", "off"))
-			return QI_MONITOR_UNSUPPORTED;
-		if (setting_is("pg_stat_statements.track", "top"))
+		if (track == pgss_settings.top)
 			return planning ? QI_MONITOR_PGSS_TOP_ON : QI_MONITOR_PGSS_TOP_OFF;
-		if (setting_is("pg_stat_statements.track", "all"))
+		if (track == pgss_settings.all)
 			return planning ? QI_MONITOR_PGSS_ALL_ON : QI_MONITOR_PGSS_ALL_OFF;
 	}
 #endif

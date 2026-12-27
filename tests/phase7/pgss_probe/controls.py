@@ -33,6 +33,7 @@ def direct_refusals(socket, track, planning):
         "SET pg_stat_statements.track_planning = " + ("off" if planning else "on"),
         "SET pg_stat_statements.track_utility = off",
         "SET compute_query_id = off",
+        "SET compute_query_id = auto",
     ]
     results = {}
     for setting in cases:
@@ -140,6 +141,53 @@ def nested(socket, track):
                 results[mode]["trace"] = [next((field[1:].decode(errors="replace") for field in t.split(b"\0") if field.startswith(b"M")), "") for t in traces]
     assert results["off"] == {k: v for k, v in results["qualified"].items() if k != "trace"}, results
     return results
+
+
+def rollback_profile(socket, track):
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "off", True)
+        reference = result_identity(read(wire, "analytic_literal"))
+        query(wire, "SET pg_qi.routing_mode=qualified")
+        query(wire, "BEGIN READ ONLY")
+        query(wire, "SET LOCAL pg_stat_statements.track=none")
+        assert result_identity(read(wire, "analytic_literal")) == reference
+        refusal = native_receipt(wire)
+        query(wire, "ROLLBACK")
+        assert one_value(wire, "SHOW pg_stat_statements.track").decode() == track
+        assert result_identity(read(wire, "analytic_literal")) == reference
+        restored = evidence(wire)
+        assert restored.get("engine") == "duckdb" and int(restored["provider_scans"]) > 0, restored
+        return {"changed": refusal, "restored": restored}
+
+
+def reload_save(socket):
+    # The fixture sets save in postgresql.conf, so ALTER SYSTEM and SIGHUP
+    # can change its effective value. Keep the same backend across both reloads.
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "off", True)
+        reference = result_identity(read(wire, "analytic_literal"))
+        query(wire, "SET pg_qi.routing_mode=qualified")
+
+        def reload(expected, statement):
+            query(wire, "SET default_transaction_read_only=off")
+            query(wire, statement)
+            assert one_value(wire, "SELECT pg_reload_conf()") == b"t"
+            deadline = time.monotonic() + 10
+            while one_value(wire, "SHOW pg_stat_statements.save").decode() != expected:
+                assert time.monotonic() < deadline, "PGSS save did not reload"
+                time.sleep(.02)
+            query(wire, "SET default_transaction_read_only=on")
+
+        try:
+            reload("off", "ALTER SYSTEM SET pg_stat_statements.save=off")
+            assert result_identity(read(wire, "analytic_literal")) == reference
+            refusal = native_receipt(wire)
+        finally:
+            reload("on", "ALTER SYSTEM RESET pg_stat_statements.save")
+        assert result_identity(read(wire, "analytic_literal")) == reference
+        restored = evidence(wire)
+        assert restored.get("engine") == "duckdb" and int(restored["provider_scans"]) > 0, restored
+        return {"reloaded_off": refusal, "reloaded_on": restored}
 
 
 def untracked_cursor(socket):
@@ -256,14 +304,18 @@ def main():
     parser.add_argument("--unknown-library")
     parser.add_argument("--fitted", action="store_true")
     parser.add_argument("--server-log", type=Path)
+    parser.add_argument("--reload-save", action="store_true")
     args = parser.parse_args()
     actual = {"refusals": direct_refusals(args.socket, args.track, args.planning),
               "profile_drift": profile_drift(args.socket, args.planning, args.unknown_library),
-              "nested": nested(args.socket, args.track), "cancel": cancel(args.socket)}
+              "nested": nested(args.socket, args.track), "cancel": cancel(args.socket),
+              "rollback_profile": rollback_profile(args.socket, args.track)}
     if args.track == "top":
         actual["untracked_cursor"] = untracked_cursor(args.socket)
     if args.server_log is not None:
         actual["cancel_provider"] = cancel_provider(args.socket, args.server_log)
+    if args.reload_save:
+        actual["reload_save"] = reload_save(args.socket)
     if args.fitted:
         actual["generic_native"] = generic_native(args.socket, args.planning)
     print(json.dumps(actual, indent=2, sort_keys=True), flush=True)
