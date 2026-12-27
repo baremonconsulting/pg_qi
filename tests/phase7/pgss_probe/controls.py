@@ -147,10 +147,11 @@ def rollback_profile(socket, track):
     with connect(socket, timeout=120) as wire:
         configure(wire, "off", True)
         reference = result_identity(read(wire, "analytic_literal"))
+        assert reference["transaction"] == "I", reference
         query(wire, "SET pg_qi.routing_mode=qualified")
         query(wire, "BEGIN READ ONLY")
         query(wire, "SET LOCAL pg_stat_statements.track=none")
-        assert result_identity(read(wire, "analytic_literal")) == reference
+        assert result_identity(read(wire, "analytic_literal")) == {**reference, "transaction": "T"}
         refusal = native_receipt(wire)
         query(wire, "ROLLBACK")
         assert one_value(wire, "SHOW pg_stat_statements.track").decode() == track
