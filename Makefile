@@ -16,6 +16,10 @@ OBJS = src/pg_qi.o src/qi_context.o src/qi_decision.o \
        src/qi_snapshot.o src/qi_lifecycle.o src/qi_explain_guard.o \
        src/qi_select.o
 
+QI_SELECT_ROUTE_OBJS = src/qi_select_route.o src/qi_select_route_decision.o \
+                       src/qi_select_route_provider.o src/qi_select_route_site.o \
+                       src/qi_select_route_receipt.o
+
 DATA = sql/pg_qi--0.0.1.sql
 
 ifeq ($(PG_QI_TESTING),1)
@@ -24,7 +28,7 @@ OBJS += src/qi_classify.o src/qi_reenter.o src/qi_diag.o
 DATA += sql/pg_qi_spike_test--0.0.1.sql
 REGRESS = pg_qi_basic
 else
-OBJS += src/qi_select_route.o src/qi_stage_timing.o
+OBJS += $(QI_SELECT_ROUTE_OBJS) src/qi_stage_timing.o
 REGRESS = pg_qi_shadow
 endif
 
@@ -53,9 +57,15 @@ src/qi_profile.o src/qi_count_certificate.o src/qi_semantic.o: pg_qi_build_ident
 src/qi_profile.bc src/qi_count_certificate.bc src/qi_semantic.bc: pg_qi_build_identity_force
 
 src/qi_select.o src/qi_select.bc: src/include/pg_qi/pgduckdb_local_types.h
-src/qi_select_route.o src/qi_select_route.bc \
+$(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc) \
 src/qi_context.o src/qi_context.bc src/pg_qi.o src/pg_qi.bc: \
     src/include/pg_qi/qi_select_provider.h src/include/pg_qi/qi_select_route.h src/include/pg_qi/qi_stage_timing.h
-src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_loaded_build_id.h
+$(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): \
+    src/include/pg_qi/qi_select_route_internal.h \
+    src/include/pg_qi/qi_select_route_decision_internal.h \
+    src/include/pg_qi/qi_select_route_provider_internal.h \
+    src/include/pg_qi/qi_select_route_site_internal.h \
+    src/include/pg_qi/qi_select_route_receipt_internal.h \
+    src/include/pg_qi/qi_loaded_build_id.h src/include/pg_qi/qi_decision_v2.h
 src/qi_stage_timing.o src/qi_stage_timing.bc: src/include/pg_qi/qi_stage_timing.h src/include/pg_qi/qi_select_provider.h
-src/qi_benefit_model.o src/qi_benefit_model.bc src/qi_select_route.o src/qi_select_route.bc: src/include/pg_qi/qi_benefit_model.h
+src/qi_benefit_model.o src/qi_benefit_model.bc $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): src/include/pg_qi/qi_benefit_model.h
