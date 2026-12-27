@@ -16,8 +16,19 @@ On unload it restores its predecessor if it still owns the global slot.
 `src/pg_qi.c` owns planner dispatch and the routing GUCs.
 `src/qi_context.c` tracks executor and utility calls and establishes
 whether a statement is attributable to the client. The shadow lifecycle is
-in `src/qi_lifecycle.c` and `src/qi_snapshot.c`. Qualified execution
-uses `src/qi_select_route.c` and the provider and site interfaces.
+in `src/qi_lifecycle.c` and `src/qi_snapshot.c`.
+
+Qualified execution is divided into five internal modules:
+
+- `src/qi_select_route.c` owns executor hook glue and the routing lifecycle.
+- `src/qi_select_route_decision.c` evaluates provider proposals and votes.
+- `src/qi_select_route_provider.c` owns the native plan carrier, provider
+  registry and delegated cursor lifecycle.
+- `src/qi_select_route_site.c` checks calibration, measured work and capacity.
+- `src/qi_select_route_receipt.c` records execution receipts and diagnostics.
+
+The internal interfaces are under `src/include/pg_qi/`. The provider and
+site contracts and the SQL-visible evidence are unchanged.
 
 ## Passive planning and shadow observation
 
@@ -46,8 +57,8 @@ frames and the historical classifier.
 The `qualified` mode keeps planning and execution eligibility distinct.
 
 - **Carrier.** While planning a SELECT, `pg_qi` keeps the analysed query in a
-  carrier node next to the native plan (`src/qi_select_route.c`), unless the
-  native plan's cost and rows are outside every registered calibration
+  carrier node next to the native plan (`src/qi_select_route_provider.c`),
+  unless the native plan's cost and rows are outside every registered calibration
   window, which gives `reason=uncalibrated` and asks no site or provider. At
   `ExecutorStart` it restores the native plan before PostgreSQL initialises
   the executor.
