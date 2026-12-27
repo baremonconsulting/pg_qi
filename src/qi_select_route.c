@@ -17,6 +17,7 @@
 #include "tcop/pquery.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/snapmgr.h"
 
 static QiSelectExecution *qi_select_executions;
 
