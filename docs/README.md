@@ -12,6 +12,8 @@
   evaluation.
 - [Configuration](configuration.md) lists the routing modes, production
   settings and versioned diagnostics.
+- [Offline execution trace](execution-trace.md) describes the diagnostic
+  export of recorded stage timings and decision evidence to Perfetto.
 - [Upgrade, STOP and restore](public-beta-rollback.md) covers configuration
   preflight, prepared plans, open portals and full-stack recovery.
 - [Source distribution](public-beta-distribution.md), [release notes](public-beta-release-notes.md)

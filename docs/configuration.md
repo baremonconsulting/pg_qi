@@ -96,6 +96,10 @@ completion clocks also include protocol, transport outside PostgreSQL's
 receiver and application overhead. Compare them on a paired diagnostic
 run and account for overlapping intervals before computing residual time.
 
+The [offline execution trace](execution-trace.md) exports recorded timings,
+the V1 execution receipt and the V3 shadow snapshot when their correlation
+identity is available.
+
 ## Shadow snapshots
 
 Run the statement and `SHOW pg_qi.decision_snapshot` on the same physical
