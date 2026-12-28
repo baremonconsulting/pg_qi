@@ -34,8 +34,14 @@ MEASUREMENT_SEAL_FILES = (
     "confirmation-seal-ready.txt", "instances-seal-ready.txt", "gates-seal-ready.txt",
     "control-before-seal-ready.txt", "replaced-seal-ready.txt", "control-after-seal-ready.txt",
     "points-seal-ready.txt", "seal-check/seal-check-report.json",
+    "seal-check/data-before-ready.txt", "seal-check/data-restart-ready.txt",
+    "seal-check/stats-before-ready.txt", "seal-check/stats-restart-ready.txt",
+    "seal-check/new-seal-ready.txt", "seal-check/original-heap.sha256",
+    "seal-check/stats-heap.sha256", "seal-check/original-heap-after.txt",
     "seal-check/new-site/seal-binding.json", "seal-check/new-site/site-binding.h",
-    "seal-check/new-site/binaries.sha256", "seal-check/original-heap-after.txt",
+    "seal-check/new-site/seal-probe.txt", "seal-check/new-site/seal-catalog.sql",
+    "seal-check/new-site/seal-identity.sql", "seal-check/new-site/comparison-heap-proof.sql",
+    "seal-check/new-site/windows.h", "seal-check/new-site/binaries.sha256",
 )
 
 
@@ -46,18 +52,113 @@ def archive_needs_measurement_seal(path):
                    for member in archive)
 
 
-def verify_measurement_seal(directory):
-    missing = [name for name in MEASUREMENT_SEAL_FILES if not (directory / name).is_file()]
-    if missing:
-        raise ValueError(f"missing measured data seal evidence: {', '.join(missing)}")
+def read_measured_seal(directory):
     binding = json.loads((directory / "seal-binding.json").read_text())
     claimed = binding.pop("binding_sha256")
     calculated = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if claimed != calculated or binding.get("schema") != "pg_qi.select_site.seal.v1" or binding.get("logical_rows") != 2100000:
         raise ValueError("invalid measured data seal identity")
+    for field in ("heap_sha256", "catalog_sha256", "logical_query_sha256", "catalog_query_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", binding.get(field, "")):
+            raise ValueError(f"invalid measured data seal {field}")
+    if (binding["logical_query_sha256"] != sha256(directory / "comparison-heap-proof.sql") or
+            binding["catalog_query_sha256"] != sha256(directory / "seal-catalog.sql")):
+        raise ValueError("measured data seal query differs from its manifest")
+    fields = ("system_identifier", "timeline", "database", "relation", "tablespace", "filenumber", "heap_bytes", "block_size")
+    if any(type(binding.get(field)) is not int or binding[field] <= 0 for field in fields + ("blocks",)):
+        raise ValueError("invalid measured heap identity")
+    if binding["blocks"] * binding["block_size"] != binding["heap_bytes"]:
+        raise ValueError("invalid measured heap size")
+    probe = (directory / "seal-probe.txt").read_text().splitlines()
+    identity = "|".join(str(binding[field]) for field in fields + ("relation_path",))
+    if probe != ["t", binding["catalog_sha256"], identity]:
+        raise ValueError("missing independent logical, catalogue or heap identity proof")
     header = (directory / "site-binding.h").read_text()
-    if f'#define SITE_SEAL_ID "{claimed}"' not in header:
-        raise ValueError("measured site header differs from the data seal")
+    expected_header = [f'#define SITE_SEAL_ID "{claimed}"',
+                       f'#define SITE_SEAL_CATALOG "{binding["catalog_sha256"]}"']
+    for field in ("system_identifier", "heap_bytes"):
+        expected_header.append(f"#define SITE_SEAL_{field.upper()} UINT64CONST({binding[field]})")
+    for field in ("timeline", "database", "relation", "tablespace", "filenumber", "blocks", "block_size"):
+        expected_header.append(f"#define SITE_SEAL_{field.upper()} {binding[field]}U")
+    digest_bytes = ", ".join(f"0x{byte:02x}" for byte in bytes.fromhex(binding["heap_sha256"]))
+    expected_header.append(f"static const uint8 site_seal_heap_digest[] = {{{digest_bytes}}};")
+    query = "static const char site_seal_catalog_query[] =\n" + "".join(
+        f"\t{json.dumps(line)}\n" for line in (directory / "seal-catalog.sql").read_text().splitlines(keepends=True)) + ";\n"
+    if not all(line in header.splitlines() for line in expected_header) or query not in header:
+        raise ValueError("measured site header differs from the independent data and statistics seal")
+    return {**binding, "binding_sha256": claimed}
+
+
+def verify_seal_receipt(record, selected, reason=None):
+    receipt = record["receipt"]
+    result = record["result"]
+    engine = "duckdb" if selected else "postgresql"
+    if (receipt.get("engine") != engine or receipt.get("provider_scans") != ("1" if selected else "0") or
+            (reason is not None and receipt.get("reason") != reason) or
+            result != record.get("native_result") or result.get("sqlstate") != "00000" or
+            result.get("row_count") != 1 or not result.get("types") or
+            not re.fullmatch(r"[0-9a-f]{64}", result.get("rows_sha256", ""))):
+        raise ValueError("measured data seal receipt or native parity failed")
+    if selected and any(receipt.get(gate) != "pass" for gate in ("eligible", "safe", "beneficial")):
+        raise ValueError("measured data seal positive receipt missed a qualification gate")
+
+
+def verify_seal_controls(directory, binding, calibration):
+    root = directory / "seal-check"
+    checks = json.loads((root / "seal-check-report.json").read_text())
+    expected = {"data-change", "data-rejected", "stats-change", "stats-rejected", "different-seal"}
+    if checks.get("status") != "PASS" or not expected <= checks.keys():
+        raise ValueError("missing or failed measured data seal controls")
+    data, stats = checks["data-change"], checks["stats-change"]
+    for controls in (data, stats):
+        for form in ("analytic_literal", "analytic_bind"):
+            verify_seal_receipt(controls["positive"][form], True, "selected")
+    verify_seal_receipt(data["positive_long_reader"], True, "selected")
+    for field in ("long_reader_revoked", "guard_stopped", "cached_after_commit", "fresh_low_after_commit"):
+        verify_seal_receipt(data[field], False, "stats_unconfident")
+    operations = {"heap_update": "55P03", "analyze": "55P03", "create_index": "55P03"}
+    if (data["locked_operations"] != {**operations, "unrelated_write": "PASS"} or
+            data["overlap_after_guard_stop"] != operations or
+            data["guard_stopped"]["mod_since_analyze"] != 0 or
+            data["cached_after_commit"]["mod_since_analyze"] != 0 or
+            data["fresh_low_after_commit"]["mod_since_analyze"] != 1):
+        raise ValueError("measured seal lock lifetime or stale-statistics control failed")
+    for record in (checks["data-rejected"], checks["stats-rejected"], stats["unarmed"]):
+        verify_seal_receipt(record, False)
+    other = read_measured_seal(root / "new-site")
+    if (other["binding_sha256"] == binding["binding_sha256"] or
+            other["catalog_sha256"] == binding["catalog_sha256"] or other["heap_sha256"] != binding["heap_sha256"]):
+        raise ValueError("non-transferability control did not independently verify changed statistics on the same heap")
+    if ((root / "new-site/windows.h").read_bytes() != (directory / "windows.h").read_bytes() or
+            any((root / name).read_text().split()[0] != binding["heap_sha256"] for name in
+                ("original-heap.sha256", "stats-heap.sha256")) or
+            ": OK" not in (root / "original-heap-after.txt").read_text()):
+        raise ValueError("the measured seal control changed the original heap or fitted windows")
+    readiness = {
+        "data-before": f"pg_qi measured seal ready: {binding['binding_sha256']}",
+        "stats-before": f"pg_qi measured seal ready: {binding['binding_sha256']}",
+        "data-restart": "pg_qi measured seal unavailable:",
+        "stats-restart": "pg_qi measured seal unavailable: catalogue statistics or definition changed",
+        "new-seal": f"pg_qi measured seal ready: {other['binding_sha256']}",
+    }
+    if any(message not in (root / f"{name}-ready.txt").read_text() for name, message in readiness.items()):
+        raise ValueError("missing measured seal control readiness or rejection")
+    different = checks["different-seal"]
+    verify_seal_receipt(different, False, "stats_unconfident")
+    axis = calibration["axes"].index("runtime_identity")
+    prior = {window["lower"][axis] for window in calibration["windows"].values()}
+    actual = int(different["receipt"]["workload"].split(",")[axis])
+    if (different["previous_runtime_identities"] != sorted(prior) or
+            different["actual_runtime_identity"] != actual or actual in prior):
+        raise ValueError("the non-transferable seal did not demonstrate a different runtime identity")
+
+
+def verify_measurement_seal(directory):
+    missing = [name for name in MEASUREMENT_SEAL_FILES if not (directory / name).is_file()]
+    if missing:
+        raise ValueError(f"missing measured data seal evidence: {', '.join(missing)}")
+    binding = read_measured_seal(directory)
+    claimed = binding["binding_sha256"]
     prepared = {}
     for line in (directory / "prepared-seal.sha256").read_text().splitlines():
         expected, name = line.split("  ", 1)
@@ -69,17 +170,9 @@ def verify_measurement_seal(directory):
                       "comparison-heap-proof.sql", "seal-catalog.sql", "seal-identity.sql"}
     if set(prepared) != expected_files:
         raise ValueError("incomplete measured data seal input manifest")
-    for field in ("heap_sha256", "catalog_sha256", "logical_query_sha256", "catalog_query_sha256"):
-        if not re.fullmatch(r"[0-9a-f]{64}", binding.get(field, "")):
-            raise ValueError(f"invalid measured data seal {field}")
-    if (binding["logical_query_sha256"] != prepared["comparison-heap-proof.sql"] or
-            binding["catalog_query_sha256"] != prepared["seal-catalog.sql"]):
-        raise ValueError("measured data seal query differs from its manifest")
-    probe = (directory / "seal-probe.txt").read_text().splitlines()
-    if len(probe) != 3 or probe[0] != "t" or probe[1] != binding["catalog_sha256"]:
-        raise ValueError("missing independent logical or catalogue proof")
     calibration = json.loads((directory / "calibration.json").read_text())
-    if calibration.get("data_seal_sha256") != claimed:
+    if (calibration.get("data_seal_sha256") != claimed or
+            f'#define SITE_FITTED_SEAL_ID "{claimed}"' not in (directory / "windows.h").read_text().splitlines()):
         raise ValueError("fitted windows differ from the measured data seal")
     for phase in ("training", "validation", "confirmation"):
         samples = json.loads((directory / f"{phase}-samples.json").read_text())
@@ -91,12 +184,7 @@ def verify_measurement_seal(directory):
                         else f"pg_qi measured seal ready: {claimed}")
             if expected not in (directory / name).read_text():
                 raise ValueError(f"missing actual seal readiness in {name}")
-    checks = json.loads((directory / "seal-check/seal-check-report.json").read_text())
-    if checks.get("status") != "PASS":
-        raise ValueError("measured data seal controls did not pass")
-    other = json.loads((directory / "seal-check/new-site/seal-binding.json").read_text())
-    if other.get("binding_sha256") == claimed:
-        raise ValueError("non-transferability control did not use a different seal")
+    verify_seal_controls(directory, binding, calibration)
 
 
 def digest(source):

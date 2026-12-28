@@ -145,6 +145,13 @@ class BetaEvidenceTest(unittest.TestCase):
         for name in names:
             self.assertEqual(record["files"][name], evidence.sha256(index.parent / name))
 
+    def test_seal_control_pass_without_receipts_is_rejected(self):
+        root = self.root / "seal-check"
+        root.mkdir()
+        (root / "seal-check-report.json").write_text(json.dumps({"status": "PASS"}))
+        with self.assertRaisesRegex(ValueError, "missing or failed measured data seal controls"):
+            evidence.verify_seal_controls(self.root, {}, {})
+
     def test_new_measured_archive_requires_actual_seal_evidence(self):
         with tarfile.open(self.archive, "w:gz", pax_headers={"comment": REVISION}) as tar:
             data = b"real measured seal implementation\n"

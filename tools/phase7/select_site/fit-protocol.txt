@@ -15,9 +15,11 @@ physical shape across classes for each SQL form. The sampling plan randomises in
 
 PQ-101 data/statistics binding: prepare.sh verifies the complete deterministic heap and captures the exact catalogue
 fingerprint and the stopped main-fork hash after its final ANALYZE. The measured-site worker independently verifies
-that seal under an exclusive lock before holding its session ShareLock and publishing readiness. Every phase uses the
+that seal under an exclusive lock before holding session ShareLocks on the heap and the pg_index catalogue,
+and publishing readiness. Every phase uses the
 same independently validated seal; training does not ANALYZE the sealed heap again. The full identity is recorded in
-every measured pair and the fitted profile, and contributes to the categorical runtime identity. A different or
+every measured pair and the fitted profile, checked explicitly by the fitted site, and contributes to the
+categorical runtime identity. A different or
 unavailable seal cannot admit the fitted windows. The read-only reference workload holds the guard until the site is
 stopped or the seal expires. The measured thresholds and fixed sampling plan below are unchanged.
 

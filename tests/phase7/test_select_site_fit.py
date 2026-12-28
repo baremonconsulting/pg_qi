@@ -112,9 +112,10 @@ class FitTest(unittest.TestCase):
         training, validation = samples(12, 0), samples(18, 1000)
         for row in training + validation:
             row["data_seal"] = binding["binding_sha256"]
-        result, calibration, _ = self.run_fit(training, validation, binding)
+        result, calibration, windows = self.run_fit(training, validation, binding)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calibration["data_seal_sha256"], binding["binding_sha256"])
+        self.assertIn(f'#define SITE_FITTED_SEAL_ID "{binding["binding_sha256"]}"', windows)
         validation[0]["data_seal"] = "b" * 64
         result, _, windows = self.run_fit(training, validation, binding)
         self.assertNotEqual(result.returncode, 0)

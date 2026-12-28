@@ -23,7 +23,7 @@ def same_results(wire, kind):
     query(wire, "SET pg_qi.routing_mode=off")
     native = outcome(run.perform(wire, [kind, run.SMOKE_THRESHOLD]))
     assert adopted == native and adopted["sqlstate"] == "00000", (adopted, native)
-    return {"result": adopted, "receipt": receipt}
+    return {"result": adopted, "native_result": native, "receipt": receipt}
 
 
 def positive(socket, seal):
@@ -55,33 +55,60 @@ def stop_guard(wire):
     assert stopped == b"t" and current_seal(wire) == "unavailable"
 
 
+def blocked_maintenance(wire):
+    query(wire, "SET pg_qi.routing_mode=off")
+    query(wire, "SET lock_timeout='100ms'")
+    operations = {
+        "heap_update": "UPDATE comparison_heap SET aa=-32768 WHERE id=700000",
+        "analyze": "ANALYZE comparison_heap",
+        "create_index": "CREATE INDEX sealed_heap_test_idx ON comparison_heap (id)",
+    }
+    for statement in operations.values():
+        assert_error(send(wire, sql(statement)), b"55P03")
+    query(wire, "SET lock_timeout=0")
+    assert one_value(wire, "SELECT to_regclass('sealed_heap_test_idx') IS NULL") == b"t"
+    return {name: "55P03" for name in operations}
+
+
 def mutate_data(socket, seal):
     records = {"positive": positive(socket, seal)}
     with connect(socket, timeout=120) as writer:
-        query(writer, "SET pg_qi.routing_mode=off")
-        query(writer, "SET lock_timeout='100ms'")
-        for statement in ("UPDATE comparison_heap SET aa=-32768 WHERE id=700000",
-                          "ANALYZE comparison_heap"):
-            assert_error(send(writer, sql(statement)), b"55P03")
-        query(writer, "SET lock_timeout=0")
+        records["locked_operations"] = blocked_maintenance(writer)
         query(writer, "CREATE TABLE seal_unrelated(n integer)")
         query(writer, "INSERT INTO seal_unrelated VALUES (1)")
         assert one_value(writer, "SELECT count(*) FROM seal_unrelated") == b"1"
         assert current_seal(writer) == seal
-    records["locked_operations"] = {"heap_update": "55P03", "analyze": "55P03", "unrelated_write": "PASS"}
+        records["locked_operations"]["unrelated_write"] = "PASS"
+
+    # The accepted transaction must retain both locks even after the guard
+    # has revoked readiness and released its session locks. A second reader
+    # later exercises the stale cumulative observations without that lock.
+    with connect(socket, timeout=120) as reader:
+        begin_reader(reader, "cache")
+        initial = mod_count(reader)
+        assert initial == 0, initial
+        record = compare(reader, "positive_long_reader", initial)
+        assert (record["receipt"]["engine"], record["receipt"]["provider_scans"],
+                record["receipt"]["reason"]) == ("duckdb", "1", "selected"), record
+        records["positive_long_reader"] = record
+        with connect(socket, timeout=120) as writer:
+            stop_guard(writer)
+            records["overlap_after_guard_stop"] = blocked_maintenance(writer)
+        assert current_seal(reader) == "unavailable"
+        records["long_reader_revoked"] = compare(reader, "long_reader_revoked", initial)
+        refuse(records["long_reader_revoked"])
+        query(reader, "ROLLBACK")
 
     with connect(socket, timeout=120) as reader:
         begin_reader(reader, "cache")
         initial = mod_count(reader)
         assert initial == 0, initial
-        with connect(socket, timeout=120) as writer:
-            stop_guard(writer)
-        wait_single(reader)
         assert current_seal(reader) == "unavailable"
         records["guard_stopped"] = compare(reader, "guard_stopped", initial)
         refuse(records["guard_stopped"])
         with connect(socket, timeout=120) as writer:
             query(writer, "SET pg_qi.routing_mode=off")
+            query(writer, "SET lock_timeout='2s'")
             changed = query(writer, "UPDATE comparison_heap SET aa=-32768 WHERE id=700000")
             assert (b"C", b"UPDATE 1\0") in changed, changed
         wait_single(reader)
@@ -131,7 +158,7 @@ def different_seal(socket, seal, calibration):
         receipt = record["receipt"]
         # A genuine proof for a different statistical snapshot cannot reuse the
         # old fitted categorical runtime identity, even with the same data.
-        assert receipt["reason"] == "profile_unknown", record
+        assert receipt["reason"] == "stats_unconfident", record
         index = calibration["axes"].index("runtime_identity")
         current = int(receipt["workload"].split(",")[index])
         previous = {window["lower"][index] for window in calibration["windows"].values()}

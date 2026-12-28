@@ -21,9 +21,10 @@ windows instead. Their latencies are not measurements.
   and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
   foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
   makes it refuse with `site_storage`. It requires independent evidence that the calibrated data and planner
-  statistics still apply, and it digests the effective settings into the runtime identity. The reference site
-  has no such independent binding today. It passes `stats_confident=false`, so otherwise eligible requests
-  preserve the native plan with `stats_unconfident` and no provider scans. Updating the cumulative counter or
+  statistics still apply, and it digests the effective settings and measurement seal into the runtime identity.
+  The unbound functional reference passes `stats_confident=false`, so otherwise eligible requests preserve the
+  native plan with `stats_unconfident` and no provider scans. The actual measured site requires the real seal
+  described below. Updating the cumulative counter or
   clearing its cache cannot create a proof. `build_ids.h` binds it to the binaries and a validity
   window, and `windows.h` holds the fitted workload windows. Before it samples anything, it refuses with
   `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
@@ -48,15 +49,19 @@ windows instead. Their latencies are not measurements.
   and the exact main-fork SHA-256 after a clean checkpoint and stop. `seal-binding.json`, `site-binding.h`
   and `prepared-seal.sha256` retain this proof. A dedicated site worker acquires `AccessExclusiveLock`, flushes
   the relation and re-verifies its identity, frozen state, catalogue fingerprint and file digest at each startup.
-  It then holds a session `ShareLock` without an active transaction snapshot. It publishes the full seal identity
+  It then holds session `ShareLock` on the heap and the database-local `pg_index` catalogue without an active
+  transaction snapshot. Regular `CREATE INDEX` can take `ShareLock` on a heap, so the catalogue lock also protects
+  the bound no-index definition. The worker publishes the full seal identity
   only after excluding pre-existing regular client plans. The worker does not count as a client connection.
-  The actual site requires this identity for collecting and fitted windows. At the vote it takes a compatible
-  conditional transaction lock and rechecks readiness and the frozen state. Old windows cannot qualify another
-  seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
+  The actual site requires this identity for collecting and fitted windows. At the vote it takes compatible
+  conditional transaction locks on both relations and rechecks readiness and the frozen state. Fitted windows
+  also carry and check the full seal identity. Old windows cannot qualify another seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
 
   This guard belongs to the isolated, read-only reference benchmark. Ordinary modifications and conflicting
-  maintenance of the sealed heap wait behind its lock. Row-locking clients, direct catalogue writes and external
-  storage alterations are outside the profile. The guard stops on site shutdown, normal termination or expiry;
+  maintenance of the sealed heap and index definition changes in the database wait behind these locks. Create
+  unrelated indexed tables before loading the site, as QIB-06 does. Unrelated ordinary heap writes remain
+  possible. Row-locking clients, privileged direct catalogue writes and external storage alterations are outside
+  the profile. The guard stops on site shutdown, normal termination or expiry;
   its readiness becomes unavailable before the session lock is released. Any reader lock already taken is
   released when its transaction ends. Routing `off` stops adoption and the reference guard continues to protect
   the heap until site shutdown or revocation. A stopped QIB-06 copy is eligible only after its own startup verifies

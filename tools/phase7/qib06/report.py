@@ -177,13 +177,16 @@ def one_scan(receipt):
     return receipt.get("engine") == "duckdb" and receipt.get("provider_scans") == "1"
 
 
-def stop_verdict(observation):
+def stop_verdict(observation, expected_seal=None):
     """The STOP control's one rule, which the collector records and the report applies again. Within 60 s the same
     stack is restored, a native read follows, and the restored qualified read shows one DuckDB scan; otherwise FAIL.
     The control proves STOP only when the portal was accepted with one DuckDB scan, awaited its Bind and was closed;
     a restore without that proof is NOT_RUN."""
     restored = (0 <= observation["elapsed_seconds"] <= 60 and observation["stack_identity_matches"] is True
                 and observation["native_restore"].get("engine") == "postgresql" and one_scan(observation["restored"]))
+    if expected_seal is not None:
+        seals = observation.get("data_seal", {})
+        restored = restored and all(seals.get(stage) == expected_seal for stage in ("initial", "stopped", "restored"))
     if not restored:
         return "FAIL"
     proved = (one_scan(observation["portal_receipt"]) and observation["awaiting_bind"] is True
@@ -191,14 +194,14 @@ def stop_verdict(observation):
     return "PASS" if proved else "NOT_RUN"
 
 
-def stop_status(controls):
+def stop_status(controls, expected_seal=None):
     observation = controls.get("stop", {})
     outcome = observation.get("status", "NOT_RUN")
     if outcome in ("FAIL", "NOT_RUN"):
         return outcome
     if outcome != "PASS":
         raise ValueError("invalid STOP control status")
-    return stop_verdict(observation)
+    return stop_verdict(observation, expected_seal)
 
 
 def summarize(corpus, observed, calibration, controls, identity=None):
@@ -330,7 +333,7 @@ def summarize(corpus, observed, calibration, controls, identity=None):
         ),
         "analytic_delegation_rate": status(2 * delegates >= warm_controls, warm_controls == 120),
         "analytic_paired_completion": status(ratio_bound is not None and ratio_bound < 1, ratio_bound is not None),
-        "cancellation": cancellation_status(controls), "stop_restore": stop_status(controls),
+        "cancellation": cancellation_status(controls), "stop_restore": stop_status(controls, calibration.get("data_seal_sha256")),
     }
     overall = "FAIL" if "FAIL" in gates.values() else "NOT_RUN" if "NOT_RUN" in gates.values() else "PASS"
     return {

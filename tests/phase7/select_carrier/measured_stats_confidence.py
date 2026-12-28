@@ -60,7 +60,8 @@ def compare(wire, label, count):
     assert sample["sqlstate"] == "00000" and sample["transaction"] == "T", sample
     return {"label": label, "mod_since_analyze": count, "connections": connections(wire),
             "available_cpus": len(os.sched_getaffinity(0)),
-            "receipt": receipt, "result": {key: sample[key] for key in fields}}
+            "receipt": receipt, "result": {key: sample[key] for key in fields},
+            "native_result": {key: native[key] for key in fields}}
 
 
 def native_count(wire, statement):

@@ -4,7 +4,8 @@
  *
  * The measured site owns a bounded reference heap, not a mutable workload.
  * Its guard establishes the data and catalogue seal under an exclusive lock,
- * then retains a session ShareLock across all reads in this postmaster.
+ * then retains session ShareLocks on the heap and pg_index across all reads
+ * in this postmaster.
  */
 #ifndef PG_QI_SITE_MEASUREMENT_SEAL_H
 #define PG_QI_SITE_MEASUREMENT_SEAL_H
@@ -15,6 +16,7 @@
 #include "access/visibilitymap.h"
 #include "access/xlog.h"
 #include "catalog/pg_am_d.h"
+#include "catalog/pg_index_d.h"
 #include "common/cryptohash.h"
 #include "common/sha2.h"
 #include "executor/spi.h"
@@ -33,8 +35,9 @@
 PGDLLEXPORT void qi_measured_seal_main(Datum arg);
 
 static pg_atomic_uint32 *site_seal_ready;
-static LOCKTAG seal_guard_tag;
-static bool seal_guard_locked;
+static const Oid seal_guard_relations[] = {SITE_SEAL_RELATION, IndexRelationId};
+static LOCKTAG seal_guard_tags[lengthof(seal_guard_relations)];
+static int	seal_guard_count;
 
 static bool
 seal_is_ready(void)
@@ -55,11 +58,12 @@ static void
 seal_shutdown(int code, Datum arg)
 {
 	seal_revoke(code, arg);
-	if (seal_guard_locked)
+	while (seal_guard_count > 0)
 	{
-		seal_guard_locked = false;
-		if (LockHeldByMe(&seal_guard_tag, ShareLock, false))
-			LockRelease(&seal_guard_tag, ShareLock, true);
+		LOCKTAG    *tag = &seal_guard_tags[--seal_guard_count];
+
+		if (LockHeldByMe(tag, ShareLock, false))
+			LockRelease(tag, ShareLock, true);
 	}
 }
 
@@ -95,6 +99,7 @@ seal_relation_matches(Relation table)
 		table->rd_rel->relkind == RELKIND_RELATION &&
 		table->rd_rel->relpersistence == RELPERSISTENCE_PERMANENT &&
 		table->rd_rel->relam == HEAP_TABLE_AM_OID &&
+		!table->rd_rel->relhasindex && !OidIsValid(table->rd_rel->reltoastrelid) &&
 		BLCKSZ == SITE_SEAL_BLOCK_SIZE &&
 		RelationGetNumberOfBlocks(table) == SITE_SEAL_BLOCKS;
 }
@@ -234,6 +239,13 @@ qi_measured_seal_main(Datum arg)
 	StartTransactionCommand();
 	if (!ConditionalLockRelationOid(SITE_SEAL_RELATION, AccessExclusiveLock))
 		seal_unavailable("relation busy during proof");
+
+	/*
+	 * Regular CREATE INDEX takes ShareLock on the heap, but must write
+	 * pg_index.
+	 */
+	if (!ConditionalLockRelationOid(IndexRelationId, ShareLock))
+		seal_unavailable("index catalogue busy during proof");
 	table = try_relation_open(SITE_SEAL_RELATION, NoLock);
 	if (!RelationIsValid(table) || !seal_relation_matches(table))
 		seal_unavailable("relation identity or size changed");
@@ -248,10 +260,15 @@ qi_measured_seal_main(Datum arg)
 	 * Preserve continuous lock coverage while leaving no transaction
 	 * snapshot.
 	 */
-	SET_LOCKTAG_RELATION(seal_guard_tag, MyDatabaseId, SITE_SEAL_RELATION);
-	if (LockAcquire(&seal_guard_tag, ShareLock, true, true) == LOCKACQUIRE_NOT_AVAIL)
-		seal_unavailable("could not retain the measurement lock");
-	seal_guard_locked = true;
+	for (int i = 0; i < lengthof(seal_guard_relations); i++)
+	{
+		LOCKTAG    *tag = &seal_guard_tags[i];
+
+		SET_LOCKTAG_RELATION(*tag, MyDatabaseId, seal_guard_relations[i]);
+		if (LockAcquire(tag, ShareLock, true, true) == LOCKACQUIRE_NOT_AVAIL)
+			seal_unavailable("could not retain the measurement locks");
+		seal_guard_count++;
+	}
 	relation_close(table, NoLock);
 	CommitTransactionCommand();
 
@@ -315,6 +332,15 @@ seal_register(void)
 static QiStatsConfidenceState
 site_relation_confidence(Relation table)
 {
+#ifndef SITE_COLLECTING
+#ifdef SITE_FITTED_SEAL_ID
+	if (strcmp(SITE_FITTED_SEAL_ID, SITE_SEAL_ID) != 0)
+		return QI_STATS_CONFIDENCE_UNKNOWN;
+#else
+	/* Older fitted windows have no independent seal identity. */
+	return QI_STATS_CONFIDENCE_UNKNOWN;
+#endif
+#endif
 	if (!seal_is_ready() || !XactReadOnly || !MyProc->isRegularBackend ||
 		!seal_relation_matches(table))
 		return QI_STATS_CONFIDENCE_UNKNOWN;
@@ -322,31 +348,46 @@ site_relation_confidence(Relation table)
 }
 
 /*
- * At the vote, overlap the worker's ShareLock with a transaction-owned lock.
- * The latter survives through the read and is released at transaction end,
- * including error cleanup. A normal guard exit cannot release the only lock
- * between a positive attestation and the provider scan.
+ * At the vote, overlap the worker's ShareLocks with transaction-owned locks.
+ * They survive through the read and are released at transaction end, including
+ * error cleanup. Guard exit cannot release the only protection between a
+ * positive attestation and the provider scan.
  */
 static bool
 seal_protect_vote(void)
 {
+	bool		acquired[lengthof(seal_guard_relations)] = {false};
 	Relation	table;
-	bool		already_locked;
 	bool		valid = false;
 
 	if (!seal_is_ready())
 		return false;
+	for (int i = 0; i < lengthof(seal_guard_relations); i++)
+	{
+		LOCKTAG		tag;
+		Oid			relid = seal_guard_relations[i];
+
+		SET_LOCKTAG_RELATION(tag, MyDatabaseId, relid);
+		if (LockHeldByMe(&tag, ShareLock, false))
+			continue;
+		if (!ConditionalLockRelationOid(relid, ShareLock))
+			goto done;
+		acquired[i] = true;
+	}
 	table = RelationIdGetRelation(SITE_SEAL_RELATION);
-	if (!RelationIsValid(table))
-		return false;
-	already_locked = CheckRelationLockedByMe(table, ShareLock, false);
-	if (already_locked || ConditionalLockRelationOid(SITE_SEAL_RELATION, ShareLock))
+	if (RelationIsValid(table))
 	{
 		valid = seal_is_ready() && seal_relation_matches(table) && seal_frozen(table);
-		if (!valid && !already_locked)
-			UnlockRelationOid(SITE_SEAL_RELATION, ShareLock);
+		RelationClose(table);
 	}
-	RelationClose(table);
+
+done:
+	if (!valid)
+	{
+		for (int i = lengthof(seal_guard_relations) - 1; i >= 0; i--)
+			if (acquired[i])
+				UnlockRelationOid(seal_guard_relations[i], ShareLock);
+	}
 	return valid;
 }
 

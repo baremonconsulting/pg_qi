@@ -111,6 +111,12 @@ class PilotContractTest(unittest.TestCase):
         self.assertEqual(report.stop_status({"stop": {**stop, "restored": two}}), "FAIL")
         self.assertEqual(report.stop_status({"stop": {**stop, "portal_receipt": two}}), "NOT_RUN")
         self.assertEqual(report.stop_status({"stop": {**stop, "awaiting_bind": False}}), "NOT_RUN")
+        seal = "a" * 64
+        self.assertEqual(report.stop_status({"stop": stop}, seal), "FAIL")
+        sealed_stop = {**stop, "data_seal": {"initial": seal, "stopped": seal, "restored": seal}}
+        self.assertEqual(report.stop_status({"stop": sealed_stop}, seal), "PASS")
+        sealed_stop["data_seal"]["restored"] = "b" * 64
+        self.assertEqual(report.stop_status({"stop": sealed_stop}, seal), "FAIL")
         self.assertIs(collector.stop_verdict, report.stop_verdict)
 
 

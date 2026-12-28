@@ -38,5 +38,6 @@ WHERE n.nspname = 'public' AND c.relname = 'comparison_heap'
   AND NOT c.relhasindex AND c.reltoastrelid = 0 AND c.relchecks = 0
   AND NOT c.relhasrules AND NOT c.relhastriggers AND NOT c.relhassubclass
   AND NOT c.relispartition AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+  AND NOT EXISTS (SELECT FROM pg_catalog.pg_index WHERE indrelid = c.oid)
   AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhrelid = c.oid)
   AND NOT EXISTS (SELECT FROM pg_catalog.pg_statistic_ext WHERE stxrelid = c.oid);

@@ -163,6 +163,7 @@ assert all(len(values) == 1 for values in classes.values()), classes
 assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes
 assert all(len(values) == 1 for values in structures.values()), structures
 
-(root / "windows.h").write_text("\n".join(caps) + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
+seal_header = f'\n#define SITE_FITTED_SEAL_ID "{seal_id}"' if seal_id is not None else ""
+(root / "windows.h").write_text("\n".join(caps) + seal_header + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
                                 ",\n".join(windows) + "\n};\n")
 (root / "calibration.json").write_text(json.dumps(report, indent=2) + "\n")

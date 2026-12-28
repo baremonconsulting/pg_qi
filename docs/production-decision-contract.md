@@ -236,21 +236,23 @@ independent seal. Preparation verifies every logical row, captures the exact
 catalogue statistics and hashes the stopped heap's main fork. On each
 postmaster a reference-site worker verifies the same identities, catalogue
 fingerprint and flushed heap under `AccessExclusiveLock`. The worker retains
-a session `ShareLock` before releasing the exclusive lock, and publishes
-readiness only when no earlier regular client plans can survive. This scope
+session `ShareLock` on the heap and the database-local `pg_index` catalogue
+before releasing the exclusive lock, and publishes readiness only when no earlier regular client plans can survive. This scope
 assumes the isolated reference read workload, with no row-locking clients,
 direct catalogue writes or external storage changes. Normal heap changes,
 `ANALYZE` and other conflicting maintenance cannot run against the armed
-heap. The worker does not add a regular client session. At the qualification
-vote the backend takes a compatible conditional transaction lock and rechecks
-readiness and the frozen state. The transaction lock protects the read if
+heap. The catalogue lock excludes regular index definition changes, including
+`CREATE INDEX` with a compatible heap lock. Unrelated indexed fixtures are
+created before loading the reference site. The worker does not add a regular client session. At the qualification
+vote the backend takes compatible conditional transaction locks and rechecks
+readiness and the frozen state. The transaction locks protect the read if
 readiness is subsequently revoked.
 
 An unavailable or revoked seal leaves confidence unproven and the benefit
 gate refuses with `stats_unconfident` when that gate is reached, preserving
 native execution with zero provider scans. The full seal identity is recorded
-in the fit and confirmation evidence and contributes to the categorical
-runtime identity. A fitted window remains tied to its exact build, seal and
+in the fit and confirmation evidence, checked by the fitted site, and contributes
+to the categorical runtime identity. A fitted window remains tied to its exact build, seal and
 expiry. Renewed isolation or preparation requires independent verification;
 changed data or statistics require a new fit. Refreshing cumulative counters
 alone cannot renew a seal. The [measured site](../tools/phase7/select_site/README.md)
