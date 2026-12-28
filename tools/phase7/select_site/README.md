@@ -39,8 +39,10 @@ windows instead. Their latencies are not measurements.
   The functional `check_measured_stats.sh` covers the actual reference site and a separately bound verified
   fixture. The fixture build validates its exact data before testing, uses synthetic collecting windows and
   checks the fixture's relation identity and frozen heap state. Its controlled fixture excludes maintenance
-  or resealing after setup. This allows actual positive provider execution in the functional test and makes
-  ordinary heap changes invalidate the fixture proof. This proof cannot be compiled into fitted windows.
+  resealing or restoration from a copy after setup, and has no concurrent heap writes during the proof and vote. This makes the
+  visibility-map count applicable to the quiescent fixture. Actual positive provider execution can then be
+  observed, and ordinary committed heap changes invalidate the fixture proof. This proof cannot be compiled
+  into fitted windows.
   The measured `run-all.sh` gates remain unchanged and require independent data/statistics evidence before a
   new performance calibration can pass. Previous results are historical evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:

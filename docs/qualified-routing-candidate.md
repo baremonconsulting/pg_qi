@@ -25,8 +25,10 @@ routing. They do not qualify delegation on those majors. [Measured site](../tool
 
 ## Workload conditions
 
-The site delegates only reads that match a calibrated window. Every other read keeps its PostgreSQL plan, and the
-receipt records the reason.
+The conditions below describe the historical calibrated workload and the
+boundaries for a future qualified calibration. A matching window alone
+cannot establish current data/statistics applicability. The current reference
+site retains the PostgreSQL plan when this proof is unavailable.
 
 - **Query and protocol.** The site is calibrated for one analytic query on the synthetic comparison heap. That query
   is seven `count(DISTINCT ...)` aggregates with a numeric literal. It is calibrated in two forms: the simple-protocol
@@ -55,8 +57,9 @@ receipt records the reason.
   [Hook and settings contract](production-decision-contract.md#monitored-hook-chain).
 - **Benefit margin.** A window is accepted only when the validated provider latency beats the native one by at least
   30 ms plus 5 %, for both first-row and completion time. The held-out pairs must confirm the same saving.
-- **Calibration lifetime.** A calibration is valid for 12 hours after the measured sequence prepares it. After that,
-  reads stay native until the site is measured again.
+- **Calibration lifetime.** A calibration expires 12 hours after preparation. Independently established
+  data/statistics applicability must hold throughout the validity period. Expiry or invalidation makes reads native
+  until the site is qualified again.
 - **Excluded contexts.** These stay native:
   - read-write transactions, SERIALIZABLE and standbys;
   - unrecognised planner or path hooks, including every monitoring chain outside the exact monitored pilot.
@@ -92,14 +95,18 @@ candidate.
 
 ## Qualify and stop
 
-Run the beta build and the measured qualification as for the public beta, with the candidate's full commit SHA.
-Within the 12-hour calibration lifetime, run the QIB-06 pilot on that installation and its measured site. Then run
-the TAOBench frozen-candidate replay, which builds its own stack from the same commit. Their READMEs list the
-commands. The measured gate checks `engine=duckdb`, `reason=selected` and a positive
-`provider_scans` count in its one-session control. The concurrency control requires
-PostgreSQL with zero provider scans and `reason=capacity` when the two connected
-sessions exhaust the recorded backend CPU affinity, or `reason=profile_unknown`
-when spare CPUs remain.
+Build the candidate with its full commit SHA and run the functional qualification.
+The current reference site has no independent data/statistics binding. Its
+measured gate cannot pass until that proof and candidate-level qualification
+are available. Keep the existing measured acceptance criteria. The one-session
+control requires `engine=duckdb`, `reason=selected` and positive `provider_scans`.
+With independent statistics confidence, the concurrency control requires native
+execution with zero scans and `reason=capacity` at CPU saturation or
+`reason=profile_unknown` with spare CPUs.
+
+Once the site can establish independent applicability, run the measured
+qualification, QIB-06 pilot within the validity period and TAOBench replay
+on the exact candidate according to their respective READMEs.
 
 Qualification starts from a fresh isolated database cluster. Migration of an existing
 pg_duckdb 1.2.2 catalog to 1.2.3 and rollback of that catalog require separate

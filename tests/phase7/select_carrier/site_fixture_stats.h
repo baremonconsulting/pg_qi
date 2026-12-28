@@ -4,9 +4,12 @@
  *
  * Functional fixture only. seal_measured_fixture.sh independently verifies
  * the deterministic heap after its committed load and VACUUM FREEZE, ANALYZE.
- * The test owns the isolated server, disables autovacuum and does not vacuum
- * or reseal the heap during the fixture's lifetime. The binding is not an
- * independent freshness mechanism for a mutable workload or a fitted window.
+ * The test owns the isolated server, disables autovacuum and excludes heap
+ * writes concurrent with the proof and vote. It never vacuums, reseals or
+ * restores the heap from a copy during the fixture's lifetime. This matters
+ * because visibilitymap_count
+ * is approximate under concurrent writes. The binding only establishes the
+ * controlled functional fixture, never a mutable workload or fitted window.
  */
 #ifndef PG_QI_SITE_FIXTURE_STATS_H
 #define PG_QI_SITE_FIXTURE_STATS_H

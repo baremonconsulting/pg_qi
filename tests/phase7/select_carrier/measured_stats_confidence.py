@@ -5,6 +5,7 @@ not measured benefit. All sessions belong to an isolated ordinary heap fixture.
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -58,6 +59,7 @@ def compare(wire, label, count):
     assert all(sample[key] == native[key] for key in fields), (label, sample, native)
     assert sample["sqlstate"] == "00000" and sample["transaction"] == "T", sample
     return {"label": label, "mod_since_analyze": count, "connections": connections(wire),
+            "available_cpus": len(os.sched_getaffinity(0)),
             "receipt": receipt, "result": {key: sample[key] for key in fields}}
 
 
@@ -135,6 +137,7 @@ def fresh_low_case(socket):
 
 
 def main(socket, output, mode):
+    assert len(os.sched_getaffinity(0)) >= 2, "the measured-site test requires spare CPU capacity"
     observations = cached_case(socket) + fresh_low_case(socket)
     Path(output).write_text(json.dumps(observations, indent=2, sort_keys=True) + "\n")
     # The reference site has no independent data/statistics freshness proof.
@@ -143,10 +146,18 @@ def main(socket, output, mode):
         receipt = observation["receipt"]
         if mode == "fixture" and observation["label"] == "cached_before":
             assert receipt.get("engine") == "duckdb" and int(receipt["provider_scans"]) == 1, observation
+            assert observation["connections"] == 1, observation
             assert receipt["eligible"] == receipt["safe"] == receipt["beneficial"] == "pass", observation
             continue
+        # With two allowed CPUs the existing spare-CPU gate precedes statistics
+        # confidence during the delayed-publication observation. After the writer
+        # leaves, the single-session observations must hit the statistics gate.
+        reason = "stats_unconfident"
+        if observation["label"] == "fresh_delayed_two_sessions" and observation["available_cpus"] == 2:
+            assert observation["connections"] == 2, observation
+            reason = "capacity"
         assert (receipt.get("engine") == "postgresql" and
-                receipt.get("reason") == "stats_unconfident" and
+                receipt.get("reason") == reason and
                 int(receipt["provider_scans"]) == 0), observation
     print(f"Measured-site stats confidence PASS ({mode}, cached, delayed, fresh zero/low/high, native parity)")
 

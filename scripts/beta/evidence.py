@@ -67,12 +67,16 @@ def status(path, exit_code=False):
 
 
 def gate_states(build, qualification):
-    return {
+    states = {
         "build": status(build / "build.exit", exit_code=True),
         "qualification": status(qualification / "qualification.exit", exit_code=True),
         **{stage: status(qualification / f"{stage}.status")
            for stage in ("functional", "measurement", "sanitizer")},
     }
+    # Older retained qualification records predate the statistics-confidence suite.
+    if (qualification / "stats-confidence.status").is_file():
+        states["stats-confidence"] = status(qualification / "stats-confidence.status")
+    return states
 
 
 def is_workflow_run(url):
@@ -132,7 +136,12 @@ def collect(args):
                            "sanitizer-coverage.txt"))
     retain(qualification, "qualification", ("manifest.txt", "qualification.exit", "functional.status",
                                            "measurement.status", "sanitizer.status", "result.txt",
-                                           "sanitizer-coverage.txt"))
+                                           "sanitizer-coverage.txt", "stats-confidence.status",
+                                           "stats-reference.log", "stats-fixture.log"))
+    for suite in ("stats-reference", "stats-fixture"):
+        retain(qualification / suite, suite, ("observations.json", "binaries.sha256", "build_ids.h",
+                                             "fixture-binding.h", "fixture-seal.log", "test.log",
+                                             "build.log", "setup.log"))
     for suite in ("carrier", "provider", "qualified"):
         retain(qualification / suite, suite, ("suite.status", "exit.txt"))
     pgss = qualification / "pgss"
@@ -140,7 +149,8 @@ def collect(args):
         paths = {path for pattern in ("**/*.json", "**/binaries.sha256",
                                       "**/build_ids.h", "*-postmaster.log")
                  for path in pgss.glob(pattern)}
-        retain(pgss, "pgss", ("result.txt", *(str(path.relative_to(pgss)) for path in sorted(paths))))
+        retain(pgss, "pgss", ("result.txt", "fixture-binding.h", "fixture-seal.log",
+                               *(str(path.relative_to(pgss)) for path in sorted(paths))))
     measured_path = qualification / "measurement-directory.txt"
     if measured_path.is_file():
         measured = Path(measured_path.read_text().strip()).resolve()

@@ -44,7 +44,9 @@ separately.
 
 These are the refusal reasons for the reference configuration when the
 corresponding gate is reached. An earlier gate can refuse the same read.
-The [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes)
+The current reference site reaches `stats_unconfident` for otherwise eligible
+requests without independently established statistical applicability. Benefit
+window reasons below require that proof. The [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes)
 defines the complete versioned reason codes and the form of each record.
 
 | Context or request | Expected reason | Contract or evidence |
@@ -60,15 +62,18 @@ defines the complete versioned reason codes and the form of each record.
 | Partial read through a forward-only cursor or an Execute row limit | `site_scope`; a cursor declared under `pg_stat_statements.track=top` has no per-query timer and refuses earlier with `capture`. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Connected-client count at least the number of CPUs in the backend affinity mask, or an unavailable or empty affinity mask | `capacity` before provider preparation, with zero provider proposals and scans. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Site capacity slot already held | `capacity` | [Measured site](../tools/phase7/select_site/README.md) |
-| Two or three connected sessions with spare CPUs, or the cooler cache control | `profile_unknown` when the provider candidate reaches the benefit gate. | [Measured site](../tools/phase7/select_site/README.md) |
+| Unproven data/statistics applicability, including cached, delayed, zero or low modification counts | `stats_unconfident` with `engine=postgresql` and zero provider scans when the benefit gate is reached. | [Production decision contract](production-decision-contract.md), [statistics confidence](phase7/PQ7-9-statistics-confidence.md) |
+| Two or three connected sessions with spare CPUs, or the cooler cache control | Historically `profile_unknown` after the statistics-confidence gate passes. | [Measured site](../tools/phase7/select_site/README.md) |
 | Missing, expired or incompatible build-bound calibration | `calibration` when the calibration gate is reached. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 | Unmeasurable source relation or missing value transport proof | `site_storage` or `transport`, respectively. | [Measured site](../tools/phase7/select_site/README.md), [qualification contract](production-decision-contract.md#qualification-of-general-select-routing) |
-| Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
+| Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or, after the statistics-confidence gate passes, a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 
 After the test read, use `SHOW pg_qi.qualified_evidence` in the same
-superuser session. A selected read of this workload has `engine=duckdb`,
-`reason=selected` and a positive `provider_scans` count. For a native
-control, check `engine=postgresql` and the refusal reason. `off` and `shadow`
+superuser session. A historically selected read of this workload has
+`engine=duckdb`, `reason=selected` and a positive `provider_scans` count.
+The current reference site must retain native execution for unproven
+statistics. Check `engine=postgresql`, the refusal reason and zero provider
+scans. `off` and `shadow`
 leave caller-owned downstream force in effect. Follow the complete
 [STOP procedure](public-beta-rollback.md) for accepted portals.
 [Decision evidence](configuration.md#settings-queried-explicitly) · [Fallback contract](production-decision-contract.md#fallback-contract)

@@ -26,7 +26,7 @@ class BetaEvidenceTest(unittest.TestCase):
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
 
-    def lane(self, mode, origin, monitored=False):
+    def lane(self, mode, origin, monitored=False, stats_confidence=False):
         root = self.root / mode
         build, qualification, output = root / "build", root / "qualification", root / "evidence"
         build.mkdir(parents=True)
@@ -81,6 +81,17 @@ class BetaEvidenceTest(unittest.TestCase):
                 "".join(f"{component}={kind}\n" for component, kind in coverage.items()))
             option_name = "ASAN_OPTIONS" if mode == "address" else "UBSAN_OPTIONS"
             (qualification / "sanitizer-options.txt").write_text(f"{option_name}=abort_on_error=1:log_path=/private\n")
+        if stats_confidence:
+            (qualification / "stats-confidence.status").write_text("PASS\n")
+            for suite in ("stats-reference", "stats-fixture"):
+                directory = qualification / suite
+                directory.mkdir()
+                for name in ("observations.json", "binaries.sha256", "build_ids.h", "test.log"):
+                    (directory / name).write_text("stats confidence evidence\n")
+            (qualification / "stats-fixture/fixture-binding.h").write_text("fixture binding\n")
+            (qualification / "stats-fixture/fixture-seal.log").write_text("fixture verification\n")
+            if monitored:
+                (pgss / "fixture-binding.h").write_text("PGSS fixture binding\n")
         evidence.collect(SimpleNamespace(build=build, qualification=qualification, output=output,
                                          archive=self.archive, revision=REVISION, origin=origin,
                                          run_url=WORKFLOW_RUN if origin != "azure" else None, sanitizer=mode))
@@ -109,6 +120,19 @@ class BetaEvidenceTest(unittest.TestCase):
         index.write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, "missing the PGSS fixture evidence"):
             evidence.check_release(args)
+
+    def test_collect_retains_stats_confidence_receipts_and_fixture_binding(self):
+        index = self.lane("none", "push", monitored=True, stats_confidence=True)
+        record = json.loads(index.read_text())
+        self.assertEqual(record["status"]["stats-confidence"], "PASS")
+        names = {"qualification/stats-confidence.status", "stats-reference/observations.json",
+                 "stats-reference/binaries.sha256", "stats-reference/build_ids.h",
+                 "stats-fixture/observations.json", "stats-fixture/binaries.sha256",
+                 "stats-fixture/build_ids.h", "stats-fixture/fixture-binding.h",
+                 "stats-fixture/fixture-seal.log", "pgss/fixture-binding.h"}
+        self.assertTrue(names <= record["files"].keys())
+        for name in names:
+            self.assertEqual(record["files"][name], evidence.sha256(index.parent / name))
 
     def test_pull_request_measurement_is_not_release_evidence(self):
         with self.assertRaisesRegex(ValueError, "measurement needs PASS"):
