@@ -25,6 +25,12 @@ to an independently verified, locked reference context. A new candidate still
 requires complete measured evidence. Functional fixture execution is covered
 separately.
 
+The [versioned monitored qualification and retest protocol](qualification-retest-protocol.md)
+defines the prospective four-profile measurement and the exact candidate's
+claim result. Each published result identifies its measured revision and
+bundle. Unqualified and incomplete profiles remain visible alongside the
+complete passing profiles.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |

@@ -88,6 +88,8 @@ class FitTest(unittest.TestCase):
                                     capture_output=True, text=True, check=False)
             calibration = directory / "calibration.json"
             windows = directory / "windows.h"
+            outcome = directory / "fit-outcome.json"
+            self.last_outcome = json.loads(outcome.read_text()) if outcome.exists() else None
             return (result, json.loads(calibration.read_text()) if calibration.exists() else None,
                     windows.read_text() if windows.exists() else None)
 
@@ -147,6 +149,10 @@ class FitTest(unittest.TestCase):
         result, calibration, windows = self.run_fit(samples(12, 0), samples(18, 1000, provider_ms=1990.0))
         self.assertNotEqual(result.returncode, 0)
         self.assertIsNone(windows)
+        self.assertIsNone(calibration)
+        self.assertEqual(self.last_outcome["status"], "PERFORMANCE_FAIL")
+        self.assertEqual(len(self.last_outcome["diagnostic_windows"]), len(GROUPS))
+        self.assertTrue(any(v["criterion"] == "validation_coverage" for v in self.last_outcome["violations"]))
 
 
 if __name__ == "__main__":

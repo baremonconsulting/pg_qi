@@ -6,23 +6,41 @@ set -o noclobber
 for phase in lifecycle training validation confirmation instances replacement gates points pgss seal; do
     test ! -e "$b/.phase-$phase"
 done
+# Keep the first terminal status of every phase. A started phase without an
+# end record is incomplete. No phase may be rerun in this attempt.
+events="$b/qualification-phases.tsv"
+printf 'phase\tevent\tutc\texit\n' >"$events"
+run_phase() {
+    local phase=$1 log=$2 rc
+    shift 2
+    printf '%s\tstart\t%s\t\n' "$phase" "$(date -u +%FT%TZ)" >>"$events"
+    if "$@" >"$b/$log" 2>&1; then
+        rc=0
+    else
+        rc=$?
+    fi
+    printf '%s\tend\t%s\t%s\n' "$phase" "$(date -u +%FT%TZ)" "$rc" >>"$events"
+    return "$rc"
+}
 cp "$b/fixture-windows.h" "$b/windows.h"
-bash "$b/check-lifecycle.sh" >"$b/lifecycle.log" 2>&1
-env PGQI_MEASURE_SEED=16497913 PGQI_MEASURE_REPEATS=4 bash "$b/run.sh" training >"$b/training.log" 2>&1
-env PGQI_MEASURE_SEED=82401151 PGQI_MEASURE_REPEATS=6 bash "$b/run.sh" validation >"$b/validation.log" 2>&1
-python3 "$b/fit.py" "$b" >"$b/fit.log" 2>&1
-bash "$b/run.sh" confirmation >"$b/confirmation.log" 2>&1
-python3 "$b/report.py" "$b" >"$b/report.log" 2>&1
-bash "$b/check-instances.sh" >"$b/instances.log" 2>&1
-bash "$b/check-replacement.sh" >"$b/replacement.log" 2>&1
-bash "$b/check-gates.sh" >"$b/gates.log" 2>&1
-bash "$b/point-reads.sh" >"$b/point-reads.log" 2>&1
+run_phase lifecycle lifecycle.log bash "$b/check-lifecycle.sh"
+run_phase training training.log env PGQI_MEASURE_VALUES=190001,580001,840001 \
+    PGQI_MEASURE_SEED=16497913 PGQI_MEASURE_REPEATS=4 bash "$b/run.sh" training
+run_phase validation validation.log env PGQI_MEASURE_VALUES=190001,580001,840001 \
+    PGQI_MEASURE_SEED=82401151 PGQI_MEASURE_REPEATS=6 bash "$b/run.sh" validation
+run_phase fit fit.log python3 "$b/fit.py" "$b"
+run_phase confirmation confirmation.log bash "$b/run.sh" confirmation
+run_phase report report.log python3 "$b/report.py" "$b"
+run_phase instances instances.log bash "$b/check-instances.sh"
+run_phase replacement replacement.log bash "$b/check-replacement.sh"
+run_phase gates gates.log bash "$b/check-gates.sh"
+run_phase points point-reads.log bash "$b/point-reads.sh"
 cat "$b/lifecycle.log" "$b/report.log" "$b/instances.log" "$b/replacement.log" "$b/gates.log" "$b/point-reads.log"
 # shellcheck source=/dev/null
 source "$b/env.sh"
 if [[ -n ${MONITOR_TRACK:-} ]]; then
-    bash "$b/check-pgss.sh" >"$b/pgss.log" 2>&1
+    run_phase pgss pgss.log bash "$b/check-pgss.sh"
     cat "$b/pgss.log"
 fi
-bash "$b/check-seal.sh" >"$b/seal-check.log" 2>&1
+run_phase seal seal-check.log bash "$b/check-seal.sh"
 cat "$b/seal-check.log"

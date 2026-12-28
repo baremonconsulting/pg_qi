@@ -1,5 +1,6 @@
 """Check untouched confirmation pairs against the frozen profile."""
 
+import hashlib
 import json
 import math
 import sys
@@ -14,6 +15,15 @@ from seal_binding import read_binding, sample_binding
 
 class ConfirmationFailed(Exception):
     """A complete confirmation did not reproduce a qualified benefit."""
+
+
+class ConfirmationPerformanceFailed(ConfirmationFailed):
+    """All confirmation groups were checked, but one or more timing gates failed."""
+
+    def __init__(self, violations, groups):
+        super().__init__(violations[0])
+        self.violations = violations
+        self.groups = groups
 
 
 def pair_samples(rows, affinity=None):
@@ -77,6 +87,7 @@ def confirm(calibration, rows):
     if reused:
         raise ValueError(f"confirmation reuses calibration inputs {reused}")
     report = {}
+    violations = []
     for group, (profile_id, form, profile) in profiles(calibration).items():
         pairs = samples[group]
         ratios = []
@@ -113,9 +124,9 @@ def confirm(calibration, rows):
                               if sum(math.comb(trials, k) for k in range(rank, trials + 1)) / (2 ** trials) <= .05)
         ratio_bound = sorted(ratios)[one_sided_rank - 1]
         if ratio_bound >= 1:
-            raise ConfirmationFailed(f"{group} upper paired-ratio bound {ratio_bound:.6g} is not below one")
+            violations.append(f"{group} upper paired-ratio bound {ratio_bound:.6g} is not below one")
         if covered != trials:
-            raise ConfirmationFailed(f"{group} covered {covered} of {trials} planned pairs")
+            violations.append(f"{group} covered {covered} of {trials} planned pairs")
         report[group] = {
             "confirmed_pairs": trials,
             "confirmed_interval_hits": covered,
@@ -134,18 +145,34 @@ def confirm(calibration, rows):
             # Proposal, provider startup and execution, conversion and delivery inside each compared latency.
             "stages_ms": stage_summary([row for pair in pairs.values() for row in pair.values()]),
         }
+    if violations:
+        raise ConfirmationPerformanceFailed(violations, report)
     return report
 
 
 def main(root):
+    outcome = {}
     try:
-        calibration = json.loads((root / "calibration.json").read_text())
-        rows = json.loads((root / "confirmation-samples.json").read_text())
+        calibration_source = (root / "calibration.json").read_bytes()
+        sample_source = (root / "confirmation-samples.json").read_bytes()
+        outcome = {"calibration_sha256": hashlib.sha256(calibration_source).hexdigest(),
+                   "confirmation_sha256": hashlib.sha256(sample_source).hexdigest()}
+        calibration = json.loads(calibration_source)
+        rows = json.loads(sample_source)
         if (root / "seal-binding.json").is_file() or "data_seal_sha256" in calibration:
             if read_binding(root)["binding_sha256"] != calibration.get("data_seal_sha256"):
                 raise ValueError("confirmation data seal differs from the measurement binding")
         report = confirm(calibration, rows)
+    except ConfirmationPerformanceFailed as error:
+        # A failed confirmation is retained separately from the successful
+        # report. The later groups were checked as well as the first miss.
+        outcome.update(status="PERFORMANCE_FAIL", violations=error.violations, groups=error.groups)
+        (root / "confirmation-outcome.json").write_text(json.dumps(outcome, indent=2) + "\n")
+        print(f"Confirmation failed: {error}", file=sys.stderr)
+        return 1
     except ConfirmationFailed as error:
+        outcome.update(status="GATE_FAIL", reason=str(error))
+        (root / "confirmation-outcome.json").write_text(json.dumps(outcome, indent=2) + "\n")
         print(f"Confirmation failed: {error}", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
@@ -153,6 +180,8 @@ def main(root):
         return 2
     rendered = json.dumps(report, indent=2)
     (root / "confirmation-report.json").write_text(rendered + "\n")
+    outcome.update(status="PASS", violations=[])
+    (root / "confirmation-outcome.json").write_text(json.dumps(outcome, indent=2) + "\n")
     print(rendered)
     return 0
 

@@ -43,6 +43,8 @@ class ConfirmationPlanTest(unittest.TestCase):
                                     capture_output=True, text=True, check=False)
             report_path = directory / "confirmation-report.json"
             report = json.loads(report_path.read_text()) if report_path.exists() else None
+            outcome_path = directory / "confirmation-outcome.json"
+            self.last_outcome = json.loads(outcome_path.read_text()) if outcome_path.exists() else None
         return result, report
 
     def test_missing_pairs_are_invalid(self):
@@ -102,6 +104,22 @@ class ConfirmationPlanTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("paired-ratio bound", result.stderr)
         self.assertIsNone(report)
+        self.assertEqual(self.last_outcome["status"], "PERFORMANCE_FAIL")
+        self.assertEqual(len(self.last_outcome["groups"]), len(GROUPS))
+
+    def test_later_receipt_failure_is_not_hidden_by_earlier_performance_failure(self):
+        rows, calibration = self.instance_confirmation()
+        for row in rows:
+            row["completion_ms"] = 4.0
+        instance, form, sessions = GROUPS[-1]
+        wrong = next(row for row in rows if (row["instance"], row["form"], row["sessions"]) ==
+                     (instance, form, sessions) and row["lane"] == "adopt")
+        wrong["witness"] = wrong["witness"].replace("provider_scans=1", "provider_scans=0")
+        result, report = self.run_report(rows, calibration)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("missed the expected DuckDB scan", result.stderr)
+        self.assertIsNone(report)
+        self.assertEqual(self.last_outcome["status"], "GATE_FAIL")
 
     @staticmethod
     def instance_confirmation(affinity=None):

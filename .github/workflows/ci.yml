@@ -280,6 +280,7 @@ jobs:
           python3 -m unittest tests/phase7/test_execution_trace.py
           python3 -m unittest tests/phase7/test_confirmation_plan.py
           python3 -m unittest tests/phase7/test_select_site_fit.py
+          python3 -m unittest tests/phase7/test_monitored_qualification.py
           python3 -m unittest tests/phase7/test_select_site_sessions.py
           python3 -m unittest tests/phase7/test_qib06.py
           python3 -m unittest tests/phase7/test_qib06_attribution.py

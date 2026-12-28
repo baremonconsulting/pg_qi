@@ -106,9 +106,11 @@ With independent statistics confidence, the concurrency control requires native
 execution with zero scans and `reason=capacity` at CPU saturation or
 `reason=profile_unknown` with spare CPUs.
 
-With the independent seal established, run the measured qualification,
-QIB-06 pilot within the validity period and TAOBench replay
-on the exact candidate according to their respective READMEs.
+For the monitored candidate, freeze and execute the
+[versioned monitored qualification and retest protocol](qualification-retest-protocol.md)
+before taking performance samples. Each claimed monitor profile requires a complete
+verified attempt under that plan. The QIB-06 pilot within the validity period and
+TAOBench replay on the exact candidate retain their respective independent qualification gates.
 
 Qualification starts from a fresh isolated database cluster. Migration of an existing
 pg_duckdb 1.2.2 catalog to 1.2.3 and rollback of that catalog require separate

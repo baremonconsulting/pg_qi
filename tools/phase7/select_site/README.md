@@ -79,8 +79,9 @@ windows instead. Their latencies are not measurements.
   `within_margin`.
 - `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a new measurement directory for the binaries installed in
   `PG_PREFIX`. Each attempt has its own benchmark database, provider variant and logs. A phase checks the prepared
-  checksums before it runs and saves its own evidence. Start a new attempt with `prepare.sh` after a failure or after
-  the twelve-hour calibration expires, then run `run-all.sh` to fit and confirm the new calibration. For a source
+  checksums before it runs and saves its own evidence. A failed or expired attempt remains in the retained
+  evidence. The [versioned monitored qualification and retest protocol](../../../docs/qualification-retest-protocol.md)
+  defines the complete prospective attempt sequence, terminal outcomes and rules for a later new plan. For a source
   export, pass the recorded release SHA in `PG_QI_BUILD_ID`. If the provider was
   built with compilers other than the PostgreSQL defaults, pass the same
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
@@ -104,6 +105,8 @@ windows instead. Their latencies are not measurements.
   [PGSS fixture](../../../tests/phase7/pgss_probe/check.sh) exercises the
   supported and unsupported hook vectors with synthetic windows.
   [Monitoring contract](../../../docs/production-decision-contract.md#monitored-hook-chain).
+  Use the versioned qualification protocol for a candidate-level claim covering the four profiles. It records
+  the plan before execution, every attempt and phase exit, all raw and failed outcomes, and the verified claim matrix.
 - Every measured lane records the stage report of its run (`pg_qi.select_stage_timings`). The fit and the
   confirmation check that each report belongs to its run and lies inside the client's completion time, and they
   report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema
