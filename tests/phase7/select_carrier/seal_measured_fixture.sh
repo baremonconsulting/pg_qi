@@ -8,9 +8,7 @@ header=${2:?new fixture binding header required}
 pgbin=$("$config" --bindir)
 proof_file=$(cd "$(dirname "$0")/../../../tools/phase7/select_site" && pwd)/comparison-heap-proof.sql
 test ! -e "$header"
-proof=$("$pgbin/psql" -XAtq -v ON_ERROR_STOP=1 -v proof_file="$proof_file" -h "$socket" postgres <<'SQL'
-BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
-\i :'proof_file'
+identity_query=$(cat <<'SQL'
 SELECT s.system_identifier, k.timeline_id, d.oid, c.oid,
        CASE WHEN c.reltablespace = 0 THEN d.dattablespace ELSE c.reltablespace END,
        pg_relation_filenode(c.oid), pg_relation_size(c.oid) / current_setting('block_size')::int,
@@ -19,9 +17,11 @@ FROM pg_class c CROSS JOIN pg_database d CROSS JOIN pg_control_system() s CROSS 
 WHERE c.oid = 'public.comparison_heap'::regclass AND d.datname = current_database()
     AND c.relkind='r' AND c.relpersistence='p'
     AND c.relam=(SELECT oid FROM pg_am WHERE amname='heap');
-COMMIT;
 SQL
 )
+proof=$("$pgbin/psql" -XAtq -v ON_ERROR_STOP=1 -h "$socket" postgres \
+    -c 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' -f "$proof_file" \
+    -c "$identity_query" -c COMMIT)
 mapfile -t lines <<<"$proof"
 [[ ${#lines[@]} == 2 && ${lines[0]} == t ]]
 IFS='|' read -r system timeline database relation tablespace filenumber blocks frozen_xid min_mxid <<<"${lines[1]}"
