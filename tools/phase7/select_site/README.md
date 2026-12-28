@@ -43,8 +43,30 @@ windows instead. Their latencies are not measurements.
   visibility-map count applicable to the quiescent fixture. Actual positive provider execution can then be
   observed, and ordinary committed heap changes invalidate the fixture proof. This proof cannot be compiled
   into fitted windows.
-  The measured `run-all.sh` gates remain unchanged and require independent data/statistics evidence before a
-  new performance calibration can pass. Previous results are historical evidence for their exact builds.
+  For actual measurements, `prepare.sh` independently checks all 2,100,000 logical rows of `comparison_heap`
+  after the final committed load and `VACUUM FREEZE, ANALYZE`. It captures the binary catalogue fingerprint
+  and the exact main-fork SHA-256 after a clean checkpoint and stop. `seal-binding.json`, `site-binding.h`
+  and `prepared-seal.sha256` retain this proof. A dedicated site worker acquires `AccessExclusiveLock`, flushes
+  the relation and re-verifies its identity, frozen state, catalogue fingerprint and file digest at each startup.
+  It then holds a session `ShareLock` without an active transaction snapshot. It publishes the full seal identity
+  only after excluding pre-existing regular client plans. The worker does not count as a client connection.
+  The actual site requires this identity for collecting and fitted windows. At the vote it takes a compatible
+  conditional transaction lock and rechecks readiness and the frozen state. Old windows cannot qualify another
+  seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
+
+  This guard belongs to the isolated, read-only reference benchmark. Ordinary modifications and conflicting
+  maintenance of the sealed heap wait behind its lock. Row-locking clients, direct catalogue writes and external
+  storage alterations are outside the profile. The guard stops on site shutdown, normal termination or expiry;
+  its readiness becomes unavailable before the session lock is released. Any reader lock already taken is
+  released when its transaction ends. Routing `off` stops adoption and the reference guard continues to protect
+  the heap until site shutdown or revocation. A stopped QIB-06 copy is eligible only after its own startup verifies
+  the same exact seal. Unrelated datasets stay native.
+
+  `run-all.sh` preserves the fit, independent validation, confirmation and runtime acceptance thresholds. It also
+  runs `check-seal.sh` on stopped copies of the reference heap: actual simple and Bind delegations, normal write and
+  analysis exclusion, guard termination, cached and fresh low counters after a committed ordinary change,
+  statistics-only changes, and refusal of old windows under a new genuine seal. Previous results are historical
+  evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:
   how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign
   test shows at 95 percent confidence that more than half of them did. `margin_evidence.py` holds that rule and the

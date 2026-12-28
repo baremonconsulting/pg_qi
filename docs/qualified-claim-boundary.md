@@ -20,8 +20,9 @@ The table below retains the historical qualification boundaries. After
 PQ-101 the reference site requires independent data/statistics applicability
 evidence and reports `stats_unconfident` for an unproven context. The prior
 measurements apply to their exact accepted revisions and settings. Current
-measured qualification requires a new independent data binding and complete
-candidate-level qualification; functional fixture execution is covered
+measured qualification binds the exact comparison heap and catalogue statistics
+to an independently verified, locked reference context. A new candidate still
+requires complete measured evidence. Functional fixture execution is covered
 separately.
 
 ## Historical qualified scope

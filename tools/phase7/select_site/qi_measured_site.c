@@ -40,11 +40,16 @@
 #include "site_scope.h"
 
 /*
- * The functional fixture is a separate synthetic calibration. The reference
- * measured site has no independent data/statistics seal, so it cannot attest
- * freshness from its storage observations or the cumulative counters.
+ * Real measurement windows require an independently verified seal. The
+ * functional fixture remains a separate synthetic calibration; an unbound
+ * reference build cannot infer confidence from cumulative counters.
  */
-#ifdef SITE_FUNCTIONAL_FIXTURE
+#if defined(SITE_FUNCTIONAL_FIXTURE) && defined(SITE_MEASURED_BINDING)
+#error "Functional and measured statistics proofs are mutually exclusive"
+#endif
+#ifdef SITE_MEASURED_BINDING
+#include "site_measurement_seal.h"
+#elif defined(SITE_FUNCTIONAL_FIXTURE)
 #ifndef SITE_COLLECTING
 #error "The functional fixture proof cannot be used in a fitted calibration"
 #endif
@@ -83,6 +88,9 @@ static char cache_text[16];
 static char *connections_guc;
 static char connections_text[16];
 static char *capacity_guc;
+#ifdef SITE_MEASURED_BINDING
+static char *seal_guc;
+#endif
 
 static uint64
 identity_word(uint64 hash, uint64 value)
@@ -223,6 +231,9 @@ request_capacity(void)
     if (previous_request)
         previous_request();
     RequestAddinShmemSpace(MAXALIGN(sizeof(*cluster_capacity)));
+#ifdef SITE_MEASURED_BINDING
+    seal_request();
+#endif
 }
 
 static void
@@ -236,6 +247,9 @@ initialize_capacity(void)
     cluster_capacity = ShmemInitStruct("pg_qi measured capacity", sizeof(*cluster_capacity), &found);
     if (!found)
         pg_atomic_init_u32(cluster_capacity, 0);
+#ifdef SITE_MEASURED_BINDING
+    seal_initialize();
+#endif
     LWLockRelease(AddinShmemInitLock);
 }
 
@@ -361,15 +375,20 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
             return NULL;
     }
     /*
-     * The runtime identity covers the effective configuration only. Relation
-     * sizes and cache state enter the workload as measured axes, so the
-     * calibration does not depend on which relation or database a query reads.
+     * The runtime identity covers the effective configuration and, for a
+     * real measured site, the exact independently verified data/statistics
+     * seal. A fitted window from another seal cannot be reused.
      */
     for (int i = 0; i < lengthof(settings); ++i)
         cache.identity = identity_setting(cache.identity, settings[i]);
 #ifdef SITE_PGSS_BUILD
     for (int i = 0; i < lengthof(monitor_settings); ++i)
         cache.identity = identity_setting(cache.identity, monitor_settings[i]);
+#endif
+#ifdef SITE_MEASURED_BINDING
+    for (const unsigned char *value = (const unsigned char *) SITE_SEAL_ID; *value; value++)
+        cache.identity = identity_word(cache.identity, *value);
+    cache.identity = identity_word(cache.identity, 0);
 #endif
     capacity.observed = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache.minimum_residency,
@@ -392,6 +411,10 @@ observe(void *lease, const QiSelectCandidate *candidate,
     if (lease != &capacity || !capacity.held)
         return false;
     *observed = capacity.observed;
+#ifdef SITE_MEASURED_BINDING
+    if (observed->stats_confident)
+        observed->stats_confident = seal_protect_vote();
+#endif
 #ifdef SITE_COLLECTING
     for (unsigned int axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
         if (qi_benefit_axis_is_categorical(axis))
@@ -433,6 +456,14 @@ show_capacity(void)
     return cluster_capacity != NULL && pg_atomic_read_u32(cluster_capacity) != 0 ? "held" : "free";
 }
 
+#ifdef SITE_MEASURED_BINDING
+static const char *
+show_seal(void)
+{
+    return seal_is_ready() ? SITE_SEAL_ID : "unavailable";
+}
+#endif
+
 void
 _PG_init(void)
 {
@@ -473,4 +504,9 @@ _PG_init(void)
                                "", PGC_INTERNAL, 0, NULL, NULL, show_connections);
     DefineCustomStringVariable("qi_select_test.capacity", NULL, NULL, &capacity_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_capacity);
+#ifdef SITE_MEASURED_BINDING
+    DefineCustomStringVariable("qi_select_test.data_seal", NULL, NULL, &seal_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_seal);
+    seal_register();
+#endif
 }

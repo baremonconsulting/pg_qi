@@ -1,6 +1,7 @@
 import gzip
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -102,6 +103,16 @@ class BetaEvidenceTest(unittest.TestCase):
                  self.lane("address", "azure", monitored), self.lane("undefined", "azure", monitored)]
         return SimpleNamespace(archive=archive or self.archive, revision=REVISION, evidence=lanes)
 
+    def test_site_shutdown_log_retains_worker_failure(self):
+        script = Path(__file__).resolve().parents[2] / "tools/phase7/select_site/check-server-log.sh"
+        log = self.root / "postmaster.log"
+        log.write_text("LOG: database system is shut down\n")
+        self.assertEqual(subprocess.run(["bash", script, log], capture_output=True).returncode, 0)
+        with log.open("a") as stream:
+            stream.write('TRAP: failed Assert("guard lock released")\n'
+                         'LOG: background worker "pg_qi measured seal" terminated by signal 6\n')
+        self.assertNotEqual(subprocess.run(["bash", script, log], capture_output=True).returncode, 0)
+
     def test_exact_archive_and_three_completed_lanes_pass(self):
         record = evidence.check_release(self.release())
         self.assertEqual(record["technical_status"], "PASS")
@@ -133,6 +144,15 @@ class BetaEvidenceTest(unittest.TestCase):
         self.assertTrue(names <= record["files"].keys())
         for name in names:
             self.assertEqual(record["files"][name], evidence.sha256(index.parent / name))
+
+    def test_new_measured_archive_requires_actual_seal_evidence(self):
+        with tarfile.open(self.archive, "w:gz", pax_headers={"comment": REVISION}) as tar:
+            data = b"real measured seal implementation\n"
+            member = tarfile.TarInfo("tools/phase7/select_site/site_measurement_seal.h")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+        with self.assertRaisesRegex(ValueError, "missing measured data seal evidence"):
+            self.lane("none", "push")
 
     def test_pull_request_measurement_is_not_release_evidence(self):
         with self.assertRaisesRegex(ValueError, "measurement needs PASS"):

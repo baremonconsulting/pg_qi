@@ -7,6 +7,7 @@ from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
 from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
+from seal_binding import read_binding, sample_binding
 
 
 def workload(row):
@@ -23,6 +24,12 @@ training_source = (root / "training-samples.json").read_bytes()
 validation_source = (root / "validation-samples.json").read_bytes()
 rows = json.loads(training_source)
 validation_rows = json.loads(validation_source)
+# Old unbound measurements can still be analysed with this tool; the current
+# measured site cannot admit their fitted windows without a real seal.
+seal_id = sample_binding(rows)
+expected_seal = (read_binding(root)["binding_sha256"] if (root / "seal-binding.json").is_file() else None)
+if seal_id != expected_seal or sample_binding(validation_rows) != expected_seal:
+    raise ValueError("training and validation data seals differ from the measurement binding")
 affinity = sample_affinity(rows)
 if sample_affinity(validation_rows) != affinity:
     raise ValueError("training and validation samples use different backend CPU affinity")
@@ -61,6 +68,8 @@ report = {
 }
 if affinity is not None:
     report["cpu_affinity"] = list(affinity)
+if seal_id is not None:
+    report["data_seal_sha256"] = seal_id
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
 concurrency_axis = features.index("concurrent_queries")

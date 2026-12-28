@@ -1,0 +1,160 @@
+"""Exercise the actual fitted site's seal on disposable copies of its heap."""
+
+import json
+import sys
+from pathlib import Path
+
+from tests.phase7.select_carrier.measured_stats_confidence import (
+    begin_reader, compare, mod_count, native_count, wait_published, wait_single,
+)
+from tests.phase7.select_carrier.protocol import assert_error, connect, one_value, query, send, sql
+from tests.phase7.select_carrier.qualified_reuse import outcome
+from tests.phase7.select_carrier.qualified_timings import configure, evidence, read
+from tools.phase7.qib06 import run
+
+
+def current_seal(wire):
+    return one_value(wire, "SHOW qi_select_test.data_seal").decode()
+
+
+def same_results(wire, kind):
+    adopted = outcome(read(wire, kind))
+    receipt = evidence(wire)
+    query(wire, "SET pg_qi.routing_mode=off")
+    native = outcome(run.perform(wire, [kind, run.SMOKE_THRESHOLD]))
+    assert adopted == native and adopted["sqlstate"] == "00000", (adopted, native)
+    return {"result": adopted, "receipt": receipt}
+
+
+def positive(socket, seal):
+    records = {}
+    for kind in ("analytic_literal", "analytic_bind"):
+        with connect(socket, timeout=120) as wire:
+            configure(wire, "qualified", False)
+            assert current_seal(wire) == seal
+            record = same_results(wire, kind)
+            receipt = record["receipt"]
+            assert (receipt["engine"], receipt["provider_scans"], receipt["reason"]) == (
+                "duckdb", "1", "selected"), record
+            assert receipt["eligible"] == receipt["safe"] == receipt["beneficial"] == "pass", record
+            records[kind] = record
+    return records
+
+
+def refuse(record, statistics=True):
+    receipt = record["receipt"]
+    assert receipt["engine"] == "postgresql" and receipt["provider_scans"] == "0", record
+    if statistics:
+        assert receipt["reason"] == "stats_unconfident", record
+
+
+def stop_guard(wire):
+    query(wire, "SET pg_qi.routing_mode=off")
+    stopped = one_value(wire, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                        "WHERE backend_type = 'pg_qi measured seal'")
+    assert stopped == b"t" and current_seal(wire) == "unavailable"
+
+
+def mutate_data(socket, seal):
+    records = {"positive": positive(socket, seal)}
+    with connect(socket, timeout=120) as writer:
+        query(writer, "SET pg_qi.routing_mode=off")
+        query(writer, "SET lock_timeout='100ms'")
+        for statement in ("UPDATE comparison_heap SET aa=-32768 WHERE id=700000",
+                          "ANALYZE comparison_heap"):
+            assert_error(send(writer, sql(statement)), b"55P03")
+        query(writer, "SET lock_timeout=0")
+        query(writer, "CREATE TABLE seal_unrelated(n integer)")
+        query(writer, "INSERT INTO seal_unrelated VALUES (1)")
+        assert one_value(writer, "SELECT count(*) FROM seal_unrelated") == b"1"
+        assert current_seal(writer) == seal
+    records["locked_operations"] = {"heap_update": "55P03", "analyze": "55P03", "unrelated_write": "PASS"}
+
+    with connect(socket, timeout=120) as reader:
+        begin_reader(reader, "cache")
+        initial = mod_count(reader)
+        assert initial == 0, initial
+        with connect(socket, timeout=120) as writer:
+            stop_guard(writer)
+        wait_single(reader)
+        assert current_seal(reader) == "unavailable"
+        records["guard_stopped"] = compare(reader, "guard_stopped", initial)
+        refuse(records["guard_stopped"])
+        with connect(socket, timeout=120) as writer:
+            query(writer, "SET pg_qi.routing_mode=off")
+            changed = query(writer, "UPDATE comparison_heap SET aa=-32768 WHERE id=700000")
+            assert (b"C", b"UPDATE 1\0") in changed, changed
+        wait_single(reader)
+        assert native_count(reader, "SELECT count(*) FROM comparison_heap WHERE id=700000 AND aa=-32768") == 1
+        cached = mod_count(reader)
+        assert cached == initial, cached
+        records["cached_after_commit"] = compare(reader, "cached_after_commit", cached)
+        refuse(records["cached_after_commit"])
+        query(reader, "SELECT pg_stat_clear_snapshot()")
+        query(reader, "SET LOCAL stats_fetch_consistency=none")
+        low = wait_published(reader, 1)
+        assert low == 1, low
+        records["fresh_low_after_commit"] = compare(reader, "fresh_low_after_commit", low)
+        refuse(records["fresh_low_after_commit"])
+        query(reader, "ROLLBACK")
+    return records
+
+
+def mutate_stats(socket, seal):
+    records = {"positive": positive(socket, seal)}
+    with connect(socket, timeout=120) as writer:
+        stop_guard(writer)
+        query(writer, "ALTER TABLE comparison_heap ALTER COLUMN ag SET STATISTICS 200")
+        query(writer, "ANALYZE comparison_heap (ag)")
+        assert current_seal(writer) == "unavailable"
+    records["unarmed"] = rejected(socket)
+    return records
+
+
+def rejected(socket):
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "qualified", False)
+        assert current_seal(wire) == "unavailable"
+        record = same_results(wire, "analytic_literal")
+        # A changed plan can be refused by an earlier existing eligibility gate.
+        refuse(record, statistics=False)
+        return record
+
+
+def different_seal(socket, seal, calibration):
+    assert seal != calibration["data_seal_sha256"]
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "qualified", False)
+        assert current_seal(wire) == seal
+        record = same_results(wire, "analytic_literal")
+        refuse(record, statistics=False)
+        receipt = record["receipt"]
+        # A genuine proof for a different statistical snapshot cannot reuse the
+        # old fitted categorical runtime identity, even with the same data.
+        assert receipt["reason"] == "profile_unknown", record
+        index = calibration["axes"].index("runtime_identity")
+        current = int(receipt["workload"].split(",")[index])
+        previous = {window["lower"][index] for window in calibration["windows"].values()}
+        assert current not in previous, (current, previous, record)
+        record["previous_runtime_identities"] = sorted(previous)
+        record["actual_runtime_identity"] = current
+        return record
+
+
+def main(socket, action, binding, calibration):
+    seal = json.loads(binding.read_text())["binding_sha256"]
+    if action == "data":
+        result = mutate_data(socket, seal)
+    elif action == "statistics":
+        result = mutate_stats(socket, seal)
+    elif action == "rejected":
+        result = rejected(socket)
+    elif action == "different-seal":
+        result = different_seal(socket, seal, json.loads(calibration.read_text()))
+    else:
+        raise ValueError(f"unknown measured seal check {action}")
+    print(json.dumps(result, indent=2, sort_keys=True), flush=True)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))

@@ -234,6 +234,11 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
             f"--setenv=LD_LIBRARY_PATH={lib}:{prefix / 'lib'}", bin_dir / "postgres", "-D", pilot / "data",
             "-k", socket, *(argument for setting in settings for argument in ("-c", setting)))
     try:
+        if str(site) in preload.split(",") and (site.parent / "seal-binding.json").is_file():
+            seal = command("bash", site.parent / "wait-seal.sh", log, "ready")
+            from ..select_site.seal_binding import read_binding
+            if read_binding(site.parent)["binding_sha256"] not in seal:
+                raise ValueError("the copied pilot heap did not establish the expected data seal")
         for _ in range(300):
             if subprocess.run([bin_dir / "pg_isready", "-q", "-h", socket, "-d", "postgres"]).returncode == 0:
                 break
@@ -249,6 +254,8 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
         subprocess.run(["sudo", "-n", "systemctl", "stop", unit], check=False, capture_output=True)
         if (pilot / "data/postmaster.pid").exists():
             raise RuntimeError(f"{unit} did not stop; leave the fixture in place")
+        if str(site) in preload.split(",") and (site.parent / "seal-binding.json").is_file():
+            subprocess.run(["bash", site.parent / "check-server-log.sh", log], check=True)
 
 
 def visit(pilot, prefix, site, block, mode, log, stages):
@@ -287,6 +294,12 @@ def installed_identity(build, site, calibration):
     if not lib.is_relative_to(prefix.resolve()):
         raise ValueError("pg_config points outside the verified prefix")
     paths = [bin_dir / "postgres", *(lib / name for name in ("pg_qi.so", "pg_duckdb.so", "libduckdb.so")), site, calibration]
+    profile = json.loads(calibration.read_text())
+    if "data_seal_sha256" in profile:
+        from ..select_site.seal_binding import read_binding
+        if read_binding(site.parent)["binding_sha256"] != profile["data_seal_sha256"]:
+            raise ValueError("the pilot site and calibration use different data seals")
+        paths.append(site.parent / "seal-binding.json")
     return {
         "revision": revision,
         "dependencies": contract.file_sha256(build / "dependency-source-manifest.txt"),

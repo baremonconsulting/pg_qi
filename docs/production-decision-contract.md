@@ -231,15 +231,32 @@ publication, counter resets and intervening analysis can leave the counter and
 the statistics consumed by the plan in different epochs. The classifier's
 cumulative observation therefore remains `unknown`.
 
-The reference measured site currently has no independent data/statistics
-binding. For its otherwise eligible requests it reports unproven confidence
-and the benefit gate refuses with `stats_unconfident`, preserving the native
-execution with zero provider scans. A fitted window remains tied to its exact
-build, independent data/statistics evidence and expiry. Changes or unavailable
-evidence invalidate applicability. Refreshing the counters alone cannot renew
-it. Separate functional fixtures may attest their independently verified and
-controlled data context for actual execution tests, using synthetic windows.
-Those fixtures cannot produce a fitted performance calibration.
+For the bounded reference comparison heap, the measured site has an explicit
+independent seal. Preparation verifies every logical row, captures the exact
+catalogue statistics and hashes the stopped heap's main fork. On each
+postmaster a reference-site worker verifies the same identities, catalogue
+fingerprint and flushed heap under `AccessExclusiveLock`. The worker retains
+a session `ShareLock` before releasing the exclusive lock, and publishes
+readiness only when no earlier regular client plans can survive. This scope
+assumes the isolated reference read workload, with no row-locking clients,
+direct catalogue writes or external storage changes. Normal heap changes,
+`ANALYZE` and other conflicting maintenance cannot run against the armed
+heap. The worker does not add a regular client session. At the qualification
+vote the backend takes a compatible conditional transaction lock and rechecks
+readiness and the frozen state. The transaction lock protects the read if
+readiness is subsequently revoked.
+
+An unavailable or revoked seal leaves confidence unproven and the benefit
+gate refuses with `stats_unconfident` when that gate is reached, preserving
+native execution with zero provider scans. The full seal identity is recorded
+in the fit and confirmation evidence and contributes to the categorical
+runtime identity. A fitted window remains tied to its exact build, seal and
+expiry. Renewed isolation or preparation requires independent verification;
+changed data or statistics require a new fit. Refreshing cumulative counters
+alone cannot renew a seal. The [measured site](../tools/phase7/select_site/README.md)
+is for the isolated reference profile; mutable workloads require their own
+applicable evidence. Separate functional fixtures use synthetic windows for
+actual execution tests and cannot produce a fitted performance calibration.
 
 The current pg_duckdb attestation requires a finite Linux `RLIMIT_AS`, a
 configured DuckDB memory limit, and a site capacity lease. It checks process

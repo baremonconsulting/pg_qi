@@ -4,11 +4,12 @@ This page covers the integration candidate following the QIB-06 remediation (PQ-
 remains `v0.1.0-beta.1`, and the [public beta pages](public-beta.md) describe that released build. A push, a pull request, a merge or a release of this
 candidate needs its own approval. Use the exact commit from the Human Review record of the candidate.
 
-PQ-101 corrects the reference site's statistics-confidence gate. Its current
-measured site refuses unproven freshness with `stats_unconfident`. The
-previously accepted measurements identify historical builds and calibration
-contexts. A new measured qualification requires independent data/statistics
-binding and the remaining candidate-level qualification gates.
+PQ-101 corrects the reference site's statistics-confidence gate. The isolated
+measured site uses an independently verified seal for the comparison heap and
+refuses unproven freshness with `stats_unconfident`. The previously accepted
+measurements identify historical builds and calibration contexts. A new
+measured qualification requires the real seal and all applicable
+candidate-level qualification gates.
 
 ## Supported stack
 
@@ -96,16 +97,17 @@ candidate.
 ## Qualify and stop
 
 Build the candidate with its full commit SHA and run the functional qualification.
-The current reference site has no independent data/statistics binding. Its
-measured gate cannot pass until that proof and candidate-level qualification
-are available. Keep the existing measured acceptance criteria. The one-session
-control requires `engine=duckdb`, `reason=selected` and positive `provider_scans`.
+Prepare a sealed reference heap using the [measured site](../tools/phase7/select_site/README.md).
+Its independent proof is verified under a dedicated relation lock on each
+postmaster, before regular clients begin the workload. Keep the existing
+measured acceptance criteria. The one-session control requires `engine=duckdb`,
+`reason=selected` and positive `provider_scans`.
 With independent statistics confidence, the concurrency control requires native
 execution with zero scans and `reason=capacity` at CPU saturation or
 `reason=profile_unknown` with spare CPUs.
 
-Once the site can establish independent applicability, run the measured
-qualification, QIB-06 pilot within the validity period and TAOBench replay
+With the independent seal established, run the measured qualification,
+QIB-06 pilot within the validity period and TAOBench replay
 on the exact candidate according to their respective READMEs.
 
 Qualification starts from a fresh isolated database cluster. Migration of an existing

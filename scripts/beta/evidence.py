@@ -27,6 +27,77 @@ MEASUREMENT_FILES = (
     "point-reads-report.json", "point-read-samples.csv.gz",
 )
 
+MEASUREMENT_SEAL_FILES = (
+    "seal-binding.json", "site-binding.h", "seal-probe.txt", "prepared-seal.sha256",
+    "comparison-heap-proof.sql", "seal-catalog.sql", "seal-identity.sql",
+    "lifecycle-seal-ready.txt", "training-seal-ready.txt", "validation-seal-ready.txt",
+    "confirmation-seal-ready.txt", "instances-seal-ready.txt", "gates-seal-ready.txt",
+    "control-before-seal-ready.txt", "replaced-seal-ready.txt", "control-after-seal-ready.txt",
+    "points-seal-ready.txt", "seal-check/seal-check-report.json",
+    "seal-check/new-site/seal-binding.json", "seal-check/new-site/site-binding.h",
+    "seal-check/new-site/binaries.sha256", "seal-check/original-heap-after.txt",
+)
+
+
+def archive_needs_measurement_seal(path):
+    with tarfile.open(path, "r:gz") as archive:
+        return any(member.name == "tools/phase7/select_site/site_measurement_seal.h" or
+                   member.name.endswith("/tools/phase7/select_site/site_measurement_seal.h")
+                   for member in archive)
+
+
+def verify_measurement_seal(directory):
+    missing = [name for name in MEASUREMENT_SEAL_FILES if not (directory / name).is_file()]
+    if missing:
+        raise ValueError(f"missing measured data seal evidence: {', '.join(missing)}")
+    binding = json.loads((directory / "seal-binding.json").read_text())
+    claimed = binding.pop("binding_sha256")
+    calculated = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if claimed != calculated or binding.get("schema") != "pg_qi.select_site.seal.v1" or binding.get("logical_rows") != 2100000:
+        raise ValueError("invalid measured data seal identity")
+    header = (directory / "site-binding.h").read_text()
+    if f'#define SITE_SEAL_ID "{claimed}"' not in header:
+        raise ValueError("measured site header differs from the data seal")
+    prepared = {}
+    for line in (directory / "prepared-seal.sha256").read_text().splitlines():
+        expected, name = line.split("  ", 1)
+        path = (directory / name).resolve()
+        if name in prepared or not path.is_relative_to(directory.resolve()) or sha256(path) != expected:
+            raise ValueError(f"measured data seal input differs from its manifest: {name}")
+        prepared[name] = expected
+    expected_files = {"seal-binding.json", "site-binding.h", "seal-probe.txt",
+                      "comparison-heap-proof.sql", "seal-catalog.sql", "seal-identity.sql"}
+    if set(prepared) != expected_files:
+        raise ValueError("incomplete measured data seal input manifest")
+    for field in ("heap_sha256", "catalog_sha256", "logical_query_sha256", "catalog_query_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", binding.get(field, "")):
+            raise ValueError(f"invalid measured data seal {field}")
+    if (binding["logical_query_sha256"] != prepared["comparison-heap-proof.sql"] or
+            binding["catalog_query_sha256"] != prepared["seal-catalog.sql"]):
+        raise ValueError("measured data seal query differs from its manifest")
+    probe = (directory / "seal-probe.txt").read_text().splitlines()
+    if len(probe) != 3 or probe[0] != "t" or probe[1] != binding["catalog_sha256"]:
+        raise ValueError("missing independent logical or catalogue proof")
+    calibration = json.loads((directory / "calibration.json").read_text())
+    if calibration.get("data_seal_sha256") != claimed:
+        raise ValueError("fitted windows differ from the measured data seal")
+    for phase in ("training", "validation", "confirmation"):
+        samples = json.loads((directory / f"{phase}-samples.json").read_text())
+        if not samples or any(sample.get("data_seal") != claimed for sample in samples):
+            raise ValueError(f"{phase} samples differ from the measured data seal")
+    for name in MEASUREMENT_SEAL_FILES:
+        if name.endswith("-seal-ready.txt"):
+            expected = ("pg_qi measured seal unavailable:" if name == "points-seal-ready.txt"
+                        else f"pg_qi measured seal ready: {claimed}")
+            if expected not in (directory / name).read_text():
+                raise ValueError(f"missing actual seal readiness in {name}")
+    checks = json.loads((directory / "seal-check/seal-check-report.json").read_text())
+    if checks.get("status") != "PASS":
+        raise ValueError("measured data seal controls did not pass")
+    other = json.loads((directory / "seal-check/new-site/seal-binding.json").read_text())
+    if other.get("binding_sha256") == claimed:
+        raise ValueError("non-transferability control did not use a different seal")
+
 
 def digest(source):
     checksum = hashlib.sha256()
@@ -156,7 +227,9 @@ def collect(args):
         measured = Path(measured_path.read_text().strip()).resolve()
         if not measured.is_relative_to((qualification / "measure").resolve()):
             raise ValueError("measured site is outside the qualification directory")
-        retain(measured, "measurement", MEASUREMENT_FILES)
+        retain(measured, "measurement", MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES)
+        if states["measurement"] == "PASS" and args.archive.is_file() and archive_needs_measurement_seal(args.archive):
+            verify_measurement_seal(measured)
 
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -179,6 +252,7 @@ def collect(args):
 
 def check_release(args):
     archive = archive_identity(args.archive, args.revision)
+    requires_seal = archive_needs_measurement_seal(args.archive)
     lanes = {}
     for index in args.evidence:
         record = json.loads(index.read_text())
@@ -204,6 +278,8 @@ def check_release(args):
                     or not is_workflow_run(record["run_url"]) or record["status"]["measurement"] != "PASS"):
                 raise ValueError("the uninstrumented measurement needs PASS from main or workflow dispatch")
             required.update(f"measurement/{name}" for name in MEASUREMENT_FILES)
+            if requires_seal:
+                required.update(f"measurement/{name}" for name in MEASUREMENT_SEAL_FILES)
         else:
             if record["status"]["sanitizer"] != "PASS":
                 raise ValueError(f"{mode} sanitizer qualification is {record['status']['sanitizer']}")
@@ -214,6 +290,8 @@ def check_release(args):
             source = (index.parent / relative).resolve()
             if not source.is_relative_to(index.parent.resolve()) or sha256(source) != expected:
                 raise ValueError(f"{mode} checksum mismatch for {relative}")
+        if mode == "none" and requires_seal:
+            verify_measurement_seal(index.parent / "measurement")
         build, qualification = index.parent / "build", index.parent / "qualification"
         manifest = settings(build / "manifest.txt")
         if "pg_stat_statements.so_elf_build_id" in manifest:

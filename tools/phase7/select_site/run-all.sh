@@ -3,7 +3,7 @@ set -euo pipefail
 b=$(cd "$(dirname "$0")" && pwd)
 mkdir -m 700 "$b/.run-all"
 set -o noclobber
-for phase in lifecycle training validation confirmation instances replacement gates points pgss; do
+for phase in lifecycle training validation confirmation instances replacement gates points pgss seal; do
     test ! -e "$b/.phase-$phase"
 done
 cp "$b/fixture-windows.h" "$b/windows.h"
@@ -24,3 +24,5 @@ if [[ -n ${MONITOR_TRACK:-} ]]; then
     bash "$b/check-pgss.sh" >"$b/pgss.log" 2>&1
     cat "$b/pgss.log"
 fi
+bash "$b/check-seal.sh" >"$b/seal-check.log" 2>&1
+cat "$b/seal-check.log"

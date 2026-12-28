@@ -9,6 +9,7 @@ from statistics import median
 from margin_evidence import stage_summary
 from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, group_name,
                               instance_confirmation_plan, measurement_groups, sample_affinity)
+from seal_binding import read_binding, sample_binding
 
 
 class ConfirmationFailed(Exception):
@@ -69,6 +70,8 @@ def confirm(calibration, rows):
     if calibration.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unsupported calibration schema")
     samples = pair_samples(rows, calibration_affinity(calibration))
+    if sample_binding(rows) != calibration.get("data_seal_sha256"):
+        raise ValueError("confirmation samples use a different data seal from calibration")
     # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
     reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
     if reused:
@@ -138,6 +141,9 @@ def main(root):
     try:
         calibration = json.loads((root / "calibration.json").read_text())
         rows = json.loads((root / "confirmation-samples.json").read_text())
+        if (root / "seal-binding.json").is_file() or "data_seal_sha256" in calibration:
+            if read_binding(root)["binding_sha256"] != calibration.get("data_seal_sha256"):
+                raise ValueError("confirmation data seal differs from the measurement binding")
         report = confirm(calibration, rows)
     except ConfirmationFailed as error:
         print(f"Confirmation failed: {error}", file=sys.stderr)
