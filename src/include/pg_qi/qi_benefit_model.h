@@ -150,6 +150,7 @@ qi_benefit_axis_is_categorical(unsigned int axis)
 typedef struct QiBenefitWorkload
 {
     uint64_t axis[QI_BENEFIT_AXIS_COUNT];
+    /* Independently proven applicability of the calibration's data and statistics. */
     bool stats_confident;
     bool limits_verified;
 } QiBenefitWorkload;

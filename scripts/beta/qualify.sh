@@ -11,7 +11,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -- "$output"
 output=$(realpath "$output")
 trap 'printf "%s\n" "$?" >"$output/qualification.exit"' EXIT
-for stage in functional measurement sanitizer; do
+for stage in functional measurement sanitizer stats-confidence; do
     printf 'NOT_RUN\n' >"$output/$stage.status"
 done
 
@@ -89,8 +89,14 @@ bash "$suite/check_provider.sh" "$output/provider" >"$output/provider.log" 2>&1
 bash "$suite/check_qualified.sh" "$output/qualified" >"$output/qualified.log" 2>&1
 
 # The measured-site fixture requires a finite 3 GiB virtual address limit.
-# AddressSanitizer reserves a much larger shadow, so its PGSS lane verifies
-# the supported no-site chain and native accounting only.
+# AddressSanitizer reserves a much larger shadow, so it only runs the
+# qualified lab and the supported PGSS no-site chain.
+if [ "$sanitizer" != address ]; then
+    printf 'FAIL\n' >"$output/stats-confidence.status"
+    bash "$suite/check_measured_stats.sh" "$output/stats-reference" reference >"$output/stats-reference.log" 2>&1
+    bash "$suite/check_measured_stats.sh" "$output/stats-fixture" fixture >"$output/stats-fixture.log" 2>&1
+    printf 'PASS\n' >"$output/stats-confidence.status"
+fi
 bash "$root/tests/phase7/pgss_probe/check.sh" "$output/pgss" >"$output/pgss.log" 2>&1
 
 if [ "$sanitizer" != none ]; then

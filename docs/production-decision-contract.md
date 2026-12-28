@@ -222,7 +222,24 @@ types and the types the provider transports, keep it, so a plan that passes
 whole rows of a table never shares a region with the same plan over another
 table. Measured costs, cardinality,
 source sizes and cache residency enter the region as numerical ranges.
-Planner statistics must be current.
+Planner statistics must be current. A site's `stats_confident` attestation
+requires evidence independent of cumulative PostgreSQL statistics that binds
+the calibrated data and statistical assumptions to the current plan and
+snapshot. A zero or low modification counter, even when freshly fetched after
+clearing the statistics snapshot, cannot establish that proof. Asynchronous
+publication, counter resets and intervening analysis can leave the counter and
+the statistics consumed by the plan in different epochs. The classifier's
+cumulative observation therefore remains `unknown`.
+
+The reference measured site currently has no independent data/statistics
+binding. For its otherwise eligible requests it reports unproven confidence
+and the benefit gate refuses with `stats_unconfident`, preserving the native
+execution with zero provider scans. A fitted window remains tied to its exact
+build, independent data/statistics evidence and expiry. Changes or unavailable
+evidence invalidate applicability. Refreshing the counters alone cannot renew
+it. Separate functional fixtures may attest their independently verified and
+controlled data context for actual execution tests, using synthetic windows.
+Those fixtures cannot produce a fitted performance calibration.
 
 The current pg_duckdb attestation requires a finite Linux `RLIMIT_AS`, a
 configured DuckDB memory limit, and a site capacity lease. It checks process

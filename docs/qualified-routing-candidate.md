@@ -4,6 +4,12 @@ This page covers the integration candidate following the QIB-06 remediation (PQ-
 remains `v0.1.0-beta.1`, and the [public beta pages](public-beta.md) describe that released build. A push, a pull request, a merge or a release of this
 candidate needs its own approval. Use the exact commit from the Human Review record of the candidate.
 
+PQ-101 corrects the reference site's statistics-confidence gate. Its current
+measured site refuses unproven freshness with `stats_unconfident`. The
+previously accepted measurements identify historical builds and calibration
+contexts. A new measured qualification requires independent data/statistics
+binding and the remaining candidate-level qualification gates.
+
 ## Supported stack
 
 The target stack for qualification uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,

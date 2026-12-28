@@ -16,7 +16,15 @@ off and the reference hook chain in place, `qualified` preserves the native
 plan until the actual execution passes every gate. Each evaluation requires
 matching build identities, configuration, calibration and evidence.
 
-## Supported
+The table below retains the historical qualification boundaries. After
+PQ-101 the reference site requires independent data/statistics applicability
+evidence and reports `stats_unconfident` for an unproven context. The prior
+measurements apply to their exact accepted revisions and settings. Current
+measured qualification requires a new independent data binding and complete
+candidate-level qualification; functional fixture execution is covered
+separately.
+
+## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
 |---|---|---|

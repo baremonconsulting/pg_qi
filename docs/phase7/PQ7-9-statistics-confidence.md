@@ -43,6 +43,15 @@ counters can lag, neither a zero counter nor a recent `ANALYZE` event may be
 promoted to `current` by later gates without an additional freshness
 mechanism.
 
+PQ-101 uses this conservative semantics for both the classifier and the
+qualified site's confidence contract. `unknown` never admits a workload.
+`proven` denotes an independently established applicable data/statistics
+context, which the cumulative observer cannot obtain. The reference measured
+site therefore refuses unproven freshness, including a cached or freshly
+fetched low counter. The separate controlled functional fixture verifies an
+immutable data context and actual provider receipts. Its synthetic proof is
+restricted to functional tests and does not qualify a performance window.
+
 The private `SHOW pg_qi.stats_confidence` record is available under the same
 diagnostic-role and session-identity rules as the other V2 records. Its
 `cid`, `g` and `e` fields identify the same atomic planning event as

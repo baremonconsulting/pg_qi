@@ -23,6 +23,7 @@
 #include "pg_qi/pgduckdb_local_read.h"
 #include "pg_qi/qi_loaded_build_id.h"
 #include "pg_qi/qi_select_route.h"
+#include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
 #include "storage/ipc.h"
 #include "storage/lwlock.h"
@@ -421,7 +422,9 @@ observe(void *lease, const QiSelectCandidate *candidate, const QiBenefitWorkload
     *runtime = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache_uncovered ? 710000 : 990000,
         .concurrent_queries = benefit_veto ? 2 : 1,
-        .stats_confident = !stats_unconfident,
+        /* Synthetic proof supplied by the controlled functional fixture. */
+        .stats_confident = qi_stats_proven_confident(stats_unconfident ?
+            QI_STATS_CONFIDENCE_UNKNOWN : QI_STATS_CONFIDENCE_PROVEN),
         .runtime_identity = runtime_changed ? 2 : 1,
     };
     return true;
@@ -687,7 +690,9 @@ alternate_observe(void *lease, const QiSelectCandidate *candidate, const QiBenef
         return false;
     fixture_identity(&alternate_window, workload);
     *runtime = (QiSelectRuntimeMeasurements) {
-        .cache_resident_ppm = 1000000, .concurrent_queries = 1, .stats_confident = !stats_unconfident,
+        .cache_resident_ppm = 1000000, .concurrent_queries = 1,
+        .stats_confident = qi_stats_proven_confident(stats_unconfident ?
+            QI_STATS_CONFIDENCE_UNKNOWN : QI_STATS_CONFIDENCE_PROVEN),
         .runtime_identity = 1,
     };
     return true;

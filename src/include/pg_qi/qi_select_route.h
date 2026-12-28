@@ -30,6 +30,7 @@ typedef struct QiSelectRuntimeMeasurements
 {
     uint32 cache_resident_ppm;
     uint32 concurrent_queries;
+    /* Independent evidence that this calibration's data and statistics still apply. */
     bool stats_confident;
     /* Site digest of the effective configuration and sampled data context. */
     uint64 runtime_identity;
@@ -50,7 +51,10 @@ typedef enum QiSelectSiteRefusal
  * Site modules register immutable evidence for a deployed build. Reserve
  * samples runtime conditions and obtains capacity before provider planning.
  * Observe supplies locally measured conditions for the candidate workload,
- * including whether the planner statistics are current. The router adds
+ * including independently established applicability of the planner statistics
+ * to the calibrated data. A cached or freshly fetched cumulative modification
+ * count, including zero, is not such evidence. Unknown applicability is false.
+ * The router adds
  * elapsed proposal time and the observed runtime axes after observe
  * returns. Observe runs in a provider callback and release can run during
  * error cleanup. Neither callback can use SQL or throw. A failed reserve

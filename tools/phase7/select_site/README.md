@@ -20,8 +20,11 @@ windows instead. Their latencies are not measurements.
   The site samples OS cache residency with `mincore` for the heap, TOAST
   and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
   foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
-  makes it refuse with `site_storage`. It reports whether planner statistics are current, and it digests the
-  effective settings into the runtime identity. `build_ids.h` binds it to the binaries and a validity
+  makes it refuse with `site_storage`. It requires independent evidence that the calibrated data and planner
+  statistics still apply, and it digests the effective settings into the runtime identity. The reference site
+  has no such independent binding today. It passes `stats_confident=false`, so otherwise eligible requests
+  preserve the native plan with `stats_unconfident` and no provider scans. Updating the cumulative counter or
+  clearing its cache cannot create a proof. `build_ids.h` binds it to the binaries and a validity
   window, and `windows.h` holds the fitted workload windows. Before it samples anything, it refuses with
   `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
   native startup cost, total cost and rows, fetch demand, invocation and output formats. pg_qi itself attaches no
@@ -32,6 +35,14 @@ windows instead. Their latencies are not measurements.
   reuse and reinitialisation of the private instance for each SQL form. No window
   holds the class of pg_duckdb's shared instance, so a read on it keeps the native
   plan (`profile_unknown`).
+
+  The functional `check_measured_stats.sh` covers the actual reference site and a separately bound verified
+  fixture. The fixture build validates its exact data before testing, uses synthetic collecting windows and
+  checks the fixture's relation identity and frozen heap state. Its controlled fixture excludes maintenance
+  or resealing after setup. This allows actual positive provider execution in the functional test and makes
+  ordinary heap changes invalidate the fixture proof. This proof cannot be compiled into fitted windows.
+  The measured `run-all.sh` gates remain unchanged and require independent data/statistics evidence before a
+  new performance calibration can pass. Previous results are historical evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:
   how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign
   test shows at 95 percent confidence that more than half of them did. `margin_evidence.py` holds that rule and the
@@ -108,7 +119,7 @@ windows instead. Their latencies are not measurements.
   were fixed, the owner's decision on the ratio limit, and every revision of the method. Every read's latency is kept
   in `point-read-samples.csv.gz`.
 
-The results cover one workload and one configuration. The literal form runs over the simple query protocol and the
+The historical results cover one workload and one configuration. The literal form runs over the simple query protocol and the
 Bind form as a custom plan, both with text results. The same query through Parse and Bind without parameters, or with
 binary results, has no fitted window, and the site refuses it with `site_scope` before a candidate is planned. So does
 a partial read, through a cursor or through a row limit on Execute. When PostgreSQL switches the prepared statement to

@@ -198,7 +198,12 @@ qi_stats_confidence_observe(const QiNativePlanFeatures *features)
 const char *
 qi_stats_confidence_state_name(QiStatsConfidenceState state)
 {
-    return state == QI_STATS_CONFIDENCE_UNKNOWN ? "unknown" : "invalid";
+    switch (state)
+    {
+        case QI_STATS_CONFIDENCE_UNKNOWN: return "unknown";
+        case QI_STATS_CONFIDENCE_PROVEN: return "proven";
+    }
+    return "invalid";
 }
 
 const char *
@@ -246,6 +251,10 @@ qi_test_stats_confidence_contract(PG_FUNCTION_ARGS)
     QiStatsConfidence result;
     TimestampTz now = INT64CONST(2000000);
     bool ok = true;
+
+    ok = ok && !qi_stats_proven_confident(QI_STATS_CONFIDENCE_UNKNOWN) &&
+        qi_stats_proven_confident(QI_STATS_CONFIDENCE_PROVEN) &&
+        !qi_stats_proven_confident((QiStatsConfidenceState) -1);
 
     MemSet(&features, 0, sizeof(features));
     MemSet(&stats, 0, sizeof(stats));

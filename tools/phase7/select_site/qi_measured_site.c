@@ -22,7 +22,7 @@
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
 #include "pg_qi/qi_select_route.h"
-#include "pgstat.h"
+#include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
 #include "storage/ipc.h"
 #include "storage/lmgr.h"
@@ -38,6 +38,25 @@
 #include "windows.h"
 #include "site_affinity.h"
 #include "site_scope.h"
+
+/*
+ * The functional fixture is a separate synthetic calibration. The reference
+ * measured site has no independent data/statistics seal, so it cannot attest
+ * freshness from its storage observations or the cumulative counters.
+ */
+#ifdef SITE_FUNCTIONAL_FIXTURE
+#ifndef SITE_COLLECTING
+#error "The functional fixture proof cannot be used in a fitted calibration"
+#endif
+#include "site_fixture_stats.h"
+#else
+static QiStatsConfidenceState
+site_relation_confidence(Relation table)
+{
+    (void) table;
+    return QI_STATS_CONFIDENCE_UNKNOWN;
+}
+#endif
 
 PG_MODULE_MAGIC;
 
@@ -147,7 +166,7 @@ finish:
 }
 
 static bool
-measure_relation(Relation table, CacheSample *cache, bool *stats_current);
+measure_relation(Relation table, CacheSample *cache);
 
 /*
  * Samples a relation that the plan holds no lock on, such as an index or a
@@ -168,30 +187,19 @@ measure_related(Oid relid, CacheSample *cache)
         UnlockRelationOid(relid, AccessShareLock);
         return false;
     }
-    valid = relation->rd_rel->relkind == RELKIND_TOASTVALUE ? measure_relation(relation, cache, NULL) :
+    valid = relation->rd_rel->relkind == RELKIND_TOASTVALUE ? measure_relation(relation, cache) :
         measure_file(relation, cache);
     relation_close(relation, AccessShareLock);
     return valid;
 }
 
 static bool
-measure_relation(Relation table, CacheSample *cache, bool *stats_current)
+measure_relation(Relation table, CacheSample *cache)
 {
     List *indexes;
     ListCell *cell;
     Oid toast = table->rd_rel->reltoastrelid;
     bool valid;
-
-    if (stats_current != NULL)
-    {
-        const PgStat_StatTabEntry *stats = pgstat_fetch_stat_tabentry(RelationGetRelid(table));
-
-        /* Missing or stale statistics make the estimates unconfident, not the site unavailable. */
-        if (stats == NULL || (stats->last_analyze_time == 0 && stats->last_autoanalyze_time == 0) ||
-            stats->live_tuples < 0 || stats->mod_since_analyze < 0 ||
-            stats->mod_since_analyze > Max(1, stats->live_tuples / 100))
-            *stats_current = false;
-    }
 
     if (!RELKIND_HAS_STORAGE(table->rd_rel->relkind) || !measure_file(table, cache))
         return false;
@@ -292,7 +300,8 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     ListCell *cell;
     int connected;
     uint32 available = 0;
-    bool stats_current = true;
+    bool stats_confident = true;
+    bool observed_relation = false;
     static const char *const settings[] = {
         "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
         "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
@@ -343,7 +352,10 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         relation = RelationIdGetRelation(entry->relid);
         if (!RelationIsValid(relation))
             return NULL;
-        sampled = measure_relation(relation, &cache, &stats_current);
+        observed_relation = true;
+        stats_confident = stats_confident &&
+            qi_stats_proven_confident(site_relation_confidence(relation));
+        sampled = measure_relation(relation, &cache);
         RelationClose(relation);
         if (!sampled)
             return NULL;
@@ -362,7 +374,7 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     capacity.observed = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache.minimum_residency,
         .concurrent_queries = connected,
-        .stats_confident = stats_current,
+        .stats_confident = observed_relation && stats_confident,
         .runtime_identity = cache.identity,
     };
     *refusal = QI_SELECT_SITE_CAPACITY;
