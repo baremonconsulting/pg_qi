@@ -353,8 +353,14 @@ with connect(directory / "socket") as wire:
     rows, _ = timed(wire, "FETCH 1 FROM gate")
     assert rows == reference, rows
     facts, workload = decision(wire)
-    assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"]) == (
-        "postgresql", "site_scope", "cursor", "0"), facts
+    monitor_track = os.getenv("PGQI_MONITOR_TRACK", "")
+    if monitor_track:
+        assert one_value(wire, "SHOW pg_stat_statements.track").decode() == monitor_track
+    # PGSS processes DECLARE as a nested utility. With track=top it supplies
+    # no per-query timer for this cursor, so the router refuses before the site.
+    reason = "capture" if monitor_track == "top" else "site_scope"
+    assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"],
+            facts["provider_scans"]) == ("postgresql", reason, "cursor", "0", "0"), facts
     assert not workload, facts
     query(wire, "COMMIT")
     report["partial_cursor"] = facts

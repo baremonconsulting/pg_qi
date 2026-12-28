@@ -47,7 +47,7 @@ The [beta quickstart](docs/public-beta.md) verifies the released source archive,
 
 For the integrated post-beta.1 candidate, the [claim-boundary matrix](docs/qualified-claim-boundary.md) lists the qualification conditions, native refusal reasons and limits of the evaluation.
 
-The stock pg_duckdb release lacks the qualified provider interface, so pg_qi retains the PostgreSQL plan and reports `reason=provider`. The reference setup preloads the patched provider, the calibrated site module and then pg_qi. An additional planner or path hook, such as a preloaded `pg_stat_statements`, keeps the query native. [Provider patch series](providers/pg_duckdb/README.md) · [Qualification preconditions](docs/production-decision-contract.md#preconditions) · [Measured site](tools/phase7/select_site/README.md)
+The stock pg_duckdb release lacks the qualified provider interface, so pg_qi retains the PostgreSQL plan and reports `reason=provider`. The reference setup preloads the patched provider, the calibrated site module and then pg_qi. The monitored pilot permits stock PostgreSQL 18.7 `pg_stat_statements` as the outermost hook, with its own build-bound calibration for the exact monitoring profile. Other planner or path hooks keep the query native. [Provider patch series](providers/pg_duckdb/README.md) · [Qualification preconditions](docs/production-decision-contract.md#preconditions) · [Measured site](tools/phase7/select_site/README.md)
 
 Use `SELECT qi.version()` for the installed SQL extension version (`0.0.1`). The release tag, source SHA and archive checksums identify the public beta build. [Release notes](docs/public-beta-release-notes.md)
 

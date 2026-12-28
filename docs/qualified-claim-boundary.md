@@ -5,7 +5,8 @@ technical evaluation. Its reference source is
 [`6d5a36a`](https://github.com/baremonconsulting/pg_qi/commit/6d5a36aaf3793541760fb1c7703b808f98fc8649).
 The public [Qualified beta run](https://github.com/baremonconsulting/pg_qi/actions/runs/50811505163)
 and [compatibility CI run](https://github.com/baremonconsulting/pg_qi/actions/runs/50811505323)
-identify the checks at that revision. The published `v0.1.0-beta.1` uses
+identify the checks at that revision. Those runs predate the separate monitored pilot and calibration ABI version 11.
+The published `v0.1.0-beta.1` uses
 pg_duckdb 1.2.2. Its archive, measurements and release evidence are recorded
 in the [public beta evidence](public-beta-evidence.md).
 
@@ -20,7 +21,8 @@ matching build identities, configuration, calibration and evidence.
 | Area | Qualified evaluation scope | Contract or evidence |
 |---|---|---|
 | Stack | Linux x86_64, PostgreSQL 18.7 with assertions, pg_duckdb 1.2.3 with the pinned 48-patch series, and official DuckDB 2.0.1. The reference environment is Ubuntu 24.04 with GCC 13 and Clang 18. Match the exact build manifest. | [Supported stack](qualified-routing-candidate.md#supported-stack), [dependency pins](../deps/pg_duckdb.env) |
-| Calibration | The measured site uses schema `pg_qi.select_site.v4` and calibration version 10, bound to the exact binaries, provider attestation, settings and CPU affinity. It expires after 12 hours. Fit, validate and confirm on separate pairs. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Calibration | The measured site uses schema `pg_qi.select_site.v4` and calibration version 11, bound to the exact binaries, provider attestation, settings and CPU affinity. It expires after 12 hours. Fit, validate and confirm on separate pairs. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Monitored hook chain | Stock PostgreSQL 18.7 `pg_stat_statements` outermost, with the exact loaded provider, measured site and pg_qi; a separate calibration for each tested `track` and `track_planning` profile. The previous unmonitored evidence remains bound to its revisions and settings. | [Monitoring contract](production-decision-contract.md#monitored-hook-chain) |
 | Workload and plan | The synthetic comparison heap and its seven `count(DISTINCT ...)` aggregates, with a matching native and provider plan shape and all measured axes inside one confirmed window. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Protocol and plan type | Simple query protocol with the literal predicate, or extended query protocol with a typed Bind and a custom plan. Each execution is decided again. | [Measured site](../tools/phase7/select_site/README.md), [prepared plans](production-decision-contract.md#prepared-and-generic-plans) |
 | Result and delivery | Text-format results, materialised delivery and a complete read of the calibrated single-row result. | [Measured site](../tools/phase7/select_site/README.md) |
@@ -42,11 +44,12 @@ defines the complete versioned reason codes and the form of each record.
 | Read-write transaction block | `context` | [Preconditions](production-decision-contract.md#preconditions) |
 | SERIALIZABLE transaction | `context` | [Preconditions](production-decision-contract.md#preconditions) |
 | Standby server | `context` | [Preconditions](production-decision-contract.md#preconditions) |
-| Additional planner or path hook, including `pg_stat_statements` | `provider` when loaded before pg_duckdb or between pg_duckdb and pg_qi, `capture` when loaded after pg_qi. These can appear in `not_observed` receipts. | [Preconditions](production-decision-contract.md#preconditions) |
+| Unrecognised planner or path hook, or an unsupported monitoring order or profile | `provider`, `capture` or `uncalibrated`, according to the first failed gate. These can appear in `not_observed` receipts. | [Preconditions](production-decision-contract.md#preconditions) |
+| Nested statement untracked by pg_stat_statements under `track=top` | No timed monitoring context; native execution. | [Monitoring contract](production-decision-contract.md#monitored-hook-chain) |
 | Stock pg_duckdb without the qualified provider interface | `provider` | [Preconditions](production-decision-contract.md#preconditions), [README](../README.md#evaluate-the-full-qualified-stack) |
 | Generic plan of the calibrated Bind query | `not_observed;reason=uncalibrated` because its native estimates fall outside every fitted window. | [Measured site](../tools/phase7/select_site/README.md), [prepared plans](production-decision-contract.md#prepared-and-generic-plans) |
 | Binary output | `site_scope` | [Measured site](../tools/phase7/select_site/README.md) |
-| Partial read through a forward-only cursor or an Execute row limit | `site_scope` | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
+| Partial read through a forward-only cursor or an Execute row limit | `site_scope`; a cursor declared under `pg_stat_statements.track=top` has no per-query timer and refuses earlier with `capture`. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Connected-client count at least the number of CPUs in the backend affinity mask, or an unavailable or empty affinity mask | `capacity` before provider preparation, with zero provider proposals and scans. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Site capacity slot already held | `capacity` | [Measured site](../tools/phase7/select_site/README.md) |
 | Two or three connected sessions with spare CPUs, or the cooler cache control | `profile_unknown` when the provider candidate reaches the benefit gate. | [Measured site](../tools/phase7/select_site/README.md) |

@@ -324,10 +324,10 @@ on other pairs, so they alone do not show that the margin holds.
 `qualified` routing delegates only when all of the following hold. Otherwise
 every SELECT keeps its native plan, and the receipt names the cause.
 
-- `pg_qi` owns the outermost planner hook, so it is loaded after every other
-  library that installs one. Otherwise it captures no carrier, and every
-  SELECT reports `not_observed;reason=capture`, unless a current provider
-  attests native plans: such a provider is still asked, without a carrier.
+- The unmonitored chain has `pg_qi` as its outermost planner hook. Otherwise
+  it captures no carrier unless the [monitored hook chain](#monitored-hook-chain)
+  is proved. In the unmonitored chain a current provider that attests native
+  plans can still be asked without a carrier.
 - A current provider is registered. A provider is current when its interface
   version, size and PostgreSQL version match, it names its builds and
   attestation, and it accepts the planner that `pg_qi` calls. The pg_duckdb
@@ -335,11 +335,11 @@ every SELECT keeps its native plan, and the receipt names the cause.
   `standard_planner` directly, and only when no library has set a
   relation-path, join-path, join-search or upper-path hook (on PostgreSQL 19
   also a planner setup, planner shutdown or join-path setup hook). Without a
-  current provider every SELECT reports `not_observed;reason=provider`. Any
-  other library that installs one of these hooks, such as pg_stat_statements,
-  therefore keeps every SELECT native: loaded before pg_duckdb or between
-  pg_duckdb and `pg_qi` it gives `reason=provider`, and loaded after `pg_qi`
-  it gives `reason=capture`.
+  current provider every SELECT reports `not_observed;reason=provider`. An
+  unrecognised hook in the chain keeps the SELECT native. The observed refusal
+  can be `provider` or `capture`, depending on its origin and order. The
+  monitored exception is limited to the exact chain below; path hooks remain
+  subject to the provider's existing compatibility check.
 - When site calibrations are registered, a window of one of them admits the
   native plan's startup cost, total cost and row estimate. These are the
   workload axes known when the plan is made. Otherwise the planner attaches
@@ -350,8 +350,10 @@ every SELECT keeps its native plan, and the receipt names the cause.
   providers' identities, the check itself, and at `ExecutorStart` a walk of
   the plan state, the check again and the receipt.
 - A site calibration matches the exact PostgreSQL, `pg_qi`, provider and
-  engine builds and the provider's attestation. Otherwise the reason is
-  `calibration`.
+  engine builds and the provider's attestation, and for monitored routing,
+  the loaded `pg_stat_statements` build and effective monitoring profile.
+  Otherwise the reason is `calibration` when that gate is reached; a site
+  with no compatible cost window can refuse earlier as `uncalibrated`.
 - pg_duckdb refuses with `reason=context` when:
   - the pg_duckdb extension is not created in the database, or the current
     role lacks the privileges of `duckdb.postgres_role`, which is the
@@ -376,6 +378,71 @@ every SELECT keeps its native plan, and the receipt names the cause.
   - it would start its own instance, and `duckdb.max_memory` is not positive.
 - pg_duckdb also needs a finite `RLIMIT_AS`, without which it refuses with
   `reason=resource`.
+
+### Monitored hook chain
+
+The monitored pilot targets the stock `pg_stat_statements` from PostgreSQL
+18.7 on the qualified Linux x86_64 stack. It uses the same provider ABI and
+all existing eligibility, semantic, transport, resource and measured-benefit
+gates. Configure the exact preload order:
+
+```text
+pg_duckdb,/path/to/qi_measured_site,pg_qi,pg_stat_statements
+```
+
+The measured site must be built for the actual monitor binary and settings,
+with calibration version 11. Omitting the site leaves the chain native. The
+following table gives the outer-to-inner call order for each hook in the
+reference chain, before the stock PostgreSQL implementation.
+
+| Hook | Owners in call order |
+|---|---|
+| Planner | pg_stat_statements, pg_qi, pg_duckdb |
+| Post-parse analysis | pg_stat_statements, pg_duckdb |
+| ExecutorStart and ExecutorFinish | pg_stat_statements, pg_qi, pg_duckdb |
+| ExecutorRun and ExecutorEnd | pg_stat_statements, pg_qi |
+| ProcessUtility | pg_stat_statements, pg_qi, pg_duckdb |
+| Shared-memory request | pg_stat_statements, measured site |
+| Shared-memory startup | pg_stat_statements, pg_qi's monitor-chain verifier, measured site |
+| ExplainOneQuery and emit_log | pg_duckdb |
+
+At preload the router verifies the provider and site's hook origins and
+registered callbacks using their loaded ELF images. In the postmaster's
+shared-memory startup it captures the final monitoring hook vector and
+monitor ELF build ID. The verifier resolves the typed GUC variables owned by
+that same loaded monitor image. Every later admission checks the hook vector,
+the calibrated monitor ID and the current values of those variables, including
+changes made by transaction-local settings or configuration reload. Loading the monitor before or between the
+inner modules, using an additional or changed hook, changing the calibrated
+profile, or failing the monitor identity check leaves the native plan.
+Other PostgreSQL versions use the original unmonitored routing contract.
+
+The supported monitor settings are `compute_query_id=on`,
+`pg_stat_statements.track_utility=on`, `pg_stat_statements.max=5000` and
+`pg_stat_statements.save=on`. Calibrate each pair of
+`pg_stat_statements.track=top|all` and `pg_stat_statements.track_planning=on|off`
+separately. Keep that pair and these settings stable from planning through
+ExecutorEnd of the portal. A cached carrier retains its original profile and
+query ID. A changed context before delegation refuses; a changed context
+after an irrevocable delegation cannot switch to the native executor.
+
+The original analysed query ID must be nonzero and equal the original native
+PlannedStmt query ID. PostgreSQL's own monitor owns its per-query timer and
+stores the entry at ExecutorEnd. The router checks that timer before the
+provider can run, and the outer pg_stat_statements ExecutorEnd records the
+same original query ID, one call per completed execution, and the execution
+time including provider work. The monitor retains its ordinary planning,
+nested, utility and error-accounting semantics. Nested execution untracked
+under `track=top` cannot delegate through this chain, including a cursor
+started within DECLARE. The reference measured
+windows cover the client literal and typed custom Bind, with materialised
+text results; nested execution, generic plans or other contexts need their
+own applicable proof and calibration.
+
+The functional attribution and refusal checks are in
+[`tests/phase7/pgss_probe`](../tests/phase7/pgss_probe/).
+Run the [measured site sequence](../tools/phase7/select_site/README.md) for
+each monitoring profile before making a benefit claim.
 
 ### Receipt fields and reason codes
 
@@ -432,9 +499,10 @@ A class without a calibrated window keeps the native plan
 evidence. The `plan` fingerprint continues to identify the inspected
 candidate.
 
-Calibration version 10 adds each window's held-out pairs. A site built for an
-earlier version is not used, and its reads keep the native plan with
-`reason=calibration`.
+Calibration version 11 adds the monitor build identity and profile to
+version 10's held-out pair evidence. A site built for an earlier version
+cannot authorise a delegation. A version 11 unmonitored site declares no
+monitor and a null monitor build ID.
 
 The `reason` of a decision record is one of:
 

@@ -46,6 +46,24 @@ windows instead. Their latencies are not measurements.
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
   The beta verifier reads the pair from the installed build manifest and checks
   their versions before preparing the site.
+- For the monitored pilot, use `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT top off`
+  (or `top on`, `all off`, `all on`) and run that attempt's `run-all.sh`.
+  The prefix must contain the stock PostgreSQL 18.7 pg_stat_statements binary
+  from the same PostgreSQL build. Each attempt binds the loaded monitor ELF
+  build ID and the selected profile, preloads pg_stat_statements after
+  pg_qi, records the exact monitor checksum, and measures with
+  `compute_query_id=on`, `track_utility=on`, `max=5000` and `save=on`.
+  Keep these settings in every measurement phase. The fit, validation,
+  independent confirmation and workload/capacity gates remain the same.
+  `check-pgss.sh` verifies client query ID, calls and planning counts, row
+  parity and the inclusion of actual DuckDB work in pg_stat_statements
+  execution time on the fitted site. The profile's nested accounting and
+  native refusals are also checked, along with cancellation after an observed
+  provider scan, rollback, released capacity and a successful subsequent
+  delegation. The standalone
+  [PGSS fixture](../../../tests/phase7/pgss_probe/check.sh) exercises the
+  supported and unsupported hook vectors with synthetic windows.
+  [Monitoring contract](../../../docs/production-decision-contract.md#monitored-hook-chain).
 - Every measured lane records the stage report of its run (`pg_qi.select_stage_timings`). The fit and the
   confirmation check that each report belongs to its run and lies inside the client's completion time, and they
   report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema

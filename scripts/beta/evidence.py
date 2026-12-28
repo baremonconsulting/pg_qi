@@ -103,6 +103,8 @@ def collect(args):
     if states["sanitizer"] == "PASS":
         coverage = settings(qualification / "sanitizer-coverage.txt")
         expected = dict.fromkeys(COMPONENTS, args.sanitizer)
+        if "pg_stat_statements.so_elf_build_id" in manifest:
+            expected["pg_stat_statements"] = args.sanitizer
         if args.sanitizer == "undefined":
             expected["duckdb"] = "prebuilt"
         if args.sanitizer == "none" or coverage != expected:
@@ -133,6 +135,12 @@ def collect(args):
                                            "sanitizer-coverage.txt"))
     for suite in ("carrier", "provider", "qualified"):
         retain(qualification / suite, suite, ("suite.status", "exit.txt"))
+    pgss = qualification / "pgss"
+    if pgss.is_dir():
+        paths = {path for pattern in ("**/*.json", "**/binaries.sha256",
+                                      "**/build_ids.h", "*-postmaster.log")
+                 for path in pgss.glob(pattern)}
+        retain(pgss, "pgss", ("result.txt", *(str(path.relative_to(pgss)) for path in sorted(paths))))
     measured_path = qualification / "measurement-directory.txt"
     if measured_path.is_file():
         measured = Path(measured_path.read_text().strip()).resolve()
@@ -198,6 +206,28 @@ def check_release(args):
                 raise ValueError(f"{mode} checksum mismatch for {relative}")
         build, qualification = index.parent / "build", index.parent / "qualification"
         manifest = settings(build / "manifest.txt")
+        if "pg_stat_statements.so_elf_build_id" in manifest:
+            pgss_required = {"pgss/binaries.sha256", "pgss/result.txt"}
+            if mode != "none" and record["instrumentation"].get("pg_stat_statements") != mode:
+                raise ValueError(f"{mode} has no PGSS sanitizer coverage")
+            if mode == "address":
+                pgss_required.update(("pgss/asan.json", "pgss/asan-postmaster.log"))
+            else:
+                for track in ("top", "all"):
+                    for planning in ("off", "on"):
+                        profile = f"{track}-{planning}"
+                        pgss_required.update(f"pgss/{profile}/{name}" for name in
+                                             ("attribution.json", "controls.json", "build_ids.h", "binaries.sha256"))
+                        pgss_required.add(f"pgss/{profile}-postmaster.log")
+                pgss_required.update(f"pgss/{scenario}.json" for scenario in
+                                     ("before-provider", "before-router", "after-provider",
+                                      "unknown-inner", "unknown-outer", "wrong-build"))
+            if not pgss_required.issubset(record["files"]):
+                raise ValueError(f"{mode} is missing the PGSS fixture evidence")
+            result = (index.parent / "pgss/result.txt").read_text().strip()
+            expected = "PGSS native accounting PASS" if mode == "address" else "PGSS fixture PASS"
+            if not result.startswith(expected + " "):
+                raise ValueError(f"{mode} has no passing PGSS fixture result")
         if (record["status"] != gate_states(build, qualification)
                 or record["pins"] != {key: manifest[key] for key in PINS}
                 or (manifest["pg_qi_revision"], manifest["sanitizer"]) != (args.revision, mode)

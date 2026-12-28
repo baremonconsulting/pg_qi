@@ -38,6 +38,8 @@
 #include "pg_qi/qi_classify.h"
 #include "pg_qi/qi_diag.h"
 #include "pg_qi/qi_reenter.h"
+#else
+#include "pg_qi/qi_pgss_context.h"
 #endif
 #include "portability/instr_time.h"
 #include "storage/ipc.h"
@@ -154,8 +156,12 @@ QI_PLANNER_PROTO(pg_qi_plan_qualified)
 {
     List *candidate = NIL;
     PlannedStmt *plan;
+    QiSelectMonitorProfile monitor = qi_pgss_profile();
+    bool monitored = qi_pgss_verified(monitor);
+    uint64 query_id = monitored ? (uint64) parse->queryId : 0;
 
-    if (pg_qi_enabled && planner_hook == pg_qi_planner &&
+    if (pg_qi_enabled && monitor != QI_MONITOR_UNSUPPORTED &&
+        (planner_hook == pg_qi_planner || monitored) &&
         !qi_select_route_inside_engine())
     {
         bool client_carrier = pg_qi_shadow_planner_depth == 1 &&
@@ -172,13 +178,17 @@ QI_PLANNER_PROTO(pg_qi_plan_qualified)
                            cursor_options, bound_params, QI_CURRENT_EXPLAIN_STATE);
 
     /* A plan owned by another engine keeps no qualified carrier. */
-    if (candidate != NIL && qi_select_route_planned_engine(plan) == NULL)
+    if (candidate != NIL && plan != NULL && qi_select_route_planned_engine(plan) == NULL &&
+        (!monitored || (query_id != 0 && (uint64) parse->queryId == query_id &&
+                       (uint64) plan->queryId == query_id)))
         qi_select_route_attach(candidate, plan);
 
     /* A completed client plan is distinct from a portal execution receipt. */
     if (pg_qi_qualified_plan_id < INT_MAX &&
-        qi_context_proven_for_routing(planner_hook == pg_qi_planner,
-                                      pg_qi_shadow_planner_depth, query_string))
+        (qi_context_proven_for_routing(planner_hook == pg_qi_planner,
+                                       pg_qi_shadow_planner_depth, query_string) ||
+         (monitored && qi_pgss_profile() == monitor &&
+          qi_context_client_plan(pg_qi_shadow_planner_depth, query_string))))
         pg_qi_qualified_plan_id++;
     return plan;
 }
@@ -595,6 +605,7 @@ _PG_init(void)
     qi_preflight_force_execution();
 #else
     qi_select_route_init(planner_hook);
+    qi_pgss_init();
 #endif
     pg_qi_preloaded = true;
     previous_planner_hook = planner_hook;
@@ -609,6 +620,9 @@ void
 _PG_fini(void)
 {
     qi_context_fini_hooks();
+#if !PG_QI_TESTING
+    qi_pgss_fini();
+#endif
     if (planner_hook == pg_qi_planner)
         planner_hook = previous_planner_hook;
 }

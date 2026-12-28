@@ -297,6 +297,12 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
         "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
     };
+#ifdef SITE_PGSS_BUILD
+    static const char *const monitor_settings[] = {
+        "compute_query_id", "pg_stat_statements.track", "pg_stat_statements.track_planning",
+        "pg_stat_statements.track_utility", "pg_stat_statements.max", "pg_stat_statements.save"
+    };
+#endif
 
     *refusal = QI_SELECT_SITE_CAPACITY;
     if (capacity.held)
@@ -349,6 +355,10 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
      */
     for (int i = 0; i < lengthof(settings); ++i)
         cache.identity = identity_setting(cache.identity, settings[i]);
+#ifdef SITE_PGSS_BUILD
+    for (int i = 0; i < lengthof(monitor_settings); ++i)
+        cache.identity = identity_setting(cache.identity, monitor_settings[i]);
+#endif
     capacity.observed = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache.minimum_residency,
         .concurrent_queries = connected,
@@ -430,6 +440,10 @@ _PG_init(void)
         .windows = site_windows,
         .window_count = lengthof(site_windows),
         .release = release,
+#ifdef SITE_PGSS_BUILD
+        .pgss_build = SITE_PGSS_BUILD,
+        .monitor_profile = SITE_MONITOR_PROFILE,
+#endif
     };
     void **registry = find_rendezvous_variable(QI_SELECT_CALIBRATIONS_SLOT);
 

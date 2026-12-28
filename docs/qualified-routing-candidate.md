@@ -1,6 +1,6 @@
 # Operate the remediated qualified-routing candidate
 
-This page covers the integration candidate for the QIB-06 remediation (PQ-83 to PQ-92). The published beta
+This page covers the integration candidate following the QIB-06 remediation (PQ-83 to PQ-92) and the monitored pilot (PQ-79). The published beta
 remains `v0.1.0-beta.1`, and the [public beta pages](public-beta.md) describe that released build. A push, a pull request, a merge or a release of this
 candidate needs its own approval. Use the exact commit from the Human Review record of the candidate.
 
@@ -13,8 +13,7 @@ qualification evidence and build-bound calibration. The reference environment is
 and Clang 18. The build manifest records the exact revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
 
 The measured site must be built and calibrated on those exact binaries. Its calibration uses schema
-`pg_qi.select_site.v4` and calibration version 10. A site built for an earlier calibration version keeps every read
-in PostgreSQL with reason `calibration`. The CI compiles pg_qi and runs the regression, integration and routing
+`pg_qi.select_site.v4` and calibration version 11. A site built for an earlier calibration version cannot authorise delegation. The CI compiles pg_qi and runs the regression, integration and routing
 suites on PostgreSQL 16, 17, 18 and 19 with stock pg_duckdb. Those runs check native behaviour and fail-closed
 routing. They do not qualify delegation on those majors. [Measured site](../tools/phase7/select_site/README.md)
 
@@ -45,13 +44,16 @@ receipt records the reason.
   - Set `duckdb.threads = 1` and `duckdb.async_threads = 0`.
   - Allow at most 512 MB of DuckDB temporary files.
   - Keep external access and extension autoloading off.
+- **Monitoring.** The monitored profile uses the exact outermost stock PostgreSQL 18.7 `pg_stat_statements`
+  chain, with independent build-bound calibrations for `track=top/all` and `track_planning=on/off`.
+  [Hook and settings contract](production-decision-contract.md#monitored-hook-chain).
 - **Benefit margin.** A window is accepted only when the validated provider latency beats the native one by at least
   30 ms plus 5 %, for both first-row and completion time. The held-out pairs must confirm the same saving.
 - **Calibration lifetime.** A calibration is valid for 12 hours after the measured sequence prepares it. After that,
   reads stay native until the site is measured again.
 - **Excluded contexts.** These stay native:
   - read-write transactions, SERIALIZABLE and standbys;
-  - other planner or path hooks, such as `pg_stat_statements`.
+  - unrecognised planner or path hooks, including every monitoring chain outside the exact monitored pilot.
 
 `off` is the default. `shadow` records the decision and keeps one native downstream plan. `qualified` delegates only
 with valid evidence for the exact binaries. Missing, stale or incompatible evidence keeps the read native.

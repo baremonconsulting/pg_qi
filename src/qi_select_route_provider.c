@@ -11,6 +11,7 @@
 #include "nodes/extensible.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/value.h"
+#include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "utils/memutils.h"
@@ -228,10 +229,15 @@ qi_select_route_capture(Query *parse, bool planning_with_params, bool nested)
 {
     const QiSelectProvider *provider;
     List *providers = NIL;
+    List *captured;
     bool carrier_supported = !nested;
+    QiSelectMonitorProfile monitor = qi_pgss_profile();
 
-    if (qi_select_provider_depth != 0 || parse == NULL || parse->commandType != CMD_SELECT || parse->hasModifyingCTE ||
+    if (monitor == QI_MONITOR_UNSUPPORTED || qi_select_provider_depth != 0 ||
+        parse == NULL || parse->commandType != CMD_SELECT || parse->hasModifyingCTE ||
         parse->rowMarks != NIL)
+        return NIL;
+    if (qi_pgss_verified(monitor) && parse->queryId == 0)
         return NIL;
     /* PL/pgSQL evaluates such a nested query as a simple expression and needs its Result root. */
     if (nested && parse->rtable == NIL)
@@ -242,7 +248,7 @@ qi_select_route_capture(Query *parse, bool planning_with_params, bool nested)
     {
         if (provider->size < offsetof(QiSelectProvider, postgres_version))
             break;
-        if (qi_select_provider_current(provider))
+        if (qi_select_provider_current(provider) && qi_pgss_provider_matches(provider))
         {
             if (nested && provider->nested_carrier != NULL && provider->nested_carrier(parse))
                 carrier_supported = true;
@@ -255,7 +261,10 @@ qi_select_route_capture(Query *parse, bool planning_with_params, bool nested)
     }
     if (!carrier_supported || providers == NIL)
         return NIL;
-    return list_make3(copyObject(parse), providers, makeBoolean(planning_with_params));
+    captured = list_make3(copyObject(parse), providers, makeBoolean(planning_with_params));
+    if (qi_pgss_verified(monitor))
+        captured = lappend(captured, makeInteger(monitor));
+    return captured;
 }
 
 void
@@ -266,6 +275,9 @@ qi_select_route_attach(List *captured, PlannedStmt *native)
 
     if (captured == NIL || native == NULL || native->commandType != CMD_SELECT ||
         native->planTree == NULL)
+        return;
+    if (!qi_pgss_plan_matches(qi_pgss_carrier_profile(captured),
+                              linitial_node(Query, captured), native))
         return;
     /*
      * A plan outside every calibrated window could only end in profile_unknown,
@@ -468,7 +480,7 @@ qi_select_rewind(CustomScanState *state)
     bool rewound = false;
 
     CHECK_FOR_INTERRUPTS();
-    if (execution->rewindable && execution->cursor != NULL)
+    if (execution->rewindable && execution->cursor != NULL && qi_pgss_execution_matches(execution))
     {
         qi_select_provider_depth++;
         PG_TRY();

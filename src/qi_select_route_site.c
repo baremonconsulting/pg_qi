@@ -11,6 +11,7 @@
 #include "fmgr.h"
 #include "nodes/nodeFuncs.h"
 #include "pg_qi/qi_loaded_build_id.h"
+#include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "portability/instr_time.h"
 #include "utils/lsyscache.h"
@@ -64,7 +65,7 @@ qi_select_calibration_matches(const QiSelectCalibration *site, const QiSelectPro
         strcmp(site->provider_build, provider->build) == 0 &&
         strcmp(site->engine_build, provider->engine_build) == 0 &&
         strcmp(site->attestation, provider->attestation) == 0 &&
-        qi_select_calibration_current(site);
+        qi_select_calibration_current(site) && qi_pgss_calibration_matches(site);
 }
 
 /*
@@ -93,6 +94,8 @@ qi_select_calibrated_native(const Plan *plan)
         if (site->version != QI_SELECT_CALIBRATION_VERSION || site->size != sizeof(*site))
             continue;
         registered = true;
+        if (!qi_pgss_calibration_matches(site))
+            continue;
         for (unsigned int i = 0; site->windows != NULL && i < site->window_count; i++)
         {
             const QiBenefitWindow *window = &site->windows[i];

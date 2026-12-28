@@ -39,7 +39,7 @@ mkdir -p "$build_dir"
     make install
 )
 if [ -n "$sanitizer_flags" ] || [ "${PG_SOURCE_WITH_CONTRIB:-0}" = 1 ]; then
-    for module in file_fdw auto_explain; do
+    for module in file_fdw auto_explain pg_stat_statements; do
         make -C "$source_dir/contrib/$module" USE_PGXS=1 \
             PG_CONFIG="$prefix/bin/pg_config" -j2
         make -C "$source_dir/contrib/$module" USE_PGXS=1 \

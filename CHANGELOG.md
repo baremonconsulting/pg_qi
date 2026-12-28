@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Support the exact PostgreSQL 18.7 pg_stat_statements hook chain for the
+  monitored pilot, with query ID and call accounting through the original
+  PostgreSQL executor hooks, calibration version 11 and separately measured
+  monitoring profiles. Unrecognised chains keep the native plan.
+
 - Record exact source archives and per-gate evidence for beta qualification.
 - Require every planned lane in the measured site's confirmation report.
 - Restore complete ASan explain-guard coverage with the pg_duckdb 1.2.3

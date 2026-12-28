@@ -17,6 +17,7 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/value.h"
 #include "optimizer/optimizer.h"
+#include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
@@ -305,6 +306,9 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
         (candidate->delivery != QI_SELECT_MATERIALIZED && candidate->delivery != QI_SELECT_STREAMING))
         return false;
 
+    execution->reason = "capture";
+    if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(execution->calibration))
+        return false;
     execution->reason = "calibration";
     if (!qi_select_calibration_current(execution->calibration))
         return false;
@@ -374,6 +378,12 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
         execution->benefit = QI_GATE_UNKNOWN;
         return false;
     }
+    if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(execution->calibration))
+    {
+        execution->reason = "capture";
+        execution->benefit = QI_GATE_UNKNOWN;
+        return false;
+    }
     proposal->approved = decision.recommendation == QI_V2_WOULD_DELEGATE;
     if (proposal->approved)
     {
@@ -417,6 +427,11 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     execution->receipt = (QiSelectProviderReceipt) {0};
     execution->calibration = site;
 
+    if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(site))
+    {
+        execution->reason = "capture";
+        return;
+    }
     execution->attempts++;
     execution->reason = "capacity";
     INSTR_TIME_SET_CURRENT(proposal.started);
@@ -424,6 +439,13 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     if (execution->lease == NULL)
     {
         execution->reason = qi_select_site_refusal_name(refusal);
+        qi_select_audit_proposal(execution);
+        return;
+    }
+    if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(site))
+    {
+        execution->reason = "capture";
+        qi_select_release(execution);
         qi_select_audit_proposal(execution);
         return;
     }
@@ -442,6 +464,16 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
         (!completion_refusal && !execution->receipt.committed && execution->receipt.initialized_scans != 0))
         elog(ERROR, "SELECT provider %s did not honor the decision", provider->name);
 
+    if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(site))
+    {
+        if (execution->receipt.committed)
+            ereport(ERROR, (errcode(ERRCODE_INVALID_CURSOR_STATE),
+                            errmsg("SELECT provider monitor context changed")));
+        execution->reason = "capture";
+        qi_select_release(execution);
+        qi_select_audit_proposal(execution);
+        return;
+    }
     if (execution->cursor != NULL)
         execution->reason = "selected";
     else
@@ -743,6 +775,11 @@ qi_select_choose(QiSelectExecution *execution, const QiSelectRequest *request)
 
     execution->reason = "context";
     execution->benefit = QI_GATE_NOT_EVALUATED;
+    if (!qi_pgss_execution_matches(execution))
+    {
+        execution->reason = "capture";
+        return;
+    }
     /*
      * WHERE CURRENT OF needs the current relation and tuple of a scan node.
      * The installed provider state exposes neither, whatever a provider
@@ -785,7 +822,8 @@ qi_select_choose(QiSelectExecution *execution, const QiSelectRequest *request)
         {
             if (provider->size < offsetof(QiSelectProvider, postgres_version))
                 break;
-            if (!qi_select_provider_current(provider) || !qi_select_planner_attested(execution, provider))
+            if (!qi_select_provider_current(provider) || !qi_pgss_provider_matches(provider) ||
+                !qi_select_planner_attested(execution, provider))
                 continue;
             qi_select_calibrated_proposals(execution, request, provider, proposal_memory);
             if (execution->cursor != NULL || qi_select_completion_refusal(execution->receipt.refusal))

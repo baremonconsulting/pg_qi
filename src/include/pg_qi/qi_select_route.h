@@ -13,7 +13,18 @@
 #include "utils/portal.h"
 
 #define QI_SELECT_CALIBRATIONS_SLOT "pg_qi.select_calibrations.8"
-#define QI_SELECT_CALIBRATION_VERSION 10U
+#define QI_SELECT_CALIBRATION_VERSION 11U
+
+/* A monitored calibration is bound to one exact pg_stat_statements profile. */
+typedef enum QiSelectMonitorProfile
+{
+    QI_MONITOR_NONE,
+    QI_MONITOR_UNSUPPORTED,
+    QI_MONITOR_PGSS_TOP_OFF,
+    QI_MONITOR_PGSS_TOP_ON,
+    QI_MONITOR_PGSS_ALL_OFF,
+    QI_MONITOR_PGSS_ALL_ON
+} QiSelectMonitorProfile;
 
 typedef struct QiSelectRuntimeMeasurements
 {
@@ -71,6 +82,8 @@ typedef struct QiSelectCalibration
     const QiBenefitWindow *windows;
     unsigned int window_count;
     void (*release)(void *lease);
+    const char *pgss_build;
+    QiSelectMonitorProfile monitor_profile;
 } QiSelectCalibration;
 
 typedef struct QiSelectExecution QiSelectExecution;

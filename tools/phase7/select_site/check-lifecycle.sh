@@ -12,9 +12,9 @@ pglib="$("$pg_config" --pkglibdir)"
 if "$pgbin/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then exit 1; fi
 cmp "$dir/fixture-windows.h" "$dir/windows.h"
 make -C "$dir" PG_CONFIG="$pg_config" -B all >"$dir/lifecycle-build.log" 2>&1
-sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/qi_measured_site.so" >"$dir/lifecycle-binaries.sha256"
+sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/qi_measured_site.so" ${MONITOR_BINARY:+"$MONITOR_BINARY"} >"$dir/lifecycle-binaries.sha256"
 log="$dir/lifecycle-postmaster.log"
-(ulimit -v 3145728 && "$pgbin/pg_ctl" -D "$DATA" -l "$log" -w start -o "-k $dir/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0")
+(ulimit -v 3145728 && "$pgbin/pg_ctl" -D "$DATA" -l "$log" -w start -o "-k $dir/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi${MONITOR_SUFFIX:-} ${MONITOR_OPTIONS:-} -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0")
 trap '"$pgbin/pg_ctl" -D "$DATA" -m fast -w stop >>"$dir/lifecycle-cleanup.log"' EXIT
 paths=$("$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" -f "$dir/cache-files.sql" postgres)
 while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"

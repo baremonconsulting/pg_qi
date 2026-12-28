@@ -93,6 +93,22 @@ bash tests/phase4c/refusal-tests.sh
 )
 bash .github/scripts/ci-production-boundary.sh "$major" "$artefacts" production-boundary-final.txt
 
+# The hosted provider is stock. Exercise PGSS accounting and native refusal
+# on that stack before replacing the production router with the test build.
+if [[ "$major" == 18 ]]; then
+    nm --undefined-only "$libdir/pg_stat_statements.so" >"$artefacts/pgss-sanitizer-imports.txt"
+    case "$("$pg_config" --configure)" in
+        *-fsanitize=address*)
+            grep -Eq '__asan_report_(load|store)' "$artefacts/pgss-sanitizer-imports.txt"
+            export QI_SELECT_ADDRESS_BASELINE=postmaster
+            ;;
+        *-fsanitize=undefined*)
+            grep -Eq '__ubsan_handle_' "$artefacts/pgss-sanitizer-imports.txt"
+            ;;
+    esac
+    bash tests/phase7/pgss_probe/check.sh "$artefacts/pgss" "${PG_DUCKDB_VARIANT:-stock}"
+fi
+
 PG_QI_TESTING=1 bash .github/scripts/ci-build-install-pg-qi.sh "$major" "$artefacts/test-build"
 WP9_MAJORS="$major" WP9_SKIP_BUILD_INSTALL=1 WP9_ARTIFACT_DIR="$artefacts/wp9" \
     bash scripts/spike1/wp9-matrix.sh
