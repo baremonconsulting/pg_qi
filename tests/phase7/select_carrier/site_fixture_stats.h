@@ -23,29 +23,32 @@
 static QiStatsConfidenceState
 site_relation_confidence(Relation table)
 {
-    BlockNumber visible;
-    BlockNumber frozen;
+	BlockNumber visible;
+	BlockNumber frozen;
 
-    if (!XactReadOnly || RecoveryInProgress() || !XLogIsNeeded() ||
-        !RelationNeedsWAL(table) || GetSystemIdentifier() != SITE_FIXTURE_SYSTEM_ID ||
-        GetWALInsertionTimeLine() != SITE_FIXTURE_TIMELINE ||
-        RelationGetRelid(table) != SITE_FIXTURE_RELATION ||
-        table->rd_locator.dbOid != SITE_FIXTURE_DATABASE ||
-        table->rd_locator.spcOid != SITE_FIXTURE_TABLESPACE ||
-        table->rd_locator.relNumber != SITE_FIXTURE_FILENUMBER ||
-        table->rd_rel->relkind != RELKIND_RELATION ||
-        table->rd_rel->relpersistence != RELPERSISTENCE_PERMANENT ||
-        table->rd_rel->relam != HEAP_TABLE_AM_OID ||
-        table->rd_rel->relfrozenxid != SITE_FIXTURE_FROZEN_XID ||
-        table->rd_rel->relminmxid != SITE_FIXTURE_MIN_MXID ||
-        RelationGetNumberOfBlocks(table) != SITE_FIXTURE_BLOCKS)
-        return QI_STATS_CONFIDENCE_UNKNOWN;
+	if (!XactReadOnly || RecoveryInProgress() || !XLogIsNeeded() ||
+		!RelationNeedsWAL(table) || GetSystemIdentifier() != SITE_FIXTURE_SYSTEM_ID ||
+		GetWALInsertionTimeLine() != SITE_FIXTURE_TIMELINE ||
+		RelationGetRelid(table) != SITE_FIXTURE_RELATION ||
+		table->rd_locator.dbOid != SITE_FIXTURE_DATABASE ||
+		table->rd_locator.spcOid != SITE_FIXTURE_TABLESPACE ||
+		table->rd_locator.relNumber != SITE_FIXTURE_FILENUMBER ||
+		table->rd_rel->relkind != RELKIND_RELATION ||
+		table->rd_rel->relpersistence != RELPERSISTENCE_PERMANENT ||
+		table->rd_rel->relam != HEAP_TABLE_AM_OID ||
+		table->rd_rel->relfrozenxid != SITE_FIXTURE_FROZEN_XID ||
+		table->rd_rel->relminmxid != SITE_FIXTURE_MIN_MXID ||
+		RelationGetNumberOfBlocks(table) != SITE_FIXTURE_BLOCKS)
+		return QI_STATS_CONFIDENCE_UNKNOWN;
 
-    /* An ordinary heap write clears all-frozen visibility in this sealed fixture. */
-    visibilitymap_count(table, &visible, &frozen);
-    if (visible != SITE_FIXTURE_BLOCKS || frozen != SITE_FIXTURE_BLOCKS)
-        return QI_STATS_CONFIDENCE_UNKNOWN;
-    return QI_STATS_CONFIDENCE_PROVEN;
+	/*
+	 * An ordinary heap write clears all-frozen visibility in this sealed
+	 * fixture.
+	 */
+	visibilitymap_count(table, &visible, &frozen);
+	if (visible != SITE_FIXTURE_BLOCKS || frozen != SITE_FIXTURE_BLOCKS)
+		return QI_STATS_CONFIDENCE_UNKNOWN;
+	return QI_STATS_CONFIDENCE_PROVEN;
 }
 
-#endif /* PG_QI_SITE_FIXTURE_STATS_H */
+#endif							/* PG_QI_SITE_FIXTURE_STATS_H */
