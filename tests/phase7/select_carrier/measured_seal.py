@@ -31,6 +31,7 @@ def positive(socket, seal):
     for kind in ("analytic_literal", "analytic_bind"):
         with connect(socket, timeout=120) as wire:
             configure(wire, "qualified", False)
+            wait_single(wire)
             assert current_seal(wire) == seal
             record = same_results(wire, kind)
             receipt = record["receipt"]
@@ -85,6 +86,7 @@ def mutate_data(socket, seal):
     # later exercises the stale cumulative observations without that lock.
     with connect(socket, timeout=120) as reader:
         begin_reader(reader, "cache")
+        wait_single(reader)
         initial = mod_count(reader)
         assert initial == 0, initial
         record = compare(reader, "positive_long_reader", initial)
@@ -102,6 +104,7 @@ def mutate_data(socket, seal):
 
     with connect(socket, timeout=120) as reader:
         begin_reader(reader, "cache")
+        wait_single(reader)
         initial = mod_count(reader)
         assert initial == 0, initial
         assert current_seal(reader) == "unavailable"
@@ -142,6 +145,7 @@ def mutate_stats(socket, seal):
 def rejected(socket):
     with connect(socket, timeout=120) as wire:
         configure(wire, "qualified", False)
+        wait_single(wire)
         assert current_seal(wire) == "unavailable"
         record = same_results(wire, "analytic_literal")
         # A changed plan can be refused by an earlier existing eligibility gate.
@@ -153,6 +157,7 @@ def different_seal(socket, seal, calibration):
     assert seal != calibration["data_seal_sha256"]
     with connect(socket, timeout=120) as wire:
         configure(wire, "qualified", False)
+        wait_single(wire)
         assert current_seal(wire) == seal
         record = same_results(wire, "analytic_literal")
         refuse(record, statistics=False)
