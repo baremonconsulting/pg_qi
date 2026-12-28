@@ -230,8 +230,6 @@ qi_measured_seal_main(Datum arg)
 	BackgroundWorkerInitializeConnectionByOid(SITE_SEAL_DATABASE, InvalidOid, 0);
 	/* Run before ShutdownPostgres releases the guard's session lock. */
 	before_shmem_exit(seal_shutdown, (Datum) 0);
-	SetConfigOption("search_path", "pg_catalog", PGC_USERSET, PGC_S_SESSION);
-	SetConfigOption("pg_qi.routing_mode", "off", PGC_USERSET, PGC_S_SESSION);
 	if (site_seal_ready == NULL || RecoveryInProgress() || max_prepared_xacts != 0 ||
 		GetCurrentTimestamp() >= SITE_EXPIRES_AT)
 		seal_unavailable("server outside the sealed measurement scope");
@@ -250,6 +248,9 @@ qi_measured_seal_main(Datum arg)
 	if (!RelationIsValid(table) || !seal_relation_matches(table))
 		seal_unavailable("relation identity or size changed");
 	PushActiveSnapshot(GetTransactionSnapshot());
+	/* These GUC assignments can consult catalogue privileges. */
+	SetConfigOption("search_path", "pg_catalog", PGC_USERSET, PGC_S_SESSION);
+	SetConfigOption("pg_qi.routing_mode", "off", PGC_USERSET, PGC_S_SESSION);
 	if (!seal_catalog_matches())
 		seal_unavailable("catalogue statistics or definition changed");
 	if (!seal_frozen(table) || !seal_heap_matches(table))

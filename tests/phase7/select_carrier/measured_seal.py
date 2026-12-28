@@ -94,6 +94,7 @@ def mutate_data(socket, seal):
         with connect(socket, timeout=120) as writer:
             stop_guard(writer)
             records["overlap_after_guard_stop"] = blocked_maintenance(writer)
+        wait_single(reader)
         assert current_seal(reader) == "unavailable"
         records["long_reader_revoked"] = compare(reader, "long_reader_revoked", initial)
         refuse(records["long_reader_revoked"])

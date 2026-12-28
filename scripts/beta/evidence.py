@@ -37,7 +37,7 @@ MEASUREMENT_SEAL_FILES = (
     "seal-check/data-before-ready.txt", "seal-check/data-restart-ready.txt",
     "seal-check/stats-before-ready.txt", "seal-check/stats-restart-ready.txt",
     "seal-check/new-seal-ready.txt", "seal-check/original-heap.sha256",
-    "seal-check/stats-heap.sha256", "seal-check/original-heap-after.txt",
+    "seal-check/stats-heap.sha256", "seal-check/data-heap.sha256", "seal-check/original-heap-after.txt",
     "seal-check/new-site/seal-binding.json", "seal-check/new-site/site-binding.h",
     "seal-check/new-site/seal-probe.txt", "seal-check/new-site/seal-catalog.sql",
     "seal-check/new-site/seal-identity.sql", "seal-check/new-site/comparison-heap-proof.sql",
@@ -116,6 +116,9 @@ def verify_seal_controls(directory, binding, calibration):
     verify_seal_receipt(data["positive_long_reader"], True, "selected")
     for field in ("long_reader_revoked", "guard_stopped", "cached_after_commit", "fresh_low_after_commit"):
         verify_seal_receipt(data[field], False, "stats_unconfident")
+    for field in ("positive_long_reader", "long_reader_revoked", "guard_stopped", "cached_after_commit", "fresh_low_after_commit"):
+        if data[field]["result"]["transaction"] != "T" or data[field]["connections"] != 1:
+            raise ValueError("measured data seal control lost its reader transaction or session identity")
     operations = {"heap_update": "55P03", "analyze": "55P03", "create_index": "55P03"}
     if (data["locked_operations"] != {**operations, "unrelated_write": "PASS"} or
             data["overlap_after_guard_stop"] != operations or
@@ -126,12 +129,16 @@ def verify_seal_controls(directory, binding, calibration):
     for record in (checks["data-rejected"], checks["stats-rejected"], stats["unarmed"]):
         verify_seal_receipt(record, False)
     other = read_measured_seal(root / "new-site")
+    physical_fields = ("system_identifier", "timeline", "database", "relation", "tablespace", "filenumber",
+                       "heap_bytes", "block_size", "blocks", "relation_path", "heap_sha256")
     if (other["binding_sha256"] == binding["binding_sha256"] or
-            other["catalog_sha256"] == binding["catalog_sha256"] or other["heap_sha256"] != binding["heap_sha256"]):
+            other["catalog_sha256"] == binding["catalog_sha256"] or
+            any(other[field] != binding[field] for field in physical_fields)):
         raise ValueError("non-transferability control did not independently verify changed statistics on the same heap")
     if ((root / "new-site/windows.h").read_bytes() != (directory / "windows.h").read_bytes() or
             any((root / name).read_text().split()[0] != binding["heap_sha256"] for name in
                 ("original-heap.sha256", "stats-heap.sha256")) or
+            (root / "data-heap.sha256").read_text().split()[0] == binding["heap_sha256"] or
             ": OK" not in (root / "original-heap-after.txt").read_text()):
         raise ValueError("the measured seal control changed the original heap or fitted windows")
     readiness = {
@@ -143,6 +150,10 @@ def verify_seal_controls(directory, binding, calibration):
     }
     if any(message not in (root / f"{name}-ready.txt").read_text() for name, message in readiness.items()):
         raise ValueError("missing measured seal control readiness or rejection")
+    restart = (root / "data-restart-ready.txt").read_text()
+    if not any(f"pg_qi measured seal unavailable: {reason}" in restart for reason in
+               ("relation identity or size changed", "heap does not match the frozen data seal")):
+        raise ValueError("the changed heap was not independently rejected for a data mismatch")
     different = checks["different-seal"]
     verify_seal_receipt(different, False, "stats_unconfident")
     axis = calibration["axes"].index("runtime_identity")
@@ -179,7 +190,7 @@ def verify_measurement_seal(directory):
         if not samples or any(sample.get("data_seal") != claimed for sample in samples):
             raise ValueError(f"{phase} samples differ from the measured data seal")
     for name in MEASUREMENT_SEAL_FILES:
-        if name.endswith("-seal-ready.txt"):
+        if "/" not in name and name.endswith("-seal-ready.txt"):
             expected = ("pg_qi measured seal unavailable:" if name == "points-seal-ready.txt"
                         else f"pg_qi measured seal ready: {claimed}")
             if expected not in (directory / name).read_text():

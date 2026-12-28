@@ -49,6 +49,8 @@ cp -a --reflink=auto "$DATA" "$active_copy"
 start_copy "$active_copy" "$dir/qi_measured_site" ready data-before
 check data "$dir/seal-binding.json" data-change
 stop_copy
+sha256sum "$active_copy/$heap" >"$root/data-heap.sha256"
+[[ $(cut -d' ' -f1 "$root/data-heap.sha256") != $(cut -d' ' -f1 "$root/original-heap.sha256") ]]
 start_copy "$active_copy" "$dir/qi_measured_site" unavailable data-restart
 check rejected "$dir/seal-binding.json" data-rejected
 stop_copy
