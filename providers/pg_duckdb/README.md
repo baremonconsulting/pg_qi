@@ -4,19 +4,29 @@
 [`qi_select_provider.h`](../../src/include/pg_qi/qi_select_provider.h). The stock pg_duckdb 1.2.3 release lacks this
 interface. The downstream development series targets pg_duckdb 1.2.3.
 
-- The 48 patches start at upstream v1.2.3 (`b4ef0b46f024fddbf537d744bff7ebc73a497047`). They retain the
+- The 49 patches start at upstream v1.2.3 (`b4ef0b46f024fddbf537d744bff7ebc73a497047`). They retain the
   qualified local-read contract and integrate it with upstream main-thread dispatch and scan cleanup. The
   former query-text lifetime patch is covered by the upstream reader's owned query text. The common adaptation
   also carries the proved TOAST relation through the shared conversion helper and checks cleanup before fallback.
-  The final three patches add optional stage timings, separate instance-class evidence, and
-  private-instance shutdown handling from the extended provider series.
-- The applied tree is `fc92310d38b2a60d44cc802d05fb1e5e2750c31e`, pinned in
+  Patches 0046–0048 add optional stage timings, separate instance-class evidence, and
+  private-instance shutdown handling from the extended provider series. Patch 0049 adds the
+  proof for direct grouped `COUNT` and `SUM` of `smallint` columns in one ordinary heap.
+- The applied tree is `ac17f1bc066e1b91e9b23836ac1e84b9021cc166`, pinned in
   [deps/pg_duckdb.env](../../deps/pg_duckdb.env). Embedded DuckDB remains v2.0.1
   (`8d78114e90a53823803660bf821f6073ac87da8c`).
-- The provider attests `pg_duckdb.local_select.35`. Its copy of the interface,
+- The provider attests `pg_duckdb.local_select.36`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's. The qualified suite checks this.
   Calibration and evidence remain bound to the exact binaries, so the new provider tree requires its own
   qualification and site calibration.
+
+For grouped reads, the provider proves one visible `smallint` key, exact key ordering, built-in
+aggregate callbacks, one actual PostgreSQL heap scan, and aggregate input/output lineage in an
+independent physical hash-group plan. Grouping sets, `HAVING`, `DISTINCT`, aggregate filters or
+ordering, and multiplied or derived input rows remain outside that grouped rule. The physical
+heap bound proves that every partial `SUM(smallint)` fits `bigint`; the result is transported
+from DuckDB's exact `HUGEINT` to the PostgreSQL `bigint` descriptor. A nullable `smallint` key
+has at most 65,537 possible result groups, which bounds materialisation independently of estimates.
+The provider's functional proof alone does not establish a measured benefit.
 - The released `v0.1.0-beta.1` archive retains pg_duckdb v1.2.2 and provider tree
   `5337861dfac2c41db9d84de65d3abb982b34405a`. Its evidence refers to that released stack.
 

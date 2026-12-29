@@ -313,6 +313,8 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     CacheSample cache = {.identity = UINT64CONST(14695981039346656037), .minimum_residency = 1000000};
     ListCell *cell;
     int connected;
+    cpu_set_t cpus;
+    int available_cpus;
     uint32 available = 0;
     bool stats_confident = true;
     bool observed_relation = false;
@@ -323,6 +325,9 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
         "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
     };
+#ifdef SITE_CPU_AFFINITY
+    static const int expected_affinity[] = SITE_CPU_AFFINITY;
+#endif
 #ifdef SITE_PGSS_BUILD
     static const char *const monitor_settings[] = {
         "compute_query_id", "pg_stat_statements.track", "pg_stat_statements.track_planning",
@@ -351,8 +356,19 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         return NULL;
     /* PQ-91: no delegation while the client sessions occupy every CPU the server may use. */
     *refusal = QI_SELECT_SITE_CAPACITY;
-    if (!site_has_spare_cpu(connected, site_available_cpus()))
+    available_cpus = site_observe_affinity(&cpus);
+    if (!site_has_spare_cpu(connected, available_cpus))
         return NULL;
+#if defined(SITE_CPU_AFFINITY) || !defined(SITE_COLLECTING)
+    *refusal = QI_SELECT_SITE_SCOPE;
+#ifdef SITE_CPU_AFFINITY
+    if (!site_matches_affinity(&cpus, available_cpus, expected_affinity, lengthof(expected_affinity)))
+        return NULL;
+#else
+    /* Historical offline evidence without a measured mask cannot be activated. */
+    return NULL;
+#endif
+#endif
     *refusal = QI_SELECT_SITE_STORAGE;
     /*
      * Only the relations the plan reads, which the executor has locked. The

@@ -117,6 +117,7 @@ main(void)
     {
         int available;
         bool spare;
+        cpu_set_t observed;
 
         CPU_ZERO(&test_mask);
         for (size_t cpu = 0; cpu < affinities[i].mask_cpus; cpu++)
@@ -125,7 +126,7 @@ main(void)
         test_calls = 0;
         test_args_valid = false;
 
-        available = site_available_cpus();
+        available = site_observe_affinity(&observed);
         spare = site_has_spare_cpu(affinities[i].connected, available);
         if (test_calls != 1 || !test_args_valid ||
             available != affinities[i].expected_cpus || spare != affinities[i].spare)
@@ -135,6 +136,27 @@ main(void)
                    spare, affinities[i].spare);
             return 200 + (int) i + 1;
         }
+    }
+    static const int expected[] = {0, 2, 4, 6};
+    static const int other[] = {0, 2, 4, 7};
+    static const int duplicate[] = {0, 2, 2, 6};
+    static const int invalid[] = {-1, 2, 4, 6};
+    static const int out_of_range[] = {0, 2, 4, CPU_SETSIZE};
+    cpu_set_t observed;
+
+    CPU_ZERO(&observed);
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i)
+        CPU_SET(expected[i], &observed);
+    if (!site_matches_affinity(&observed, 4, expected, 4) ||
+        site_matches_affinity(&observed, 4, other, 4) ||
+        site_matches_affinity(&observed, 4, duplicate, 4) ||
+        site_matches_affinity(&observed, 4, invalid, 4) ||
+        site_matches_affinity(&observed, 4, out_of_range, 4) ||
+        site_matches_affinity(&observed, 0, expected, 4) ||
+        site_matches_affinity(&observed, 4, expected, 3))
+    {
+        printf("exact affinity match failed\n");
+        return 301;
     }
     puts("PQ-88 site scope contract PASS");
     puts("PQ-91 CPU affinity adapter contract PASS");

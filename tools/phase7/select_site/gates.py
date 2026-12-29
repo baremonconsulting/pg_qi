@@ -11,7 +11,8 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import backend_affinity, calibration_affinity
+from measurement_plan import GROUPED_CONTROL_VALUE, backend_affinity, calibration_affinity
+from grouped_subject import grouped_select
 from protocol import batch, checked, connect, data_rows, message, one_value, query, send, sql
 from session_load import Background, await_sessions
 
@@ -20,6 +21,11 @@ SUBJECT = (
     "count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag), "
     "0.99999999999999999999999999999999999999::numeric AS amount FROM comparison_heap WHERE id >= 580001"
 )
+directory = Path(sys.argv[1])
+calibration = json.loads((directory / "calibration.json").read_text())
+family = calibration.get("family", "triple")
+if family == "grouped":
+    SUBJECT = grouped_select(f"BIGINT '{GROUPED_CONTROL_VALUE}'")
 SETTINGS = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
@@ -33,7 +39,7 @@ SPILL_BYTES = 11
 FETCH_ROWS = 13
 PROPOSAL_NS = 16
 # The native analytic read that other sessions run while a multi-session gate is checked.
-LOAD = SUBJECT.replace("id >= 580001", "id >= 190001")
+LOAD = grouped_select("BIGINT '190001'") if family == "grouped" else SUBJECT.replace("id >= 580001", "id >= 190001")
 FOUR = 4
 # The QIB-06 pilot's envelope (tools/phase7/qib06/contract.py): server memory and the provider's spill limit.
 MEMORY_MAX_KIB = 8 * 1024 * 1024
@@ -44,11 +50,13 @@ AMOUNT = b"0.99999999999999999999999999999999999999"
 STATEMENT = (b"bench\0" + SUBJECT.replace(AMOUNT.decode() + "::numeric", "$2")
              .replace("id >= 580001", "id >= $1").encode() + b"\0" + struct.pack("!HII", 2, 20, 1700))
 BOUND = (b"\0bench\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, 580001, len(AMOUNT)) + AMOUNT + struct.pack("!H", 0))
+if family == "grouped":
+    STATEMENT = b"bench\0" + grouped_select("$1").encode() + b"\0" + struct.pack("!HI", 1, 20)
+    BOUND = b"\0bench\0" + struct.pack("!HHHIqH", 1, 1, 1, 8, GROUPED_CONTROL_VALUE, 0)
 
-directory = Path(sys.argv[1])
 data = Path(os.environ["PGQI_BENCH_DATA"])
 page_buffer = bytearray(4 * 1024 * 1024)
-cpu_affinity = calibration_affinity(json.loads((directory / "calibration.json").read_text()))
+cpu_affinity = calibration_affinity(calibration)
 if cpu_affinity is None:
     raise ValueError("live gates need the calibration's backend CPU affinity")
 cpu_count = len(cpu_affinity)
@@ -351,7 +359,7 @@ with connect(directory / "socket") as wire:
     query(wire, "BEGIN READ ONLY")
     query(wire, "DECLARE gate NO SCROLL CURSOR FOR " + SUBJECT)
     rows, _ = timed(wire, "FETCH 1 FROM gate")
-    assert rows == reference, rows
+    assert rows == reference[:1], rows
     facts, workload = decision(wire)
     monitor_track = os.getenv("PGQI_MONITOR_TRACK", "")
     if monitor_track:
@@ -362,13 +370,16 @@ with connect(directory / "socket") as wire:
     assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"],
             facts["provider_scans"]) == ("postgresql", reason, "cursor", "0", "0"), facts
     assert not workload, facts
+    if family == "grouped":
+        assert rows + data_rows(query(wire, "FETCH ALL FROM gate")) == reference
     query(wire, "COMMIT")
     report["partial_cursor"] = facts
 
 # The plan's relation OIDs also list every oid and regclass constant. The site samples only the relations the plan
 # reads, so a constant that names no relation is no storage refusal. The higher threshold keeps the native plan's
 # cost inside the confirmed windows with the added filter, so the request passes the site's window screen.
-oid_subject = SUBJECT.replace("id >= 580001", "id >= 840001") + " AND id::oid <> 25"
+oid_subject = (grouped_select("BIGINT '840001' AND id::oid <> 25") if family == "grouped" else
+               SUBJECT.replace("id >= 580001", "id >= 840001") + " AND id::oid <> 25")
 warm(files)
 with connect(directory / "socket") as wire:
     prepare(wire, "off")
@@ -379,7 +390,12 @@ with connect(directory / "socket") as wire:
     rows, _ = timed(wire, oid_subject)
     assert rows == oid_reference, rows
     facts, _ = decision(wire)
-    assert facts["engine"] == "postgresql" and facts["reason"] not in ("site_storage", "site_scope", "capacity"), facts
+    if family == "grouped":
+        # A changed grouped workload can leave the native window before the
+        # provider sees the unsupported oid expression.
+        assert facts["engine"] == "postgresql" and facts.get("provider_scans", "0") == "0", facts
+    else:
+        assert facts["engine"] == "postgresql" and facts["reason"] not in ("site_storage", "site_scope", "capacity"), facts
     report["oid_constant"] = facts
 
 # Both forms are delegated, and DuckDB really scans the heap: with duckdb.log_pg_explain, pg_duckdb reports the
@@ -405,7 +421,8 @@ for form in ("literal", "bind"):
             fields = {field[:1]: field[1:] for field in payload.split(b"\0") if field} if kind == b"N" else {}
             if fields.get(b"M", b"").startswith(b"(PGDuckDB/PostgresTableReader)"):
                 scans.append(fields[b"M"].decode())
-        assert len(scans) == 1 and "FROM public.comparison_heap" in scans[0] and "EXECUTING:" in scans[0], scans
+        relation = "grouped_heap" if family == "grouped" else "comparison_heap"
+        assert len(scans) == 1 and f"FROM public.{relation}" in scans[0] and "EXECUTING:" in scans[0], scans
         report["duckdb_scan"][form] = {"receipt": facts, "scan": scans[0]}
 
 # A row limit on Execute makes the fitted Bind form a partial read. Its invocation, protocol and settings are inside
@@ -417,7 +434,7 @@ with connect(directory / "socket") as wire:
     checked(send(wire, message(b"P", STATEMENT), message(b"S")), b"I")
     replies = checked(send(wire, message(b"B", BOUND), message(b"E", b"\0" + struct.pack("!I", 1)),
                            message(b"S")), b"I")
-    assert data_rows(replies) == reference and any(kind == b"s" for kind, _ in replies), replies
+    assert data_rows(replies) == reference[:1] and any(kind == b"s" for kind, _ in replies), replies
     facts, workload = decision(wire)
     assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"]) == (
         "postgresql", "site_scope", "custom_bind", "0"), facts
@@ -436,7 +453,12 @@ with connect(directory / "socket") as wire:
                            message(b"S")), b"I")
     assert data_rows(replies) == reference, data_rows(replies)
     generic = one_value(wire, "SHOW pg_qi.qualified_evidence")
-    assert generic == b"not_observed;reason=uncalibrated;engine=postgresql", generic
+    if family == "grouped" and generic.startswith(b"sequence="):
+        facts, _ = decision(wire)
+        assert (facts["engine"], facts["reason"], facts["proposals"], facts["provider_scans"]) == (
+            "postgresql", "site_scope", "0", "0"), facts
+    else:
+        assert generic == b"not_observed;reason=uncalibrated;engine=postgresql", generic
     report["generic_bind"] = generic.decode()
 
 (directory / "gates-report.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -41,15 +41,16 @@ def execution_class(receipt):
     return receipt["workload"].rsplit(",", 1)[-1]
 
 
-def native_plan(wire, kind):
+def native_plan(wire, kind, family="triple"):
     if kind == "analytic_literal":
-        statement = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(run.SMOKE_THRESHOLD)
+        statement = run.analytic_literal(run.control_threshold(family), family)
     else:
-        statement = f"EXECUTE analytic_bind({run.SMOKE_THRESHOLD}, {run.AMOUNT})"
+        inputs = str(run.control_threshold(family)) if family == "grouped" else f"{run.SMOKE_THRESHOLD}, {run.AMOUNT}"
+        statement = f"EXECUTE analytic_bind({inputs})"
     return [row[0] for row in data_rows(query(wire, "EXPLAIN (COSTS OFF) " + statement))]
 
 
-def session(socket, kind, mode, probe=False):
+def session(socket, kind, mode, probe=False, family="triple"):
     with connect(socket, timeout=120) as wire:
         configure(wire, "off" if mode == "native" else "qualified", False)
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
@@ -57,20 +58,20 @@ def session(socket, kind, mode, probe=False):
         assert budget > 1, budget
         if mode != "constant":
             query(wire, f"SET duckdb.max_memory = {budget - 1}")
-        first = outcome(read(wire, kind))
+        first = outcome(read(wire, kind, family))
         if mode != "constant":
             query(wire, f"SET duckdb.max_memory = {budget}")
-        second = outcome(run.perform(wire, [kind, run.SMOKE_THRESHOLD]))
+        second = outcome(run.perform(wire, [kind, run.control_threshold(family)], family))
         receipt = evidence(wire)
         assert first == second and first["sqlstate"] == "00000", (kind, first, second)
         if mode == "native":
             assert receipt.get("engine") != "duckdb" and int(receipt.get("provider_scans", "0")) == 0, (kind, receipt)
-            plan = native_plan(wire, kind)
+            plan = native_plan(wire, kind, family)
             assert plan and not any(b"Custom Scan" in line for line in plan), (kind, plan)
             if not probe:
                 return pid
             query(wire, "SET pg_qi.routing_mode=qualified")
-            third = outcome(run.perform(wire, [kind, run.SMOKE_THRESHOLD]))
+            third = outcome(run.perform(wire, [kind, run.control_threshold(family)], family))
             receipt = evidence(wire)
             assert third == first, (kind, first, third)
             assert execution_class(receipt) == NEW_PRIVATE_INSTANCE, (kind, receipt)
@@ -99,7 +100,7 @@ def sentinel_alive(sentinel, sentinel_pid):
         return False
 
 
-def main(socket, iterations, mode, log=None):
+def main(socket, iterations, mode, log=None, family="triple"):
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     result = None
@@ -112,7 +113,7 @@ def main(socket, iterations, mode, log=None):
                 label = f"{kind}, qualified probe" if probe else kind
                 pid = failure = None
                 try:
-                    pid = session(socket, kind, mode, probe)
+                    pid = session(socket, kind, mode, probe, family)
                     wait_for_exit(pid)
                 except Exception as error:
                     failure = error
@@ -139,4 +140,5 @@ def main(socket, iterations, mode, log=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None))
+    sys.exit(main(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None,
+                  sys.argv[5] if len(sys.argv) > 5 else "triple"))

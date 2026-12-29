@@ -119,11 +119,16 @@ if [ "${BETA_MEASURE:-0}" = 1 ]; then
         grep -Fx "pg_duckdb_cc_version=$("$provider_cc" --version | sed -n '1p')" "$build/manifest.txt"
         grep -Fx "pg_duckdb_cxx_version=$("$provider_cxx" --version | sed -n '1p')" "$build/manifest.txt"
     } >"$output/measurement-compilers.log" 2>&1
-    measured=$(PG_DUCKDB_CC="$provider_cc" PG_DUCKDB_CXX="$provider_cxx" \
-        bash "$root/tools/phase7/select_site/prepare.sh" "$build/prefix" "$PG_DUCKDB_SOURCE" \
-        "$output/measure" 2>"$output/prepare-measurement.log")
-    printf '%s\n' "$measured" >"$output/measurement-directory.txt"
-    bash "$measured/run-all.sh" >"$output/measurement.log" 2>&1
+    qualify_measurement() {
+        local family=$1 subdir=$2 name=$3 measured
+        measured=$(PGQI_SITE_FAMILY="$family" PG_DUCKDB_CC="$provider_cc" PG_DUCKDB_CXX="$provider_cxx" \
+            bash "$root/tools/phase7/select_site/prepare.sh" "$build/prefix" "$PG_DUCKDB_SOURCE" \
+            "$output/$subdir" 2>"$output/prepare-$name.log") || return
+        printf '%s\n' "$measured" >"$output/$name-directory.txt"
+        bash "$measured/run-all.sh" >"$output/$name.log" 2>&1
+    }
+    qualify_measurement grouped measure-grouped grouped-measurement
+    qualify_measurement triple measure measurement
     printf 'PASS\n' >"$output/measurement.status"
 fi
 

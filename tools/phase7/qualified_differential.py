@@ -104,7 +104,7 @@ def observation(replies):
             "scan_notices": [notice for notice in notices if notice.startswith("(PGDuckDB/PostgresTableReader)")]}
 
 
-def sample(socket, case, mode, files):
+def sample(socket, case, mode, files, observe_result=observation):
     run.prepare_cache(files, "warm")
     with connect(socket, timeout=120) as wire:
         # Observe setup with routing off; no SQL between the subject and its
@@ -132,10 +132,10 @@ def sample(socket, case, mode, files):
         recovered = one_value(wire, "SELECT 1").decode() if case.sqlstate != "00000" else None
         return {"settings": settings, "backend_pid": pid, "cpu_affinity": sorted(os.sched_getaffinity(pid)),
                 "capacity_before": capacity_before, "capacity_after": capacity_after, "receipt_before": before,
-                "receipt": after, "recovery": recovered, **observation(replies)}
+                "receipt": after, "recovery": recovered, **observe_result(replies)}
 
 
-def verify_lane(case, lane, mode, calibration):
+def verify_context(case, lane, mode, calibration):
     settings = {"pg_qi.enabled": "on", "pg_qi.routing_mode": mode, "duckdb.force_execution": "off",
                 "duckdb.log_pg_explain": "on", "pg_qi.qualified_evidence_version": "1",
                 "qi_select_test.data_seal": calibration["data_seal_sha256"], "qi_select_test.connections": "1",
@@ -144,6 +144,10 @@ def verify_lane(case, lane, mode, calibration):
             f"{case.name}/{mode}: live site or session settings differ")
     require(type(lane["backend_pid"]) is int and lane["backend_pid"] > 0 and
             lane["capacity_before"] == lane["capacity_after"] == "free", f"{case.name}/{mode}: backend or capacity")
+
+
+def verify_lane(case, lane, mode, calibration):
+    verify_context(case, lane, mode, calibration)
     result = lane["result"]
     require(result["sqlstate"] == case.sqlstate and result["transaction"] == "I", f"{case.name}/{mode}: SQLSTATE or transaction")
     if case.sqlstate == "00000":

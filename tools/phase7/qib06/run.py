@@ -22,9 +22,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tests.phase7.select_carrier import protocol
+from tests.phase7.select_carrier import grouped_subject
 from tests.phase7.select_carrier.protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
 from . import contract, report
+from ..select_site.measurement_plan import GROUPED_CONTROL_VALUE, calibration_affinity, expected_grouped_descriptor
 
 
 PAGE = os.sysconf("SC_PAGE_SIZE")
@@ -50,11 +52,38 @@ def command(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
 
 
-def relation_paths(pilot):
+def site_family(site):
+    family = json.loads((site.parent / "calibration.json").read_text()).get("family", "triple")
+    if family not in ("triple", "grouped"):
+        raise ValueError(f"unknown measured SQL family {family}")
+    return family
+
+
+def analytic_relation(family):
+    return "grouped_heap" if family == "grouped" else "comparison_heap"
+
+
+def control_threshold(family="triple"):
+    return GROUPED_CONTROL_VALUE if family == "grouped" else SMOKE_THRESHOLD
+
+
+def analytic_literal(value, family="triple"):
+    if family == "grouped":
+        return grouped_subject.grouped_select(f"BIGINT '{value}'")
+    return ANALYTIC.format(amount=AMOUNT + "::numeric") + str(value)
+
+
+def query_specs(family="triple"):
+    if family == "grouped":
+        return {**QUERIES, "analytic_bind": (grouped_subject.grouped_select("$1"), (20,))}
+    return QUERIES
+
+
+def relation_paths(pilot, family="triple"):
     data = (pilot / "data").resolve()
     files = []
     seen = set()
-    expected = {"comparison_heap", "objects", "edges", "objects_pkey", "edges_pkey"}
+    expected = {analytic_relation(family), "objects", "edges", "objects_pkey", "edges_pkey"}
     for line in (pilot / "relations.tsv").read_text().splitlines():
         relation, location, size = line.split("|")
         if relation not in expected or relation in seen:
@@ -111,13 +140,16 @@ def prepare_cache(files, cohort):
     return initial, prepared
 
 
-def frame(request):
+def frame(request, family="triple"):
     kind, *params = request
     if kind == "analytic_literal":
-        return (sql(ANALYTIC.format(amount=AMOUNT + "::numeric") + str(params[0])),)
-    if kind == "analytic_bind":
+        return (sql(analytic_literal(params[0], family)),)
+    if kind == "analytic_bind" and family == "triple":
         params.append(AMOUNT)
-    _, oids = QUERIES[kind]
+    if kind == "analytic_bind" and family == "grouped":
+        oids = (20,)
+    else:
+        _, oids = QUERIES[kind]
     data = [struct.pack(FORMAT[oid], value) if oid in FORMAT else value.encode()
             for oid, value in zip(oids, params, strict=True)]
     inputs = struct.pack("!H", len(oids)) + b"".join(struct.pack("!H", int(oid in FORMAT)) for oid in oids)
@@ -142,13 +174,14 @@ def describe(payload):
     return fields
 
 
-def perform(wire, request):
-    payload = b"".join(frame(request))
+def perform(wire, request, family="triple"):
+    payload = b"".join(frame(request, family))
     start = time.monotonic_ns()
     wire.write(payload)
     wire.flush()
     first = state = types = None
     replies = []
+    command_tag = None
     while True:
         kind, length = struct.unpack("!cI", wire.read(5))
         value = wire.read(length - 4)
@@ -160,12 +193,21 @@ def perform(wire, request):
             state = next((field[1:].decode() for field in value.split(b"\0") if field.startswith(b"C")), "error")
         if kind == b"T":
             types = describe(value)
+        if kind == b"C":
+            command_tag = value
         if kind == b"Z":
             end = time.monotonic_ns()
             break
+    row_count = len(replies) if family == "grouped" and request[0] in contract.ANALYTIC else len(data_rows(replies))
+    if family == "grouped" and request[0] in contract.ANALYTIC and state is None:
+        types = [list(column) for column in types]
+        assert types == expected_grouped_descriptor()
+        assert 1 <= row_count <= 65537 and command_tag == f"SELECT {row_count}\0".encode()
     return {"start_ns": start, "end_ns": end, "first_row_ns": first - start if first is not None else None,
             "completion_ns": end - start, "sqlstate": state or "00000", "transaction": value.decode(),
-            "row_count": len(data_rows(replies)), "types": types,
+            "row_count": row_count, "types": types,
+            **({"command_tag": command_tag[:-1].decode() if command_tag is not None else None}
+               if family == "grouped" and request[0] in contract.ANALYTIC else {}),
             "rows_sha256": hashlib.sha256(b"".join(message(kind, value) for kind, value in replies)).hexdigest()}
 
 
@@ -188,7 +230,7 @@ def backend_identity(wire, pid):
             "cpu_affinity": sorted(os.sched_getaffinity(pid))}
 
 
-def work(socket, mode, requests, worker, workers, synchronize, stages):
+def work(socket, mode, requests, worker, workers, synchronize, stages, family="triple"):
     with connect(socket, timeout=120) as wire:
         for setting in SETTINGS:
             query(wire, "SET " + setting)
@@ -200,15 +242,17 @@ def work(socket, mode, requests, worker, workers, synchronize, stages):
             if stages:
                 query(wire, "SET pg_qi.measure_select_stages=on")
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
-        for name, (statement, oids) in QUERIES.items():
+        for name, (statement, oids) in query_specs(family).items():
             parameters = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
             parse = name.encode() + b"\0" + statement.encode() + b"\0" + parameters
             checked(send(wire, message(b"P", parse), message(b"S")), b"I")
         synchronize.wait()
         rows = []
         for index in range(worker, len(requests), workers):
-            sample = perform(wire, requests[index])
+            sample = perform(wire, requests[index], family)
             sample.update(index=index, worker=worker, request_sha256=contract.object_sha256(requests[index]))
+            if family == "grouped" and requests[index][0] in contract.ANALYTIC:
+                sample["analytic_input"] = requests[index][1]
             if mode != "postgresql":
                 sample["receipt"] = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
                 if stages:
@@ -249,8 +293,11 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
     uid = os.getuid()
     if uid == 0:
         raise ValueError("run the pilot as the unprivileged owner of its PostgreSQL fixture")
+    affinity = calibration_affinity(json.loads((site.parent / "calibration.json").read_text()))
+    cpu_property = (f"--property=AllowedCPUs={','.join(map(str, affinity))}",) if affinity is not None else ()
     command("sudo", "-n", "systemd-run", "--quiet", "--collect", f"--unit={unit}",
             f"--uid={uid}", f"--property=MemoryMax={contract.MEMORY_MAX}", "--property=MemoryAccounting=yes",
+            *cpu_property,
             "--property=LimitAS=3221225472", f"--property=StandardError=append:{log}",
             f"--setenv=LD_LIBRARY_PATH={lib}:{prefix / 'lib'}", bin_dir / "postgres", "-D", pilot / "data",
             "-k", socket, *(argument for setting in settings for argument in ("-c", setting)))
@@ -270,6 +317,10 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
         group = Path("/sys/fs/cgroup") / group.lstrip("/")
         if (group / "memory.max").read_text().strip() != str(contract.MEMORY_MAX):
             raise RuntimeError("approved isolated memory limit is unavailable")
+        if affinity is not None:
+            pid = int((pilot / "data/postmaster.pid").read_text().splitlines()[0])
+            if tuple(sorted(os.sched_getaffinity(pid))) != affinity:
+                raise RuntimeError("pilot postmaster CPU affinity differs from calibration")
         yield socket, group
     finally:
         subprocess.run(["sudo", "-n", "systemctl", "stop", unit], check=False, capture_output=True)
@@ -280,13 +331,14 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
 
 
 def visit(pilot, prefix, site, block, mode, log, stages):
+    family = site_family(site)
     with server(pilot, prefix, site, mode, block["clients"], log) as (socket, group):
-        initial, prepared = prepare_cache(relation_paths(pilot), block["cache"])
+        initial, prepared = prepare_cache(relation_paths(pilot, family), block["cache"])
         requests, workers = block["queries"], block["clients"]
         rows, process_stats = [], []
         synchronize = threading.Barrier(workers, timeout=300)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize, stages)
+            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize, stages, family)
                     for worker in range(workers)]
             try:
                 for job in concurrent.futures.as_completed(jobs):
@@ -299,7 +351,7 @@ def visit(pilot, prefix, site, block, mode, log, stages):
             row["kind"] = requests[row["index"]][0]
         return {
             "mode": mode, "cache_initial_ppm": initial, "cache_prepared_ppm": prepared,
-            "cache_after_ppm": resident(relation_paths(pilot)), "memory_peak_bytes": int((group / "memory.peak").read_text()),
+            "cache_after_ppm": resident(relation_paths(pilot, family)), "memory_peak_bytes": int((group / "memory.peak").read_text()),
             "backend_observations": process_stats, "requests": sorted(rows, key=lambda row: row["index"]),
         }
 
@@ -309,6 +361,11 @@ def installed_identity(build, site, calibration):
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("the installation needs an exact compiled source revision")
     subprocess.run(["sha256sum", "--check", "--strict", "--quiet", "install.sha256"], cwd=build, check=True)
+    if site_family(site) == "grouped":
+        if site.resolve() != (site.parent / "qi_measured_site.so").resolve() or not (site.parent / "confirmation-report.json").is_file():
+            raise ValueError("grouped qualification requires its confirmed measured site")
+        subprocess.run(["sha256sum", "--check", "--strict", "--quiet", site.parent / "confirmation-binaries.sha256",
+                        site.parent / "confirmation-calibration.sha256"], check=True)
     prefix = build / "prefix"
     bin_dir = prefix / "bin"
     lib = Path(command(bin_dir / "pg_config", "--pkglibdir")).resolve()
@@ -317,8 +374,9 @@ def installed_identity(build, site, calibration):
     paths = [bin_dir / "postgres", *(lib / name for name in ("pg_qi.so", "pg_duckdb.so", "libduckdb.so")), site, calibration]
     profile = json.loads(calibration.read_text())
     if "data_seal_sha256" in profile:
-        from ..select_site.seal_binding import read_binding
-        if read_binding(site.parent)["binding_sha256"] != profile["data_seal_sha256"]:
+        from ..select_site.seal_binding import binding_family, read_binding
+        binding = read_binding(site.parent)
+        if binding["binding_sha256"] != profile["data_seal_sha256"] or binding_family(binding) != site_family(site):
             raise ValueError("the pilot site and calibration use different data seals")
         paths.append(site.parent / "seal-binding.json")
     return {
@@ -353,9 +411,13 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
         if not isinstance(seal, str) or not re.fullmatch(r"[0-9a-f]{64}", seal):
             raise ValueError("a planned attempt requires the independently bound site seal")
     frozen = fixture_inputs(pilot)
-    files = [pilot / "relations.tsv", *relation_paths(pilot)]
+    family = site_family(site)
+    files = [pilot / "relations.tsv", *relation_paths(pilot, family)]
     driver = {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))}
     driver["protocol.py"] = contract.file_sha256(Path(protocol.__file__))
+    if family == "grouped":
+        driver["grouped_subject.py"] = contract.file_sha256(Path(grouped_subject.__file__))
+        driver["measurement_plan.py"] = contract.file_sha256(Path(__file__).parent.parent / "select_site/measurement_plan.py")
     return {
         "schema": contract.RUN_SCHEMA,
         "purpose": run_purpose(smoke, stages, cells),
@@ -368,8 +430,11 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
         "calibration": contract.file_sha256(calibration),
         "driver": driver,
         "postgres_session_settings": list(SETTINGS),
-        "protocol": {"simple": "analytic_literal", "extended": sorted(QUERIES),
-                     "integer_parameters": "binary", "numeric_parameter": "text", "results": "text"},
+        "protocol": {"simple": "analytic_literal", "extended": sorted(query_specs(family)),
+                     "integer_parameters": "binary", "results": "text",
+                     **({"family": family, "analytic_sql": grouped_subject.grouped_select("$1"),
+                         "cohorts": json.loads(calibration.read_text())["cohorts"]}
+                        if family == "grouped" else {"numeric_parameter": "text"})},
         "host": {"kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
                  "cpu_affinity": sorted(os.sched_getaffinity(0)),
                  "cpu_model": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
@@ -383,9 +448,10 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
     }
 
 
-def smoke_schedule():
+def smoke_schedule(family="triple"):
     # These inputs are outside the frozen confirmation corpus.
-    queries = [["analytic_literal", SMOKE_THRESHOLD], ["analytic_bind", SMOKE_THRESHOLD],
+    threshold = control_threshold(family)
+    queries = [["analytic_literal", threshold], ["analytic_bind", threshold],
                ["object", -1], ["edge", -1, -1, 0], ["range", -2, -1, 0, -1, -1, 0, 10]]
     random.Random(12).shuffle(queries)
     block = dict(clients=1, cache="warm", index=-1, queries=queries)
@@ -463,7 +529,7 @@ def replay(pilot, build, site, output, smoke, resume, stages, cells=None, attemp
     if cells:
         planned = contract.focused_schedule(corpus, cells)
     else:
-        planned = smoke_schedule() if smoke else contract.schedule(corpus)
+        planned = smoke_schedule(site_family(site)) if smoke else contract.schedule(corpus)
     visits = []
     if resume:
         if smoke or cells or (output / "seal.json").exists():

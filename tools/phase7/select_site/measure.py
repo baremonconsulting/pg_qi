@@ -1,5 +1,6 @@
 """Paired comparison of the isolated physical plan and the ordinary planner."""
 
+import hashlib
 import json
 import os
 import random
@@ -9,22 +10,30 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import (CONFIRMATION_VALUES, LANES, backend_affinity, calibration_affinity,
-                              instance_confirmation_plan, instance_plan, measurement_groups)
-from seal_binding import read_binding
+from measurement_plan import (LANES, backend_affinity, calibration_affinity, grouped_cohort,
+                              instance_confirmation_plan, instance_plan, measurement_profiles, phase_inputs, sample_profile)
+from seal_binding import binding_family, read_binding
 from session_load import Background, await_sessions
-from protocol import checked, connect, data_rows, message, one_value, query, send, sql
+from protocol import checked, connect, data_rows, message, one_value, query, row_description, send, sql
+from grouped_subject import GROUPED_DESCRIPTOR, grouped_select
 
-if len(sys.argv) < 3 or sys.argv[2] != "triple":
-    sys.exit("measure.py measures only the triple aggregate over comparison_heap, as run.sh asks")
+if len(sys.argv) < 3 or sys.argv[2] not in ("triple", "grouped"):
+    sys.exit("measure.py requires the triple or grouped measured family")
+family = sys.argv[2]
 aggregate = ("count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), "
              "count(DISTINCT af), count(DISTINCT ag)")
 AMOUNT = b"0.99999999999999999999999999999999999999"
 SUBJECT = f"SELECT {aggregate}, {AMOUNT.decode()}::numeric AS amount FROM comparison_heap WHERE id >= "
 
 
+def subject(value):
+    if family == "grouped":
+        return grouped_select(f"BIGINT '{value}'")
+    return SUBJECT + str(value)
+
+
 def native_plan(wire, value):
-    results = query(wire, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + SUBJECT + str(value))
+    results = query(wire, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + subject(value))
     report, = data_rows(results)
     assert b'Custom Scan' not in report[0]
     return json.loads(report[0])
@@ -37,7 +46,11 @@ def choose_lane(wire, lane):
 def run(wire, form, lane, value, allow_native=False):
     choose_lane(wire, lane)
     if form == "literal":
-        request = sql(SUBJECT + str(value))
+        request = sql(subject(value))
+    elif family == "grouped":
+        inputs = b"\0benchmark\0" + struct.pack("!HHHIqH", 1, 1, 1, 8, value, 0)
+        request = (message(b"B", inputs) + message(b"D", b"P\0") +
+                   message(b"E", struct.pack("!cI", b"\0", 0)) + message(b"S"))
     else:
         inputs = b"\0benchmark\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, value, len(AMOUNT)) + AMOUNT + struct.pack("!H", 0)
         request = message(b"B", inputs) + message(b"E", struct.pack("!cI", b"\0", 0)) + message(b"S")
@@ -45,20 +58,47 @@ def run(wire, form, lane, value, allow_native=False):
     wire.write(request)
     wire.flush()
     first = None
-    rows = None
+    rows = []
+    row_payloads = []
+    descriptors = []
+    command_tag = None
     while True:
         kind, size = struct.unpack("!cI", wire.read(5))
         payload = wire.read(size - 4)
         if kind == b"E":
             raise RuntimeError(payload)
         if kind == b"D":
-            first = perf_counter_ns()
-            rows, = data_rows([(kind, payload)])
+            if first is None:
+                first = perf_counter_ns()
+            if family == "grouped":
+                row_payloads.append(payload)
+            else:
+                rows.extend(data_rows([(kind, payload)]))
+        if kind == b"T":
+            descriptors.append((kind, payload))
+        if kind == b"C":
+            assert command_tag is None
+            command_tag = payload
         if kind == b"Z":
             finish = perf_counter_ns()
             assert payload == b"I"
             break
-    assert rows is not None
+    assert first is not None
+    if family == "grouped":
+        descriptor = row_description(descriptors)
+        assert descriptor == GROUPED_DESCRIPTOR, descriptor
+        row_count = len(row_payloads)
+        assert 1 <= row_count <= 65537 and command_tag == f"SELECT {row_count}\0".encode()
+        # Seal every ordered DataRow after the timed exchange. In particular,
+        # do not retain hundreds of copies of a large grouped text result.
+        digest = hashlib.sha256()
+        for payload in row_payloads:
+            digest.update(message(b"D", payload))
+        result = {"row_count": row_count, "rows_sha256": digest.hexdigest(),
+                  "sqlstate": "00000", "transaction": "I", "command_tag": command_tag[:-1].decode()}
+    else:
+        row, = rows
+        result = [value.decode() for value in row]
     # The stage report of this run, read before any other statement replaces it.
     stages = one_value(wire, "SHOW pg_qi.select_stage_timings").decode()
     cache_ppm = None
@@ -73,18 +113,23 @@ def run(wire, form, lane, value, allow_native=False):
     actual_seal = one_value(wire, "SHOW qi_select_test.data_seal").decode()
     if actual_seal != seal_id:
         raise RuntimeError("the measured-site seal became unavailable or changed")
-    return {
+    sample = {
         "data_seal": actual_seal,
         "cache_ppm": cache_ppm,
         "input": value,
         "form": form,
         "lane": lane,
-        "result": [value.decode() for value in rows],
+        "result": result,
         "first_row_ms": (first - start) / 1e6,
         "completion_ms": (finish - start) / 1e6,
         "witness": witness,
         "stages": stages,
     }
+    if family == "grouped":
+        sample["family"] = family
+        sample["cohort"] = grouped_cohort(value)
+        sample["descriptor"] = [[name.decode(), oid, typmod, fmt] for name, oid, typmod, fmt in descriptor]
+    return sample
 
 
 def condition_instance(wire, instance, form, lane, value):
@@ -112,18 +157,26 @@ data = Path(os.environ["PGQI_BENCH_DATA"])
 samples = []
 page_buffer = bytearray(4 * 1024 * 1024)
 
-confirmation = len(sys.argv) > 3 and sys.argv[3] == "confirmation"
-if confirmation:
-    values = CONFIRMATION_VALUES
-else:
-    # Training and validation share these thresholds.
-    values = tuple(int(value) for value in os.getenv("PGQI_MEASURE_VALUES", "190001,580001,840001").split(","))
+phase = sys.argv[3] if len(sys.argv) > 3 else "training"
+if phase not in ("training", "validation", "confirmation"):
+    sys.exit(f"unknown measurement phase {phase!r}")
+confirmation = phase == "confirmation"
+values = phase_inputs(family, phase)
+if not confirmation:
+    if "PGQI_MEASURE_VALUES" in os.environ:
+        specified = tuple(int(value) for value in os.environ["PGQI_MEASURE_VALUES"].split(","))
+        if family == "grouped" and specified != values:
+            sys.exit("measurement inputs differ from the frozen family/phase plan")
+        values = specified
     # run-all.sh sets each phase's repeat count and seed (fit-protocol.txt); there is no default.
     for required in ("PGQI_MEASURE_REPEATS", "PGQI_MEASURE_SEED"):
         if required not in os.environ:
             sys.exit(f"{required} is required: run-all.sh sets it for each phase")
     repeats = int(os.environ["PGQI_MEASURE_REPEATS"])
-    randomizer = random.Random(int(os.environ["PGQI_MEASURE_SEED"]))
+    seed = int(os.environ["PGQI_MEASURE_SEED"])
+    if family == "grouped" and (repeats, seed) != {"training": (4, 16497913), "validation": (6, 82401151)}[phase]:
+        sys.exit("measurement repeats or seed differ from the frozen phase plan")
+    randomizer = random.Random(seed)
 settings = (
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
@@ -131,9 +184,17 @@ settings = (
     # Each lane reports the stages of its run (PQ-84), so the compared latency shows what it contains.
     "pg_qi.measure_select_stages=on"
 )
-name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
+if family == "grouped":
+    name = b"benchmark\0" + grouped_select("$1").encode() + b"\0"
+    parameter_types = struct.pack("!HI", 1, 20)
+else:
+    name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
+    parameter_types = struct.pack("!HII", 2, 20, 1700)
 
-seal_id = read_binding(directory)["binding_sha256"]
+binding = read_binding(directory)
+if binding_family(binding) != family:
+    raise RuntimeError("measurement family differs from its independently verified seal")
+seal_id = binding["binding_sha256"]
 with connect(directory / "socket") as wire:
     affinity = backend_affinity(wire)
     if confirmation:
@@ -142,6 +203,8 @@ with connect(directory / "socket") as wire:
             raise RuntimeError("confirmation backend CPU affinity differs from calibration")
         if calibration.get("data_seal_sha256") != seal_id:
             raise RuntimeError("confirmation data seal differs from calibration")
+        if calibration.get("family", "triple") != family:
+            raise RuntimeError("confirmation family differs from calibration")
     for setting in settings:
         query(wire, "SET " + setting)
     if one_value(wire, "SHOW qi_select_test.data_seal").decode() != seal_id:
@@ -153,10 +216,10 @@ with connect(directory / "socket") as wire:
     (directory / "native-witness.json").write_text(json.dumps(reference, indent=2) + "\n")
 
 affinity_set = set(affinity)
-plan = instance_confirmation_plan(affinity) if confirmation else instance_plan(values, repeats, randomizer, affinity)
+plan = instance_confirmation_plan(affinity, family) if confirmation else instance_plan(values, repeats, randomizer, affinity)
 for block, (instance, form, sessions, value, lanes) in enumerate(plan):
     measurements = []
-    with Background(directory / "socket", settings, SUBJECT + str(BACKGROUND_INPUT), sessions - 1) as load:
+    with Background(directory / "socket", settings, subject(BACKGROUND_INPUT), sessions - 1) as load:
         if any(os.sched_getaffinity(pid) != affinity_set for pid in load.pids):
             raise RuntimeError("background PostgreSQL backend CPU affinity differs from the measurement plan")
         for lane in lanes:
@@ -176,7 +239,7 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                     # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
                     choose_lane(wire, lane)
                     start = perf_counter_ns()
-                    checked(send(wire, message(b"P", name + struct.pack("!HII", 2, 20, 1700)), message(b"S")), b"I")
+                    checked(send(wire, message(b"P", name + parameter_types), message(b"S")), b"I")
                     parse_ms = (perf_counter_ns() - start) / 1e6
                 await_sessions(wire, sessions)
                 conditioning = condition_instance(wire, instance, form, lane, value)
@@ -190,7 +253,7 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                     observed = dict(field.split("=", 1) for field in sample["witness"].split(";"))
                     assert int(observed["workload"].split(",")[CONCURRENT_QUERIES]) == sessions, sample["witness"]
                 measurements.append(sample)
-    assert len({tuple(sample["result"]) for sample in measurements}) == 1, measurements
+    assert all(sample["result"] == measurements[0]["result"] for sample in measurements), measurements
     for sample in measurements:
         sample["block"] = block
     samples.extend(measurements)
@@ -198,10 +261,10 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
         progress.write(json.dumps(measurements) + "\n")
 
 (directory / "samples.json").write_text(json.dumps(samples, indent=2) + "\n")
-for instance, form, sessions in measurement_groups(affinity):
+for instance, form, sessions, cohort in measurement_profiles(affinity, family):
     for lane in LANES:
         subset = [row for row in samples
-                  if (row["instance"], row["form"], row["sessions"], row["lane"]) == (instance, form, sessions, lane)]
-        print(instance, form, f"{sessions}s", lane, len(subset),
+                  if sample_profile(row, family) == (instance, form, sessions, cohort) and row["lane"] == lane]
+        print(instance, form, f"{sessions}s", cohort or "triple", lane, len(subset),
               f"first-row-ms={median(row['first_row_ms'] for row in subset):.2f}",
               f"completion-ms={median(row['completion_ms'] for row in subset):.2f}", flush=True)

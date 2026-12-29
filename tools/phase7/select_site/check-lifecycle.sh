@@ -7,6 +7,7 @@ source "$dir/env.sh"
 mkdir -m 700 "$dir/.phase-lifecycle"
 sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/lifecycle-inputs.txt"
 (cd "$dir" && sha256sum --strict -c prepared-seal.sha256) >>"$dir/lifecycle-inputs.txt"
+(cd "$dir" && sha256sum --strict -c prepared-workload.sha256) >>"$dir/lifecycle-inputs.txt"
 pg_config="$PREFIX/bin/pg_config"
 pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
@@ -23,5 +24,5 @@ while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"
 # Each run opens a new backend per iteration and fails if any backend ends abnormally.
 for mode in constant replace native; do
     (cd "$QI_SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m tests.phase7.select_carrier.qualified_instance_exit \
-        "$dir/socket" "${PGQI_LIFECYCLE_ITERATIONS:-30}" "$mode" "$log")
+        "$dir/socket" "${PGQI_LIFECYCLE_ITERATIONS:-30}" "$mode" "$log" "${FAMILY:-triple}")
 done

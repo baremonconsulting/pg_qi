@@ -13,7 +13,7 @@ jobs:
   qualified:
     name: Qualified beta
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 180
     outputs:
       artifact-id: ${{ steps.retain.outputs.artifact-id }}
     env:
@@ -62,8 +62,11 @@ jobs:
             "$RUNNER_TEMP/beta-build" "$RUNNER_TEMP/beta-results" "$GITHUB_SHA"
       - name: Verify generated correctness on the fitted site
         run: |
-          measured=$(cat "$RUNNER_TEMP/beta-results/measurement-directory.txt")
-          "$RUNNER_TEMP/beta-source/tools/phase7/select_site/check-generated.sh" "$measured" "$GITHUB_SHA"
+          set -euo pipefail
+          for name in measurement grouped-measurement; do
+            measured=$(cat "$RUNNER_TEMP/beta-results/$name-directory.txt")
+            "$RUNNER_TEMP/beta-source/tools/phase7/select_site/check-generated.sh" "$measured" "$GITHUB_SHA"
+          done
       - name: Record gate evidence
         if: always()
         run: |

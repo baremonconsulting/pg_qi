@@ -316,6 +316,7 @@ printf '\377\377' | dd of="$output/data/$toast" bs=1 seek=12 count=2 conv=notrun
 start_main
 python3 "$site/qualified_protocol.py" "$output/socket" | tee "$output/protocol.txt"
 python3 "$site/qualified_capabilities.py" "$output/socket" | tee "$output/capabilities.txt"
+python3 "$site/qualified_grouped.py" "$output/socket" | tee "$output/grouped.txt"
 python3 - "$output/postmaster.log" <<'PY'
 import sys
 from pathlib import Path

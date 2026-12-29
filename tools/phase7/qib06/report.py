@@ -5,11 +5,12 @@ import argparse
 import collections
 import json
 import math
+import re
 import tarfile
 from pathlib import Path
 from statistics import median
 
-from ..select_site.measurement_plan import PROFILE_SCHEMA, group_name
+from ..select_site.measurement_plan import PROFILE_SCHEMA, expected_grouped_descriptor, group_name, grouped_cohort
 from . import contract
 from .contract import ANALYTIC, MODES
 
@@ -54,6 +55,15 @@ def receipt_fields(raw):
 
 
 def check_receipt(mode, clients, request, selected, calibration):
+    grouped = calibration.get("family", "triple") == "grouped"
+    if grouped and request["kind"] in ANALYTIC:
+        count = request.get("row_count")
+        if (type(request.get("analytic_input")) is not int or request.get("sqlstate") != "00000" or
+                request.get("transaction") != "I" or request.get("types") != expected_grouped_descriptor() or
+                type(count) is not int or not 1 <= count <= 65537 or
+                request.get("command_tag") != f"SELECT {count}" or
+                not re.fullmatch(r"[0-9a-f]{64}", request.get("rows_sha256", ""))):
+            return selected.get("engine") == "duckdb", True
     if selected.get("engine") != "duckdb":
         return False, selected.get("engine") not in (None, "postgresql")
     if mode != "qualified" or request["kind"] not in ANALYTIC:
@@ -66,7 +76,10 @@ def check_receipt(mode, clients, request, selected, calibration):
             profile = calibration["windows"][profile_id]
             if profile["form"] != form:
                 return True, True
-            expected_profile = (f"{group_name(form, profile['instance'], profile['sessions'])}-"
+            cohort = profile.get("cohort")
+            if grouped and cohort != grouped_cohort(request["analytic_input"]):
+                return True, True
+            expected_profile = (f"{group_name(form, profile['instance'], profile['sessions'], cohort)}-"
                                 f"{calibration['sample_sha256'][:16]}")
         elif schema is None:
             profile = calibration["profiles"][form]
@@ -84,7 +97,7 @@ def check_receipt(mode, clients, request, selected, calibration):
         and selected.get("provider") == "pg_duckdb"
         and all(selected.get(field) == "pass" for field in ("eligible", "safe", "beneficial"))
         and selected.get("reason") == "selected"
-        and scans >= 1 and sequence > 0 and concurrent == clients
+        and (scans == 1 if grouped else scans >= 1) and sequence > 0 and concurrent == clients
         and len(workload) == len(profile["lower"]) == len(profile["upper"])
         and all(low <= measured <= high for low, measured, high in zip(profile["lower"], workload, profile["upper"]))
     )

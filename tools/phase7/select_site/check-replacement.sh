@@ -6,6 +6,8 @@ source "$dir/env.sh"
 mkdir -m 700 "$dir/.phase-replacement"
 sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/replacement-inputs.txt"
 (cd "$dir" && sha256sum --strict -c prepared-seal.sha256) >>"$dir/replacement-inputs.txt"
+(cd "$dir" && sha256sum --strict -c prepared-workload.sha256) >>"$dir/replacement-inputs.txt"
+sha256sum -c "$dir/confirmation-binaries.sha256" "$dir/confirmation-calibration.sha256" >>"$dir/replacement-inputs.txt"
 expected=$PREFIX
 replacement=$(mktemp -d "$dir/replacement.XXXXXXXX")
 expected_bin=$(realpath "$("$expected/bin/pg_config" --bindir)")
@@ -38,9 +40,17 @@ SET max_parallel_workers_per_gather=0;
 SET plan_cache_mode=force_custom_plan;
 SET duckdb.force_execution=off;
 SET pg_qi.routing_mode=qualified;
-SELECT count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag), 0.99999999999999999999999999999999999999::numeric AS amount FROM comparison_heap WHERE id >= 580001;
-SHOW pg_qi.qualified_evidence;
 SQL
+if [[ "${FAMILY:-triple}" == grouped ]]; then
+    PYTHONPATH="$dir" python3 - >>"$dir/replacement-input.sql" <<'PY'
+from grouped_subject import grouped_select
+from measurement_plan import GROUPED_CONTROL_VALUE
+print(grouped_select(f"BIGINT '{GROUPED_CONTROL_VALUE}'") + ";")
+PY
+else
+    printf '%s\n' 'SELECT count(DISTINCT aa), count(DISTINCT ab), count(DISTINCT ac), count(DISTINCT ad), count(DISTINCT ae), count(DISTINCT af), count(DISTINCT ag), 0.99999999999999999999999999999999999999::numeric AS amount FROM comparison_heap WHERE id >= 580001;' >>"$dir/replacement-input.sql"
+fi
+printf '%s\n' 'SHOW pg_qi.qualified_evidence;' >>"$dir/replacement-input.sql"
 
 for phase in control-before replaced control-after; do
     pgbin=$expected_bin
@@ -71,7 +81,7 @@ for case, engine, reason, scans in (
     ("replaced", "postgresql", "calibration", "0"),
     ("control-after", "duckdb", "selected", "1"),
 ):
-    values, audit = (root / f"{case}-result.txt").read_text().splitlines()
+    *values, audit = (root / f"{case}-result.txt").read_text().splitlines()
     reference = reference or values
     assert reference == values, (case, values)
     row = dict(field.split("=", 1) for field in audit.split(";"))

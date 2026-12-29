@@ -15,8 +15,9 @@ from tests.phase7.select_carrier.qualified_timings import configure, evidence
 from tools.phase7.qib06 import run
 
 
-def mod_count(wire):
-    return int(one_value(wire, "SELECT pg_stat_get_mod_since_analyze('comparison_heap'::regclass)"))
+def mod_count(wire, family="triple"):
+    relation = run.analytic_relation(family)
+    return int(one_value(wire, f"SELECT pg_stat_get_mod_since_analyze('{relation}'::regclass)"))
 
 
 def connections(wire):
@@ -30,10 +31,10 @@ def wait_single(wire):
         time.sleep(0.01)
 
 
-def wait_published(wire, count):
+def wait_published(wire, count, family="triple"):
     deadline = time.monotonic() + 10
     while True:
-        value = mod_count(wire)
+        value = mod_count(wire, family)
         if value >= count:
             return value
         assert time.monotonic() < deadline, ("writer stats did not become visible", value, count)
@@ -48,14 +49,17 @@ def begin_reader(wire, consistency):
     assert one_value(wire, "SHOW transaction_read_only") == b"on"
 
 
-def compare(wire, label, count):
+def compare(wire, label, count, family="triple"):
+    request = ["analytic_literal", run.control_threshold(family)]
     query(wire, "SET LOCAL pg_qi.routing_mode=qualified")
-    sample = run.perform(wire, ["analytic_literal", run.SMOKE_THRESHOLD])
+    sample = run.perform(wire, request, family)
     receipt = evidence(wire)
     query(wire, "SET LOCAL pg_qi.routing_mode=off")
-    native = run.perform(wire, ["analytic_literal", run.SMOKE_THRESHOLD])
+    native = run.perform(wire, request, family)
     query(wire, "SET LOCAL pg_qi.routing_mode=qualified")
     fields = ("sqlstate", "transaction", "row_count", "types", "rows_sha256")
+    if family == "grouped":
+        fields += ("command_tag",)
     assert all(sample[key] == native[key] for key in fields), (label, sample, native)
     assert sample["sqlstate"] == "00000" and sample["transaction"] == "T", sample
     return {"label": label, "mod_since_analyze": count, "connections": connections(wire),

@@ -7,8 +7,8 @@ import threading
 import time
 from pathlib import Path
 
-from protocol import (assert_error, batch, checked, connect, data_rows, message, one_value, query, send, sql,
-                      typed_read)
+from protocol import (assert_error, batch, checked, connect, data_rows, message, one_value, query,
+                      row_description, send, sql, typed_read)
 from qualified_protocol import execute_named, expect_failure, receipt
 
 
@@ -428,20 +428,6 @@ def stored_types(wire):
 
 
 VARCHAROID = 1043
-
-
-def row_description(replies):
-    """(name, type OID, type modifier, format) of each column in the one RowDescription among the replies."""
-    body, = [payload for kind, payload in replies if kind == b"T"]
-    count, = struct.unpack_from("!H", body)
-    offset, columns = 2, []
-    for _ in range(count):
-        end = body.index(b"\0", offset)
-        _, _, oid, _, typmod, output_format = struct.unpack_from("!IhIhiH", body, end + 1)
-        columns.append((body[offset:end], oid, typmod, output_format))
-        offset = end + 1 + 18
-    assert offset == len(body), body
-    return columns
 
 
 def varchar150(wire):

@@ -97,7 +97,7 @@ def summarize(samples, rounds):
     return {"configurations": configurations, "layers": layers}
 
 
-def session(socket, config, requests):
+def session(socket, config, requests, family="triple"):
     completions = []
     results = []
     with connect(socket, timeout=120) as wire:
@@ -107,12 +107,12 @@ def session(socket, config, requests):
             query(wire, "SET duckdb.force_execution=off")
         if config.mode:
             query(wire, "SET pg_qi.routing_mode=" + config.mode)
-        for name, (statement, oids) in run.QUERIES.items():
+        for name, (statement, oids) in run.query_specs(family).items():
             parameters = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
             parse = name.encode() + b"\0" + statement.encode() + b"\0" + parameters
             checked(send(wire, message(b"P", parse), message(b"S")), b"I")
         for request in requests:
-            sample = run.perform(wire, request)
+            sample = run.perform(wire, request, family)
             if sample["sqlstate"] != "00000":
                 raise ValueError(f"{config.name}: {request[0]} failed with {sample['sqlstate']}")
             completions.append(sample["completion_ns"])
@@ -140,7 +140,8 @@ def measure(pilot, build, site, output, cycles):
     corpus = json.loads((pilot / "frozen/corpus.json").read_text())
     contract.schedule(corpus)
     requests = [request for block in corpus["blocks"] for request in block["queries"] if request[0] not in ANALYTIC]
-    files = run.relation_paths(pilot)
+    family = run.site_family(site)
+    files = run.relation_paths(pilot, family)
     calibration = site.parent / "calibration.json"
     expected_seal = json.loads(calibration.read_text()).get("data_seal_sha256")
     affinity = sorted(os.sched_getaffinity(0))
@@ -173,7 +174,7 @@ def measure(pilot, build, site, output, cycles):
                 with run.server(pilot, build / "prefix", site, config.server_mode(), 1, log,
                                 preload=config.preload(site)) as (socket, _):
                     initial, prepared = run.prepare_cache(files, "warm")
-                    completions, identity, result_digest = session(socket, config, requests)
+                    completions, identity, result_digest = session(socket, config, requests, family)
                 stream.write(json.dumps({"cycle": cycle, "position": position, "configuration": name,
                                          "cache_initial_ppm": initial, "cache_prepared_ppm": prepared,
                                          "completion_ns": completions, "backend": identity,

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 b=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+source "$b/env.sh"
 mkdir -m 700 "$b/.run-all"
 set -o noclobber
-for phase in lifecycle training validation confirmation instances replacement gates points pgss seal; do
+for phase in lifecycle training validation confirmation instances replacement gates points identity pgss seal; do
     test ! -e "$b/.phase-$phase"
 done
 # Keep the first terminal status of every phase. A started phase without an
@@ -24,9 +26,9 @@ run_phase() {
 }
 cp "$b/fixture-windows.h" "$b/windows.h"
 run_phase lifecycle lifecycle.log bash "$b/check-lifecycle.sh"
-run_phase training training.log env PGQI_MEASURE_VALUES=190001,580001,840001 \
+run_phase training training.log env -u PGQI_MEASURE_VALUES \
     PGQI_MEASURE_SEED=16497913 PGQI_MEASURE_REPEATS=4 bash "$b/run.sh" training
-run_phase validation validation.log env PGQI_MEASURE_VALUES=190001,580001,840001 \
+run_phase validation validation.log env -u PGQI_MEASURE_VALUES \
     PGQI_MEASURE_SEED=82401151 PGQI_MEASURE_REPEATS=6 bash "$b/run.sh" validation
 run_phase fit fit.log python3 "$b/fit.py" "$b"
 run_phase confirmation confirmation.log bash "$b/run.sh" confirmation
@@ -36,8 +38,10 @@ run_phase replacement replacement.log bash "$b/check-replacement.sh"
 run_phase gates gates.log bash "$b/check-gates.sh"
 run_phase points point-reads.log bash "$b/point-reads.sh"
 cat "$b/lifecycle.log" "$b/report.log" "$b/instances.log" "$b/replacement.log" "$b/gates.log" "$b/point-reads.log"
-# shellcheck source=/dev/null
-source "$b/env.sh"
+if [[ "${FAMILY:-triple}" == grouped ]]; then
+    run_phase identity identity.log bash "$b/check-identity.sh" fitted
+    cat "$b/identity.log"
+fi
 if [[ -n ${MONITOR_TRACK:-} ]]; then
     run_phase pgss pgss.log bash "$b/check-pgss.sh"
     cat "$b/pgss.log"
