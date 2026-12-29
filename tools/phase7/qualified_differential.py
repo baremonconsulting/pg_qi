@@ -65,7 +65,7 @@ def cases():
         Case("generic-bind", "bind", threshold, seed, "refused", "uncalibrated",
              plan="force_generic_plan"),
         Case("binary-bind", "bind", threshold, seed, "refused", "site_scope", output_format=1),
-        Case("read-write-literal", "literal", threshold, seed, "refused", "context", read_only=False),
+        Case("read-write-literal", "literal", threshold, seed, "refused", "site_scope", read_only=False),
         Case("invalid-numeric-bind", "bind", threshold, seed, "input-error", "bind",
              sqlstate="22P02"),
     ))

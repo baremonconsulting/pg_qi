@@ -67,7 +67,7 @@ class QualifiedDifferentialTest(unittest.TestCase):
         report = self.check(document())
         self.assertEqual(report["accepted_by_form"], {"literal": 3, "bind": 3})
         self.assertEqual(report["provider_scans"], 6)
-        self.assertEqual(report["refusals_by_reason"], {"uncalibrated": 1, "site_scope": 1, "context": 1})
+        self.assertEqual(report["refusals_by_reason"], {"uncalibrated": 1, "site_scope": 2})
         self.assertEqual(report["input_errors_by_sqlstate"], {"22P02": 1})
 
     def test_zero_actual_delegation_fails_even_with_identical_rows(self):
