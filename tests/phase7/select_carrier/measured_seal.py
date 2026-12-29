@@ -13,7 +13,10 @@ from tests.phase7.select_carrier.measured_stats_confidence import (
 from tests.phase7.select_carrier.protocol import assert_error, connect, one_value, query, send, sql
 from tests.phase7.select_carrier.qualified_reuse import outcome
 from tests.phase7.select_carrier.qualified_timings import configure, evidence, read
-from tools.phase7.qib06 import run
+from tools.phase7.qib06 import report, run
+
+
+UNCALIBRATED = "not_observed;reason=uncalibrated;engine=postgresql"
 
 
 def current_seal(wire):
@@ -22,11 +25,13 @@ def current_seal(wire):
 
 def same_results(wire, kind, family):
     adopted = outcome(read(wire, kind, family))
-    receipt = evidence(wire)
+    raw = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+    receipt = report.receipt_fields(raw)
     query(wire, "SET pg_qi.routing_mode=off")
     native = outcome(run.perform(wire, [kind, run.control_threshold(family)], family))
     assert adopted == native and adopted["sqlstate"] == "00000", (adopted, native)
-    return {"result": adopted, "native_result": native, "receipt": receipt}
+    return {"result": adopted, "native_result": native, "receipt": receipt,
+            **({"uncalibrated_receipt": raw} if family == "grouped" and raw == UNCALIBRATED else {})}
 
 
 def positive(socket, seal, family):
@@ -47,6 +52,9 @@ def positive(socket, seal, family):
 
 def refuse(record, statistics=True):
     receipt = record["receipt"]
+    if not statistics and record.get("uncalibrated_receipt") == UNCALIBRATED:
+        assert receipt == {"engine": "postgresql", "reason": "uncalibrated"}, record
+        return
     assert receipt["engine"] == "postgresql" and receipt["provider_scans"] == "0", record
     if statistics:
         assert receipt["reason"] == "stats_unconfident", record

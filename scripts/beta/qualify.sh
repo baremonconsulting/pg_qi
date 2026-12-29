@@ -121,10 +121,11 @@ if [ "${BETA_MEASURE:-0}" = 1 ]; then
     } >"$output/measurement-compilers.log" 2>&1
     qualify_measurement() {
         local family=$1 subdir=$2 name=$3 measured
-        measured=$(PGQI_SITE_FAMILY="$family" PG_DUCKDB_CC="$provider_cc" PG_DUCKDB_CXX="$provider_cxx" \
+        measured=$(PGQI_SITE_FAMILY="$family" PGQI_SITE_RECEIPT="$output/$name-directory.txt" \
+            PG_DUCKDB_CC="$provider_cc" PG_DUCKDB_CXX="$provider_cxx" \
             bash "$root/tools/phase7/select_site/prepare.sh" "$build/prefix" "$PG_DUCKDB_SOURCE" \
             "$output/$subdir" 2>"$output/prepare-$name.log") || return
-        printf '%s\n' "$measured" >"$output/$name-directory.txt"
+        test "$measured" = "$(cat "$output/$name-directory.txt")" || return
         bash "$measured/run-all.sh" >"$output/$name.log" 2>&1
     }
     qualify_measurement grouped measure-grouped grouped-measurement

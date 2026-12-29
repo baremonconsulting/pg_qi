@@ -26,7 +26,7 @@ class CIGateTest(unittest.TestCase):
             member.size = 4
             tar.addfile(member, io.BytesIO(b"test"))
 
-    def functional(self, passed=True, grouped=False, measured=False):
+    def functional(self, passed=True, grouped=False, measured=False, interrupted=False):
         build, qualification = self.root / "build", self.root / "qualification"
         build.mkdir()
         qualification.mkdir()
@@ -48,6 +48,16 @@ class CIGateTest(unittest.TestCase):
             (qualification / "qualified.log").write_text("PASS grouped COUNT/SUM: test\n")
         (qualification / "pgss").mkdir()
         (qualification / "pgss/result.txt").write_text("PGSS fixture PASS (test)\n")
+        if interrupted:
+            site = qualification / "measure-grouped/perf/b.interrupted"
+            site.mkdir(parents=True)
+            (qualification / "grouped-measurement-directory.txt").write_text(str(site) + "\n")
+            (qualification / "prepare-grouped-measurement.log").write_text("preparation log\n")
+            (qualification / "grouped-measurement.log").write_text("interrupted measurement\n")
+            (qualification / "qualification.exit").write_text("1\n")
+            (qualification / "measurement.status").write_text("FAIL\n")
+            (site / "measurement-progress.jsonl").write_text('[{"block":0}]\n')
+            (site / "training.log").write_text("interrupted phase\n")
         output = self.root / "evidence"
         evidence.collect(SimpleNamespace(build=build, qualification=qualification, output=output, archive=self.archive,
                                          revision=REVISION, origin="pull_request", run_url=RUN_URL, sanitizer="none"))
@@ -124,6 +134,19 @@ class CIGateTest(unittest.TestCase):
                 self.check(index, "differential")
         self.assertEqual([call.args[3] for call in verifier.call_args_list], ["triple", "grouped"])
 
+    def test_interrupted_grouped_attempt_retains_completed_pairs_and_diagnostics(self):
+        self.grouped_archive()
+        index = self.functional(grouped=True, interrupted=True)
+        record = json.loads(index.read_text())
+        self.assertEqual(record["status"]["measurement"], "FAIL")
+        names = ("measurement-grouped/measurement-progress.jsonl", "measurement-grouped/training.log",
+                 "qualification/prepare-grouped-measurement.log", "qualification/grouped-measurement.log",
+                 "qualification/grouped-measurement-directory.txt")
+        for name in names:
+            self.assertEqual(record["files"][name], evidence.sha256(index.parent / name))
+        with self.assertRaisesRegex(ValueError, "real measurement required"):
+            self.check(index, "measured")
+
     def test_grouped_workload_must_match_exact_archived_sources(self):
         self.grouped_archive()
         sources = evidence.archive_workload_sources(self.archive)
@@ -148,3 +171,24 @@ class CIGateTest(unittest.TestCase):
         write_manifest()
         with self.assertRaisesRegex(ValueError, "exact archived family"):
             evidence.verify_workload_sources(site, "grouped", sources["grouped"])
+
+    def test_historical_replay_uses_verified_local_git_bytes(self):
+        source = self.root / "checkout"
+        source.mkdir()
+        contents = {name: ("historical " + name).encode() for name in evidence.REPLAY_SOURCES}
+        with tarfile.open(self.archive, "w:gz", pax_headers={"comment": REVISION}) as tar:
+            for name, content in contents.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                tar.addfile(member, io.BytesIO(content))
+
+        def exact_git(command, **kwargs):
+            return SimpleNamespace(stdout=contents[command[-1].split(":", 1)[1]])
+
+        with patch.object(evidence.subprocess, "run", side_effect=exact_git):
+            with evidence.historical_replay_source(self.archive, REVISION, source) as replay:
+                self.assertEqual({name: (replay / name).read_bytes() for name in contents}, contents)
+        with patch.object(evidence.subprocess, "run", return_value=SimpleNamespace(stdout=b"altered")):
+            with self.assertRaisesRegex(ValueError, "differs from the local Git revision"):
+                with evidence.historical_replay_source(self.archive, REVISION, source):
+                    self.fail("different historical source must never be used")

@@ -78,8 +78,11 @@ def prepare(wire, routing):
     query(wire, "SET pg_qi.routing_mode=" + routing)
 
 
-def decision(wire):
-    facts = dict(field.split("=", 1) for field in one_value(wire, "SHOW pg_qi.qualified_evidence").decode().split(";"))
+def decision(wire, allow_uncalibrated=False):
+    raw = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+    if allow_uncalibrated and raw == "not_observed;reason=uncalibrated;engine=postgresql":
+        return {"engine": "postgresql", "reason": "uncalibrated", "raw": raw}, []
+    facts = dict(field.split("=", 1) for field in raw.split(";"))
     return facts, [int(value) for value in facts.get("workload", "").split(",") if value]
 
 
@@ -360,15 +363,16 @@ with connect(directory / "socket") as wire:
     query(wire, "DECLARE gate NO SCROLL CURSOR FOR " + SUBJECT)
     rows, _ = timed(wire, "FETCH 1 FROM gate")
     assert rows == reference[:1], rows
-    facts, workload = decision(wire)
+    facts, workload = decision(wire, allow_uncalibrated=family == "grouped")
     monitor_track = os.getenv("PGQI_MONITOR_TRACK", "")
     if monitor_track:
         assert one_value(wire, "SHOW pg_stat_statements.track").decode() == monitor_track
     # PGSS processes DECLARE as a nested utility. With track=top it supplies
     # no per-query timer for this cursor, so the router refuses before the site.
     reason = "capture" if monitor_track == "top" else "site_scope"
-    assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"],
-            facts["provider_scans"]) == ("postgresql", reason, "cursor", "0", "0"), facts
+    if facts["reason"] != "uncalibrated":
+        assert (facts["engine"], facts["reason"], facts["invocation"], facts["proposals"],
+                facts["provider_scans"]) == ("postgresql", reason, "cursor", "0", "0"), facts
     assert not workload, facts
     if family == "grouped":
         assert rows + data_rows(query(wire, "FETCH ALL FROM gate")) == reference
@@ -389,11 +393,11 @@ with connect(directory / "socket") as wire:
     prepare(wire, "qualified")
     rows, _ = timed(wire, oid_subject)
     assert rows == oid_reference, rows
-    facts, _ = decision(wire)
+    facts, _ = decision(wire, allow_uncalibrated=family == "grouped")
     if family == "grouped":
         # A changed grouped workload can leave the native window before the
         # provider sees the unsupported oid expression.
-        assert facts["engine"] == "postgresql" and facts.get("provider_scans", "0") == "0", facts
+        assert facts["engine"] == "postgresql" and (facts["reason"] == "uncalibrated" or facts["provider_scans"] == "0"), facts
     else:
         assert facts["engine"] == "postgresql" and facts["reason"] not in ("site_storage", "site_scope", "capacity"), facts
     report["oid_constant"] = facts

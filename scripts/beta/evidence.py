@@ -7,8 +7,11 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -67,6 +70,8 @@ WORKLOAD_COMMON = {name: "tools/phase7/select_site/" + name for name in (
     "point-reads.sh", "point-reads.py", "point-reads.json", "wait-seal.sh", "stop-sealed.sh", "check-server-log.sh",
 )}
 WORKLOAD_COMMON["grouped_subject.py"] = "tests/phase7/select_carrier/grouped_subject.py"
+REPLAY_SOURCES = tuple(WORKLOAD_COMMON[name] for name in (
+    "fit.py", "report.py", "measurement_plan.py", "margin_evidence.py", "seal_binding.py", "point-reads.json"))
 WORKLOAD_FAMILY = {
     "triple": {"fixture.sql": "comparison-heap.sql", "comparison-heap-proof.sql": "comparison-heap-proof.sql",
                "seal-catalog.sql": "seal-catalog.sql", "seal-identity.sql": "seal-identity.sql", "cache-files.sql": "cache-files.sql"},
@@ -94,6 +99,11 @@ CI_MEASUREMENT_FILES = ("qualification-phases.tsv", "revisions.txt", "build_ids.
                         "training-progress.jsonl", "validation-progress.jsonl", "confirmation-progress.jsonl")
 CI_DIFFERENTIAL_FILES = ("exit.txt", "inputs.log", "binaries.sha256", "postmaster.log", "cleanup.log",
                          "seal-ready.txt", "corpus.json", "cases.jsonl", "report.json")
+MEASUREMENT_ATTEMPT_FILES = ("measurement-progress.jsonl", "samples.json", "native-witness.json",
+                             "bench/initdb.log", "bench/setup.log", "bench/setup-postmaster.log", "bench/cleanup.log",
+                             "variant/build.log", "variant/attestation-change.diff", "variant/engine.sha256",
+                             "variant/engine-verified.txt", "variant/binaries.sha256", "seal-check/new-site/build.log",
+                             "seal-check/reservation-site/build.log", "identity-fitted/expired/build.log")
 CI_GATES = ("functional", "measured", "differential")
 
 
@@ -158,6 +168,41 @@ def verify_workload_sources(directory, family, expected):
         raise ValueError("prepared workload differs from the exact archived family")
 
 
+@contextmanager
+def historical_replay_source(archive_path, revision, source):
+    """Use exact historical decision code from a matching checkout or local Git object."""
+    archived = {}
+    with tarfile.open(archive_path, "r:gz") as archive:
+        for member in archive:
+            for name in REPLAY_SOURCES:
+                if member.name == name or member.name.endswith("/" + name):
+                    if name in archived or not member.isfile():
+                        raise ValueError("invalid historical replay source archive")
+                    with archive.extractfile(member) as stream:
+                        archived[name] = digest(stream)
+    if set(archived) != set(REPLAY_SOURCES):
+        raise ValueError("incomplete historical replay source archive")
+    if all((source / name).is_file() and sha256(source / name) == checksum for name, checksum in archived.items()):
+        yield source
+        return
+    # Never run code merely because it was supplied inside an evidence archive.
+    # Retrieve the exact revision from the local repository and compare bytes.
+    with tempfile.TemporaryDirectory(prefix="pgqi-historical-replay-") as temporary:
+        replay = Path(temporary)
+        for name, checksum in archived.items():
+            try:
+                content = subprocess.run(["git", "-C", str(source), "show", f"{revision}:{name}"],
+                                         check=True, capture_output=True).stdout
+            except (OSError, subprocess.CalledProcessError) as error:
+                raise ValueError("historical CI evidence requires the exact source checkout or local Git revision") from error
+            if hashlib.sha256(content).hexdigest() != checksum:
+                raise ValueError(f"historical replay source differs from the local Git revision: {name}")
+            target = replay / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        yield replay
+
+
 def read_measured_seal(directory):
     binding = json.loads((directory / "seal-binding.json").read_text())
     claimed = binding.pop("binding_sha256")
@@ -214,7 +259,10 @@ def verify_seal_receipt(record, selected, reason=None, family="triple"):
                  result.get("command_tag") == f"SELECT {result['row_count']}")
     else:
         shape = result.get("row_count") == 1 and bool(result.get("types"))
-    if (receipt.get("engine") != engine or receipt.get("provider_scans") != ("1" if selected else "0") or
+    no_carrier = (family == "grouped" and not selected and reason is None and
+                  record.get("uncalibrated_receipt") == "not_observed;reason=uncalibrated;engine=postgresql" and
+                  receipt == {"engine": "postgresql", "reason": "uncalibrated"})
+    if (receipt.get("engine") != engine or (not no_carrier and receipt.get("provider_scans") != ("1" if selected else "0")) or
             (reason is not None and receipt.get("reason") != reason) or
             result != record.get("native_result") or result.get("sqlstate") != "00000" or
             not shape or
@@ -580,7 +628,10 @@ def collect(args):
     retain(qualification, "qualification", ("manifest.txt", "qualification.exit", "functional.status",
                                            "measurement.status", "sanitizer.status", "result.txt",
                                            "sanitizer-coverage.txt", "stats-confidence.status",
-                                           "stats-reference.log", "stats-fixture.log", *CI_FUNCTIONAL_FILES))
+                                           "stats-reference.log", "stats-fixture.log", *CI_FUNCTIONAL_FILES,
+                                           "measurement-compilers.log", "prepare-measurement.log", "measurement.log",
+                                           "prepare-grouped-measurement.log", "grouped-measurement.log",
+                                           "measurement-directory.txt", "grouped-measurement-directory.txt"))
     for suite in ("stats-reference", "stats-fixture"):
         retain(qualification / suite, suite, ("observations.json", "binaries.sha256", "build_ids.h",
                                              "fixture-binding.h", "fixture-seal.log", "test.log",
@@ -608,6 +659,13 @@ def collect(args):
         if family == "grouped":
             files += GROUPED_SEAL_FILES + GROUPED_IDENTITY_FILES
         retain(measured, category, files)
+        # A failed or interrupted phase may have only a completed pair prefix,
+        # a partial control report or preparation diagnostics. Preserve those
+        # inputs without requiring them in a successful historical archive.
+        attempts = {str(path.relative_to(measured)) for pattern in (
+            "*.log", "*-native-witness.json", "*-inputs.txt", "*-seal-ready.txt", "seal-check/*.json",
+            "seal-check/*.log", "identity-fitted/*.json", "identity-fitted/*.log") for path in measured.glob(pattern)}
+        retain(measured, category, (*MEASUREMENT_ATTEMPT_FILES, *sorted(attempts)))
         retain(measured / "qualified-generated", category + "/qualified-generated", CI_DIFFERENTIAL_FILES)
         if states["measurement"] == "PASS" and args.archive.is_file() and archive_needs_measurement_seal(args.archive):
             verify_measurement_seal(measured, archive_reservation_sources(args.archive),
@@ -736,7 +794,7 @@ def require_files(record, required):
         raise ValueError(f"missing current CI evidence: {', '.join(sorted(missing))}")
 
 
-def verify_ci_site(directory, record, category, family, revision, reservation_sources, workload_sources, differential):
+def verify_ci_site(directory, record, category, family, revision, reservation_sources, workload_sources, differential, source=None):
     from scripts.beta import monitored_evidence as measured
     from tools.phase7 import qualified_differential, qualified_grouped_differential
 
@@ -765,7 +823,8 @@ def verify_ci_site(directory, record, category, family, revision, reservation_so
     affinity = calibration["cpu_affinity"]
     pair_plan = {"pairs": measured.frozen_pairs(affinity, family), "environment": {"cpu_affinity": affinity}, "family": family}
     result = {"pairs": {phase: measured.sample_pairs(site, phase, pair_plan, seal) for phase in measured.SAMPLE_PHASES}}
-    source = Path(__file__).resolve().parents[2]
+    if source is None:
+        source = Path(__file__).resolve().parents[2]
     if workload_sources is not None:
         # Replay the same decision code that produced the exact archived inputs.
         for name in ("fit.py", "report.py", "measurement_plan.py", "margin_evidence.py", "seal_binding.py"):
@@ -854,9 +913,13 @@ def check_ci(args):
         raise ValueError("qualification result differs from CI revision")
     reservation_sources = archive_reservation_sources(args.archive)
     differential = args.gate == "differential"
-    result.update(verify_ci_site(directory, record, "measurement", "triple", args.revision, reservation_sources,
-                                 workload_sources["triple"] if workload_sources is not None else None, differential))
-    if workload_sources is not None:
+    if workload_sources is None:
+        with historical_replay_source(args.archive, args.revision, Path(__file__).resolve().parents[2]) as source:
+            result.update(verify_ci_site(directory, record, "measurement", "triple", args.revision, reservation_sources,
+                                         None, differential, source))
+    else:
+        result.update(verify_ci_site(directory, record, "measurement", "triple", args.revision, reservation_sources,
+                                     workload_sources["triple"], differential))
         result["grouped"] = verify_ci_site(directory, record, "measurement-grouped", "grouped", args.revision,
                                            reservation_sources, workload_sources["grouped"], differential)
     return result

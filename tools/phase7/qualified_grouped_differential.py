@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 import random
 import re
 import struct
@@ -12,7 +13,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from tests.phase7.select_carrier.grouped_subject import grouped_select
-from tests.phase7.select_carrier.protocol import connect, data_rows, message, query
+from tests.phase7.select_carrier.protocol import connect, data_rows, message, one_value, query
+from tests.phase7.select_carrier.qualified_timings import configure
 from tools.phase7.generated_differential import FIXED_SEEDS
 from tools.phase7.qib06 import contract, report, run
 from tools.phase7.qualified_differential import error_fields, require, sample, verify_context
@@ -21,6 +23,7 @@ from tools.phase7.select_site.measurement_plan import GROUPED_COHORTS, expected_
 
 SCHEMA = "pg_qi.qualified_grouped_differential.v1"
 OPERATION = "grouped_smallint_count_sum_with_range"
+UNCALIBRATED = "not_observed;reason=uncalibrated;engine=postgresql"
 
 
 @dataclass(frozen=True)
@@ -78,7 +81,7 @@ def cases():
         Case("generic-bind", "bind", value, seed, cohort, "refused", "generic", plan="force_generic_plan"),
         Case("binary-bind", "bind", value, seed, cohort, "refused", "site_scope", output_format=1),
         Case("read-write-literal", "literal", value, seed, cohort, "refused", "site_scope", read_only=False),
-        Case("uncalibrated-region", "literal", 580001, None, None, "refused", "site_scope"),
+        Case("uncalibrated-region", "literal", 580001, None, None, "refused", "uncalibrated"),
         Case("unsupported-predicate", "literal", value, seed, cohort, "refused", "unsupported", unsupported_filter=True),
         Case("invalid-integer-bind", "bind", value, seed, cohort, "input-error", "bind", sqlstate="22P02"),
     ))
@@ -106,7 +109,28 @@ def observation(replies):
             "scan_notices": [notice for notice in notices if notice.startswith("(PGDuckDB/PostgresTableReader)")]}
 
 
-def verify_lane(case, lane, mode, calibration):
+def native_plan(socket, case):
+    with connect(socket, timeout=120) as wire:
+        configure(wire, "off", False)
+        return json.loads(one_value(wire, "EXPLAIN (FORMAT JSON) " + case.statement()))[0]["Plan"]
+
+
+def outside_native_windows(plan, calibration):
+    """Use conservative bounds for EXPLAIN's rounded cost/row estimates."""
+    require(plan["Node Type"] != "Custom Scan", "expected the PostgreSQL native plan")
+    dimensions = (("native_startup_cost", "Startup Cost", 1000, 6),
+                  ("native_total_cost", "Total Cost", 1000, 6), ("native_rows", "Plan Rows", 1, 1))
+    observed = []
+    for axis, key, scale, padding in dimensions:
+        value = plan[key]
+        require(type(value) in (int, float) and math.isfinite(value) and value >= 0, "invalid native estimate")
+        estimate = math.ceil(value * scale)
+        observed.append((calibration["axes"].index(axis), estimate - padding, estimate + padding))
+    return all(any(high < window["lower"][axis] or low > window["upper"][axis]
+                   for axis, low, high in observed) for window in calibration["windows"].values())
+
+
+def verify_lane(case, lane, mode, calibration, plan=None):
     verify_context(case, lane, mode, calibration)
     result = lane["result"]
     require(result["sqlstate"] == case.sqlstate and result["transaction"] == "I", f"{case.name}/{mode}: SQLSTATE or transaction")
@@ -144,10 +168,13 @@ def verify_lane(case, lane, mode, calibration):
         require(len(filters) == 1 and re.fullmatch(rf"Filter: \(id >= (?:{case.threshold}|'{case.threshold}'::bigint)\)", filters[0]),
                 f"{case.name}: provider scanned a different range")
         return 1
-    if case.reason == "generic" and raw == "not_observed;reason=uncalibrated;engine=postgresql":
-        pass
+    if case.reason in ("generic", "uncalibrated") or (case.reason == "unsupported" and raw == UNCALIBRATED):
+        require(raw == UNCALIBRATED, f"{case.name}: expected an uncalibrated native plan: {raw}")
+        if case.reason != "generic":
+            require(plan is not None and outside_native_windows(plan, calibration),
+                    f"{case.name}: missing native estimates outside every fitted window")
     else:
-        reasons = {"site_scope"} if case.reason in ("generic", "site_scope") else {
+        reasons = {"site_scope"} if case.reason == "site_scope" else {
             "site_scope", "provider", "semantics", "plan", "profile_unknown"}
         require(receipt.get("engine") == "postgresql" and receipt.get("reason") in reasons and
                 receipt.get("sequence") == "1" and receipt.get("provider_scans") == "0", f"{case.name}: unexpected refusal: {raw}")
@@ -169,7 +196,7 @@ def verify(document, calibration, calibration_sha256, revision):
     for case, record in zip(expected, document["cases"], strict=True):
         native, qualified = record["native"], record["qualified"]
         verify_lane(case, native, "off", calibration)
-        count = verify_lane(case, qualified, "qualified", calibration)
+        count = verify_lane(case, qualified, "qualified", calibration, record.get("native_plan"))
         require(native["result"] == qualified["result"], f"{case.name}: different ordered PostgreSQL result")
         receipt = report.receipt_fields(qualified["receipt"])
         coverage.append({"case": case.name, "cohort": case.cohort, "form": case.form, "operation": OPERATION,
@@ -212,6 +239,8 @@ def main():
         for case in corpus:
             record = {"case": case.name, "native": sample(socket, case, "off", files, observation),
                       "qualified": sample(socket, case, "qualified", files, observation)}
+            if case.reason in ("uncalibrated", "unsupported"):
+                record["native_plan"] = native_plan(socket, case)
             document["cases"].append(record)
             stream.write(json.dumps(record, sort_keys=True) + "\n")
             stream.flush()

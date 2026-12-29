@@ -2,8 +2,10 @@ import copy
 import unittest
 
 from tools.phase7 import qualified_differential as suite
+from tools.phase7 import qualified_grouped_differential as grouped
 from tools.phase7.qib06 import run
 from tools.phase7.select_site.measurement_plan import CONFIRMATION_VALUES, PROFILE_SCHEMA
+from tools.phase7.select_site.measurement_plan import expected_grouped_descriptor
 
 
 REVISION = "1" * 40
@@ -140,3 +142,32 @@ class QualifiedDifferentialTest(unittest.TestCase):
         data["calibration_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "wrong differential evidence identity"):
             self.check(data)
+
+
+class GroupedRefusalTest(unittest.TestCase):
+    def test_exact_uncalibrated_receipt_requires_outside_native_estimates(self):
+        fitted = {"cpu_affinity": [0, 1], "data_seal_sha256": SEAL,
+                  "axes": ["native_startup_cost", "native_total_cost", "native_rows"],
+                  "windows": {"low": {"lower": [4000, 4500, 60], "upper": [6000, 6500, 80]},
+                              "high": {"lower": [9000, 9500, 60], "upper": [11000, 11500, 80]}}}
+        plan = {"Node Type": "Aggregate", "Startup Cost": 7.0, "Total Cost": 7.5, "Plan Rows": 70}
+        case = next(case for case in grouped.cases() if case.name == "uncalibrated-region")
+        result = {"sqlstate": "00000", "transaction": "I", "types": expected_grouped_descriptor(),
+                  "row_count": 70, "rows_sha256": "a" * 64, "commands": ["SELECT 70"]}
+        observed = {"settings": {"pg_qi.enabled": "on", "pg_qi.routing_mode": "qualified",
+                                  "duckdb.force_execution": "off", "duckdb.log_pg_explain": "on",
+                                  "pg_qi.qualified_evidence_version": "1", "qi_select_test.data_seal": SEAL,
+                                  "qi_select_test.connections": "1", "plan_cache_mode": case.plan,
+                                  "default_transaction_read_only": "on"},
+                    "backend_pid": 1, "cpu_affinity": [0, 1], "capacity_before": "free", "capacity_after": "free",
+                    "receipt_before": "none", "receipt": grouped.UNCALIBRATED, "result": result,
+                    "recovery": None, "scan_notices": []}
+        self.assertEqual(grouped.verify_lane(case, observed, "qualified", fitted, plan), 0)
+        with self.assertRaisesRegex(ValueError, "outside every fitted window"):
+            grouped.verify_lane(case, observed, "qualified", fitted,
+                                {**plan, "Startup Cost": 6.0, "Total Cost": 6.5})
+        with self.assertRaisesRegex(ValueError, "expected an uncalibrated native plan"):
+            grouped.verify_lane(case, {**observed, "receipt": "engine=postgresql;reason=site_scope;sequence=1;proposals=0;provider_scans=0"},
+                                "qualified", fitted, plan)
+        with self.assertRaisesRegex(ValueError, "provider scanned despite refusal"):
+            grouped.verify_lane(case, {**observed, "scan_notices": ["unexpected scan"]}, "qualified", fitted, plan)

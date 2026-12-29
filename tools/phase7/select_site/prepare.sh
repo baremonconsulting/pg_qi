@@ -50,6 +50,10 @@ mkdir -p -m 700 "$work_root" "$work_root/perf"
 work_root=$(realpath "$work_root")
 dir=$(mktemp -d "$work_root/perf/b.XXXXXX")
 chmod 700 "$dir"
+# Record the isolated site as soon as it exists, even if preparation fails.
+if [[ -n ${PGQI_SITE_RECEIPT:-} ]]; then
+    (set -o noclobber; printf '%s\n' "$dir" >"$PGQI_SITE_RECEIPT")
+fi
 printf 'Measurement evidence %s\n' "$dir" >&2
 data_root="$dir/bench"
 cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,site_measurement_seal.h,seal_binding.py,wait-seal.sh,check-server-log.sh,stop-sealed.sh,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,check-pgss.sh,check-seal.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
