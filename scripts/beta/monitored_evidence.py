@@ -15,8 +15,8 @@ import tempfile
 from pathlib import Path
 from statistics import median, quantiles
 
-from scripts.beta.evidence import (MEASUREMENT_FILES, MEASUREMENT_SEAL_FILES, read_measured_seal,
-                                   sha256, verify_measurement_seal)
+from scripts.beta.evidence import (MEASUREMENT_FILES, MEASUREMENT_SEAL_FILES, archive_reservation_sources,
+                                   read_measured_seal, sha256, verify_measurement_seal)
 from tools.phase7.select_site.margin_evidence import stage_times
 from tools.phase7.select_site.measurement_plan import instance_confirmation_plan, instance_plan, parse_affinity
 
@@ -365,7 +365,7 @@ def inspect_attempt(source, attempt, plan, profile, prepare_exit, run_exit, rela
 
     required = MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + ("pgss-report.json", "pgss-controls.json", "pgss-seal-ready.txt")
     require(all((site / name).is_file() for name in required), "a successful attempt lacks required raw evidence")
-    verify_measurement_seal(site)
+    verify_measurement_seal(site, archive_reservation_sources(attempt.parent.parent / "inputs/source.tar.gz"))
     require(f"pg_qi measured seal ready: {seal}" in (site / "pgss-seal-ready.txt").read_text(),
             "PGSS controls did not verify the same live seal")
     pgss = read_json(site / "pgss-report.json")

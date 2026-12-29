@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import io
 import json
 import subprocess
@@ -26,6 +27,20 @@ class BetaEvidenceTest(unittest.TestCase):
             member = tarfile.TarInfo("README.md")
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
+
+    def test_reservation_controls_required_for_the_archived_test_source(self):
+        self.assertIsNone(evidence.archive_reservation_sources(self.archive))
+        with tarfile.open(self.archive, "w:gz") as tar:
+            for name in evidence.SEAL_RESERVATION_SOURCES.values():
+                data = name.encode()
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        expected = {name: hashlib.sha256(path.encode()).hexdigest()
+                    for name, path in evidence.SEAL_RESERVATION_SOURCES.items()}
+        self.assertEqual(evidence.archive_reservation_sources(self.archive), expected)
+        with self.assertRaisesRegex(ValueError, "missing measured seal reservation controls"):
+            evidence.verify_reservation_controls(self.root, {}, {}, expected)
 
     def lane(self, mode, origin, monitored=False, stats_confidence=False):
         root = self.root / mode

@@ -45,10 +45,16 @@ MEASUREMENT_SEAL_FILES = (
 )
 
 SEAL_RESERVATION_FILES = (
-    "seal-check/reservation-error-ready.txt", "seal-check/reservation-revoked-ready.txt",
-    "seal-check/reservation-error-postmaster.log", "seal-check/reservation-revoked-postmaster.log",
+    "seal-check/reservation-error-ready.txt", "seal-check/reservation-terminated-ready.txt", "seal-check/reservation-revoked-ready.txt",
+    "seal-check/reservation-error-postmaster.log", "seal-check/reservation-terminated-postmaster.log",
+    "seal-check/reservation-revoked-postmaster.log",
     "seal-check/reservation-site/binaries.sha256",
 )
+SEAL_RESERVATION_SOURCES = {
+    "qi_measured_site_original.c": "tools/phase7/select_site/qi_measured_site.c",
+    "qi_measured_site.c": "tests/phase7/select_carrier/site_seal_callback_control.c",
+    "site_measurement_seal.h": "tools/phase7/select_site/site_measurement_seal.h",
+}
 
 
 # Additional current-CI evidence.  Historical release records retain their
@@ -67,6 +73,24 @@ def archive_needs_measurement_seal(path):
         return any(member.name == "tools/phase7/select_site/site_measurement_seal.h" or
                    member.name.endswith("/tools/phase7/select_site/site_measurement_seal.h")
                    for member in archive)
+
+
+def archive_reservation_sources(path):
+    """Require controls for archives that include the test-only site source."""
+    found = {}
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive:
+            for name, relative in SEAL_RESERVATION_SOURCES.items():
+                if member.name == relative or member.name.endswith("/" + relative):
+                    if name in found or not member.isfile():
+                        raise ValueError("invalid measured seal reservation source archive")
+                    with archive.extractfile(member) as stream:
+                        found[name] = digest(stream)
+    if "qi_measured_site.c" not in found:
+        return None
+    if set(found) != set(SEAL_RESERVATION_SOURCES):
+        raise ValueError("incomplete measured seal reservation source archive")
+    return found
 
 
 def read_measured_seal(directory):
@@ -120,9 +144,9 @@ def verify_seal_receipt(record, selected, reason=None):
         raise ValueError("measured data seal positive receipt missed a qualification gate")
 
 
-def verify_reservation_controls(directory, binding, checks, required):
-    names = {"reservation-error", "reservation-revoked"}
-    if not required and names.isdisjoint(checks):
+def verify_reservation_controls(directory, binding, checks, expected_sources):
+    names = {"reservation-error", "reservation-terminated", "reservation-revoked"}
+    if expected_sources is None and names.isdisjoint(checks):
         return
     if not names <= checks.keys() or any(not (directory / name).is_file() for name in SEAL_RESERVATION_FILES):
         raise ValueError("missing measured seal reservation controls")
@@ -134,16 +158,23 @@ def verify_reservation_controls(directory, binding, checks, required):
     verify_seal_receipt(recovery, True, "selected")
     if recovery["result"]["transaction"] != "T":
         raise ValueError("measured seal reservation did not recover in the same backend")
+    terminated = checks["reservation-terminated"]
+    if (terminated["terminated"] is not True or terminated["capacity_after_exit"] != "free" or
+            terminated["seal_after_exit"] != binding["binding_sha256"]):
+        raise ValueError("measured seal reservation did not recover from backend exit")
+    for form in ("analytic_literal", "analytic_bind"):
+        verify_seal_receipt(terminated["recovery"][form], True, "selected")
     revoked = checks["reservation-revoked"]
     verify_seal_receipt(revoked, False, "stats_unconfident")
     if (revoked["capacity_after_refusal"] != "free" or revoked["result"]["transaction"] != "T" or
             revoked["locked_after_revocation"] != {"heap_update": "55P03", "analyze": "55P03", "create_index": "55P03"}):
         raise ValueError("measured seal revocation did not preserve the reserved read protection")
     root = directory / "seal-check"
-    for name in ("reservation-error", "reservation-revoked"):
+    for name in names:
         if f"pg_qi measured seal ready: {binding['binding_sha256']}" not in (root / f"{name}-ready.txt").read_text():
             raise ValueError(f"missing measured seal for {name}")
     markers = {"reservation-error": "measured seal reservation control: injected error",
+               "reservation-terminated": "measured seal reservation control: waiting for backend termination",
                "reservation-revoked": "measured seal reservation control: waiting for revocation"}
     if any(marker not in (root / f"{name}-postmaster.log").read_text() for name, marker in markers.items()):
         raise ValueError("measured seal reservation control did not reach its declared proof boundary")
@@ -154,18 +185,13 @@ def verify_reservation_controls(directory, binding, checks, required):
         if name in binaries or not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise ValueError("invalid measured seal reservation control identity")
         binaries[name] = digest
-    sources = {"qi_measured_site_original.c": "tools/phase7/select_site/qi_measured_site.c",
-               "qi_measured_site.c": "tests/phase7/select_carrier/site_seal_callback_control.c",
-               "site_measurement_seal.h": "tools/phase7/select_site/site_measurement_seal.h"}
-    if set(binaries) != set(sources) | {"qi_measured_site.so"}:
+    if set(binaries) != set(SEAL_RESERVATION_SOURCES) | {"qi_measured_site.so"}:
         raise ValueError("incomplete measured seal reservation control identity")
-    if required:
-        source = Path(__file__).resolve().parents[2]
-        if any(binaries[name] != sha256(source / path) for name, path in sources.items()):
-            raise ValueError("measured seal reservation control differs from the exact source")
+    if expected_sources is not None and any(binaries[name] != checksum for name, checksum in expected_sources.items()):
+        raise ValueError("measured seal reservation control differs from the exact source")
 
 
-def verify_seal_controls(directory, binding, calibration, require_reservation_controls=False):
+def verify_seal_controls(directory, binding, calibration, reservation_sources=None):
     root = directory / "seal-check"
     checks = json.loads((root / "seal-check-report.json").read_text())
     expected = {"data-change", "data-rejected", "stats-change", "stats-rejected", "different-seal"}
@@ -224,10 +250,10 @@ def verify_seal_controls(directory, binding, calibration, require_reservation_co
     if (different["previous_runtime_identities"] != sorted(prior) or
             different["actual_runtime_identity"] != actual or actual in prior):
         raise ValueError("the non-transferable seal did not demonstrate a different runtime identity")
-    verify_reservation_controls(directory, binding, checks, require_reservation_controls)
+    verify_reservation_controls(directory, binding, checks, reservation_sources)
 
 
-def verify_measurement_seal(directory, require_reservation_controls=False):
+def verify_measurement_seal(directory, reservation_sources=None):
     missing = [name for name in MEASUREMENT_SEAL_FILES if not (directory / name).is_file()]
     if missing:
         raise ValueError(f"missing measured data seal evidence: {', '.join(missing)}")
@@ -258,7 +284,7 @@ def verify_measurement_seal(directory, require_reservation_controls=False):
                         else f"pg_qi measured seal ready: {claimed}")
             if expected not in (directory / name).read_text():
                 raise ValueError(f"missing actual seal readiness in {name}")
-    verify_seal_controls(directory, binding, calibration, require_reservation_controls)
+    verify_seal_controls(directory, binding, calibration, reservation_sources)
 
 
 def digest(source):
@@ -392,7 +418,7 @@ def collect(args):
         retain(measured, "measurement", MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + SEAL_RESERVATION_FILES + CI_MEASUREMENT_FILES)
         retain(measured / "qualified-generated", "measurement/qualified-generated", CI_DIFFERENTIAL_FILES)
         if states["measurement"] == "PASS" and args.archive.is_file() and archive_needs_measurement_seal(args.archive):
-            verify_measurement_seal(measured)
+            verify_measurement_seal(measured, archive_reservation_sources(args.archive))
 
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -416,6 +442,7 @@ def collect(args):
 def check_release(args):
     archive = archive_identity(args.archive, args.revision)
     requires_seal = archive_needs_measurement_seal(args.archive)
+    reservation_sources = archive_reservation_sources(args.archive)
     lanes = {}
     for index in args.evidence:
         record = json.loads(index.read_text())
@@ -443,6 +470,8 @@ def check_release(args):
             required.update(f"measurement/{name}" for name in MEASUREMENT_FILES)
             if requires_seal:
                 required.update(f"measurement/{name}" for name in MEASUREMENT_SEAL_FILES)
+            if reservation_sources is not None:
+                required.update(f"measurement/{name}" for name in SEAL_RESERVATION_FILES)
         else:
             if record["status"]["sanitizer"] != "PASS":
                 raise ValueError(f"{mode} sanitizer qualification is {record['status']['sanitizer']}")
@@ -454,7 +483,7 @@ def check_release(args):
             if not source.is_relative_to(index.parent.resolve()) or sha256(source) != expected:
                 raise ValueError(f"{mode} checksum mismatch for {relative}")
         if mode == "none" and requires_seal:
-            verify_measurement_seal(index.parent / "measurement")
+            verify_measurement_seal(index.parent / "measurement", reservation_sources)
         build, qualification = index.parent / "build", index.parent / "qualification"
         manifest = settings(build / "manifest.txt")
         if "pg_stat_statements.so_elf_build_id" in manifest:
@@ -553,7 +582,10 @@ def check_ci(args):
     outcomes, interrupted = measured.phase_events(site / "qualification-phases.tsv", expected_phases)
     if interrupted is not None or outcomes != dict.fromkeys(expected_phases, 0):
         raise ValueError("the unmonitored measurement phase ledger is incomplete or failed")
-    verify_measurement_seal(site, require_reservation_controls=True)
+    reservation_sources = archive_reservation_sources(args.archive)
+    if reservation_sources is None:
+        raise ValueError("current CI archive lacks measured seal reservation control source")
+    verify_measurement_seal(site, reservation_sources)
     calibration_file = site / "calibration.json"
     calibration = measured.read_json(calibration_file)
     seal = calibration["data_seal_sha256"]

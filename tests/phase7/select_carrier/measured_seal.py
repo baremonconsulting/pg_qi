@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import json
+import struct
 import sys
 import time
 from pathlib import Path
@@ -176,11 +177,23 @@ def different_seal(socket, seal, calibration):
         return record
 
 
+def begin_reservation_control(wire, seal):
+    begin_reader(wire, "cache")
+    wait_single(wire)
+    assert current_seal(wire) == seal
+    query(wire, "SET LOCAL application_name='pg_qi_seal_reservation_control'")
+
+
+def wait_reservation_control(log, marker, pending):
+    deadline = time.monotonic() + 10
+    while marker not in log.read_text():
+        assert not pending.done() and time.monotonic() < deadline, "reservation never reached the control"
+        time.sleep(0.01)
+
+
 def reservation_error(socket, seal):
     with connect(socket, timeout=120) as wire:
-        begin_reader(wire, "cache")
-        wait_single(wire)
-        assert current_seal(wire) == seal
+        begin_reservation_control(wire, seal)
         failed = run.perform(wire, ["analytic_literal", run.SMOKE_THRESHOLD])
         assert (failed["sqlstate"], failed["transaction"], failed["row_count"]) == ("57014", "E", 0), failed
         query(wire, "ROLLBACK")
@@ -196,19 +209,35 @@ def reservation_error(socket, seal):
                 "capacity_after_rollback": capacity, "same_backend_recovery": recovery}
 
 
+def reservation_terminated(socket, seal, log):
+    with connect(socket, timeout=120) as reader:
+        begin_reservation_control(reader, seal)
+        pid = int(one_value(reader, "SELECT pg_backend_pid()"))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(run.perform, reader, ["analytic_literal", run.SMOKE_THRESHOLD])
+            wait_reservation_control(log, "measured seal reservation control: waiting for backend termination", pending)
+            with connect(socket, timeout=120) as controller:
+                query(controller, "SET pg_qi.routing_mode=off")
+                assert one_value(controller, f"SELECT pg_terminate_backend({pid}, 5000)") == b"t"
+                capacity = one_value(controller, "SHOW qi_select_test.capacity").decode()
+                assert capacity == "free" and current_seal(controller) == seal
+            try:
+                pending.result(timeout=120)
+            except (struct.error, EOFError, ConnectionError):
+                pass
+            else:
+                raise AssertionError("the controlled backend did not terminate")
+    return {"terminated": True, "capacity_after_exit": capacity, "seal_after_exit": seal,
+            "recovery": positive(socket, seal)}
+
+
 def reservation_revoked(socket, seal, log):
     with connect(socket, timeout=120) as reader:
-        begin_reader(reader, "cache")
-        wait_single(reader)
-        assert current_seal(reader) == seal
+        begin_reservation_control(reader, seal)
         request = ["analytic_literal", run.SMOKE_THRESHOLD]
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(run.perform, reader, request)
-            marker = "measured seal reservation control: waiting for revocation"
-            deadline = time.monotonic() + 10
-            while marker not in log.read_text():
-                assert not pending.done() and time.monotonic() < deadline, "reservation never reached the control"
-                time.sleep(0.01)
+            wait_reservation_control(log, "measured seal reservation control: waiting for revocation", pending)
             with connect(socket, timeout=120) as writer:
                 stop_guard(writer)
                 locked = blocked_maintenance(writer)
@@ -240,6 +269,8 @@ def main(socket, action, binding, calibration, log=None):
         result = different_seal(socket, seal, json.loads(calibration.read_text()))
     elif action == "reservation-error":
         result = reservation_error(socket, seal)
+    elif action == "reservation-terminated":
+        result = reservation_terminated(socket, seal, log)
     elif action == "reservation-revoked":
         result = reservation_revoked(socket, seal, log)
     else:

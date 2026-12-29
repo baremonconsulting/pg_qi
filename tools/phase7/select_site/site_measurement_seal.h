@@ -348,17 +348,29 @@ site_relation_confidence(Relation table)
 	return QI_STATS_CONFIDENCE_PROVEN;
 }
 
+/* Preserve any ShareLocks acquired by an earlier statement. */
+static void
+seal_release_read_locks(bool *acquired)
+{
+	for (int i = lengthof(seal_guard_relations) - 1; i >= 0; i--)
+		if (acquired[i])
+		{
+			UnlockRelationOid(seal_guard_relations[i], ShareLock);
+			acquired[i] = false;
+		}
+}
+
 /*
- * Before provider planning, overlap the worker's ShareLocks with transaction-
- * owned locks and check the relation and visibility map. These operations can
- * raise ERROR. Once established, the locks survive to transaction end even
- * if a later vote refuses, so guard exit cannot leave a positively attested
- * provider scan unprotected.
+ * Before capacity acquisition and provider planning, overlap the worker's
+ * ShareLocks with transaction-owned locks and check the relation and
+ * visibility map. Once a lease is acquired, the locks survive to transaction
+ * end even if a later vote refuses, protecting a positively attested scan
+ * after guard exit. Release only this reservation's new locks on an
+ * unsuccessful proof or a lost capacity race.
  */
 static bool
-seal_protect_read(void)
+seal_protect_read(bool *acquired)
 {
-	bool		acquired[lengthof(seal_guard_relations)] = {false};
 	Relation	table;
 	bool		valid = false;
 
@@ -385,11 +397,7 @@ seal_protect_read(void)
 
 done:
 	if (!valid)
-	{
-		for (int i = lengthof(seal_guard_relations) - 1; i >= 0; i--)
-			if (acquired[i])
-				UnlockRelationOid(seal_guard_relations[i], ShareLock);
-	}
+		seal_release_read_locks(acquired);
 	return valid;
 }
 

@@ -54,8 +54,9 @@ windows instead. Their latencies are not measurements.
   the bound no-index definition. The worker publishes the full seal identity
   only after excluding pre-existing regular client plans. The worker does not count as a client connection.
   The actual site requires this identity for collecting and fitted windows. During reservation, before provider
-  planning, it takes compatible conditional transaction locks on both relations and rechecks readiness and the
-  frozen state. An error in this proof releases the capacity slot before propagating the original error. At the
+  planning and capacity acquisition, it takes compatible conditional transaction locks on both relations and
+  rechecks readiness and the frozen state. An error or backend exit during the proof cannot strand the slot;
+  a reservation that loses the capacity race releases only its newly acquired locks. At the
   vote the callback only checks the retained attestation and the atomic readiness flag. Fitted windows
   also carry and check the full seal identity. Old windows cannot qualify another seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
 
@@ -64,9 +65,9 @@ windows instead. Their latencies are not measurements.
   unrelated indexed tables before loading the site, as QIB-06 does. Unrelated ordinary heap writes remain
   possible. Row-locking clients, privileged direct catalogue writes and external storage alterations are outside
   the profile. The guard stops on site shutdown, normal termination or expiry;
-  its readiness becomes unavailable before the session lock is released. A transaction that proved applicability
-  retains both locks until transaction end, including when a later vote refuses delegation. Routing `off` stops
-  adoption and the reference guard continues to protect
+  its readiness becomes unavailable before the session lock is released. A transaction that proves applicability
+  and acquires the capacity lease retains both locks until transaction end, including when a later vote refuses
+  delegation. Routing `off` stops adoption and the reference guard continues to protect
   the heap until site shutdown or revocation. A stopped QIB-06 copy is eligible only after its own startup verifies
   the same exact seal. Unrelated datasets stay native.
 
@@ -74,8 +75,8 @@ windows instead. Their latencies are not measurements.
   runs `check-seal.sh` on stopped copies of the reference heap: actual simple and Bind delegations, normal write and
   analysis exclusion, guard termination, cached and fresh low counters after a committed ordinary change,
   statistics-only changes, and refusal of old windows under a new genuine seal. A separate test-only site build
-  interposes the visibility-map call to exercise a controlled reservation error, capacity release and recovery,
-  and guard revocation between the initial proof and the vote. The latter must refuse natively while the transaction
+  interposes the visibility-map call to exercise a controlled reservation error, normal backend termination,
+  recovery within the same postmaster, and guard revocation between the initial proof and the vote. The latter must refuse natively while the transaction
   retains protection. These controls are outside the timed measurement. Previous results are historical
   evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:

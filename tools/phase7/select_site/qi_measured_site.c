@@ -316,6 +316,9 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     uint32 available = 0;
     bool stats_confident = true;
     bool observed_relation = false;
+#ifdef SITE_MEASURED_BINDING
+    bool seal_locks[lengthof(seal_guard_relations)] = {false};
+#endif
     static const char *const settings[] = {
         "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
         "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
@@ -397,25 +400,20 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         .runtime_identity = cache.identity,
     };
     *refusal = QI_SELECT_SITE_CAPACITY;
-    if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
-        return NULL;
 #ifdef SITE_MEASURED_BINDING
+    /* Finish the fallible proof before taking ownership of the capacity slot. */
+    if (pg_atomic_read_u32(cluster_capacity) != 0)
+        return NULL;
     if (capacity.observed.stats_confident)
-    {
-        /* The caller cannot release a lease until reserve returns it. */
-        PG_TRY();
-        {
-            capacity.observed.stats_confident = seal_protect_read();
-        }
-        PG_CATCH();
-        {
-            capacity.held = false;
-            pg_atomic_write_u32(cluster_capacity, 0);
-            PG_RE_THROW();
-        }
-        PG_END_TRY();
-    }
+        capacity.observed.stats_confident = seal_protect_read(seal_locks);
 #endif
+    if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
+    {
+#ifdef SITE_MEASURED_BINDING
+        seal_release_read_locks(seal_locks);
+#endif
+        return NULL;
+    }
     *grant = (QiSelectResources) {limit.rlim_cur, SITE_SPILL_BYTES, limit.rlim_cur, 0};
     capacity.held = true;
     return &capacity;

@@ -25,11 +25,12 @@ control_visibilitymap_count(Relation table, BlockNumber *visible,
 	TimestampTz deadline;
 
 	visibilitymap_count(table, visible, frozen);
-	if (!MyProc->isRegularBackend || controlled)
+	if (!MyProc->isRegularBackend || controlled ||
+		strcmp(GetConfigOption("application_name", false, false), "pg_qi_seal_reservation_control") != 0)
 		return;
 	controlled = true;
-	if (capacity.held || pg_atomic_read_u32(cluster_capacity) != 1)
-		elog(ERROR, "seal control ran outside the unpublished capacity reservation");
+	if (capacity.held || pg_atomic_read_u32(cluster_capacity) != 0)
+		elog(ERROR, "seal control ran after capacity acquisition");
 	mode = getenv("PG_QI_SEAL_CONTROL_MODE");
 	if (mode != NULL && strcmp(mode, "error") == 0)
 	{
@@ -38,11 +39,14 @@ control_visibilitymap_count(Relation table, BlockNumber *visible,
 				(errcode(ERRCODE_QUERY_CANCELED),
 				 errmsg("controlled measured seal reservation error")));
 	}
-	if (mode == NULL || strcmp(mode, "revoke") != 0)
+	if (mode != NULL && strcmp(mode, "revoke") == 0)
+		elog(LOG, "measured seal reservation control: waiting for revocation");
+	else if (mode != NULL && strcmp(mode, "terminate") == 0)
+		elog(LOG, "measured seal reservation control: waiting for backend termination");
+	else
 		elog(ERROR, "unknown measured seal reservation control");
 
-	/* A separate lab client stops the actual guard while this reader waits. */
-	elog(LOG, "measured seal reservation control: waiting for revocation");
+	/* A separate lab client stops the guard or this isolated test backend. */
 	deadline = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), 15000);
 	while (seal_is_ready())
 	{

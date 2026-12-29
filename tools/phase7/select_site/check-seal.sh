@@ -101,6 +101,9 @@ cp -a --reflink=auto "$DATA" "$active_copy"
 PG_QI_SEAL_CONTROL_MODE=error start_copy "$active_copy" "$control/qi_measured_site" ready reservation-error
 check reservation-error "$dir/seal-binding.json" reservation-error
 stop_copy
+PG_QI_SEAL_CONTROL_MODE=terminate start_copy "$active_copy" "$control/qi_measured_site" ready reservation-terminated
+check reservation-terminated "$dir/seal-binding.json" reservation-terminated "$active_log"
+stop_copy
 PG_QI_SEAL_CONTROL_MODE=revoke start_copy "$active_copy" "$control/qi_measured_site" ready reservation-revoked
 check reservation-revoked "$dir/seal-binding.json" reservation-revoked "$active_log"
 stop_copy
@@ -111,7 +114,7 @@ import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 records = {name: json.loads((root / (name + ".json")).read_text()) for name in (
     "data-change", "data-rejected", "stats-change", "stats-rejected", "different-seal",
-    "reservation-error", "reservation-revoked")}
+    "reservation-error", "reservation-terminated", "reservation-revoked")}
 (root / "seal-check-report.json").write_text(json.dumps({"status": "PASS", **records}, indent=2) + "\n")
 print("Measured seal: fitted scans, reservation cleanup, revocation, data and statistics changes, and non-transferable windows verified")
 PY
