@@ -1,4 +1,4 @@
-name: Generated differential (informational)
+name: Generated differential (native, forced and shadow)
 
 on:
   pull_request:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   generated:
-    name: Generated SELECT corpus (informational)
+    name: Generated SELECT corpus (native, forced and shadow)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

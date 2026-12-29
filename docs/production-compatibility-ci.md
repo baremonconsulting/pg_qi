@@ -16,21 +16,55 @@ is test infrastructure and is not part of the pg_qi production artefact. CI
 removes it after the probes and repeats the production-boundary check before
 retaining final evidence.
 
-## Qualified beta gate
+## Required qualification checks
 
-The separate Qualified beta workflow exports the exact workflow SHA and
-builds PostgreSQL 18.7, the patched provider and pg_qi into a private
-prefix. It checks the source, dependencies, installed binaries and
-extension installation. Functional suites verify both an actual selected
-route and native refusals. The stock-provider negative control remains
-part of the ordinary compatibility CI.
+The Qualified beta workflow exports the exact workflow SHA and builds
+PostgreSQL 18.7, the patched provider and pg_qi into a private prefix.
+It checks the source, dependencies, installed binaries and extension
+installation. The `Qualified beta` producer runs the functional suites
+and the uninstrumented measured-site sequence on every pull request,
+main push and manual dispatch, then exercises the fitted site's generated
+correctness cases. Pull requests qualify GitHub's generated merge commit.
+The producer retains its source archive, stage results and raw evidence
+as `qualified-beta-<SHA>-<attempt>`.
 
-The pull request run verifies GitHub's generated merge commit and records
-`NOT_RUN` for measurement. The main and manual runs additionally fit and
-confirm the measured site, check provider replacement and retain paired
-timings. Use a completed measurement run at the release SHA for any public
-timing claims.
-[Qualified beta workflow](../.github/workflows/qualified-beta.yml) · [Reproduce the qualification](public-beta.md)
+Protected main requires the ordinary compatibility and sanitizer checks,
+`Qualified beta`, and the following separately named checks.
+
+| Required check | Evidence behind PASS |
+| --- | --- |
+| `Qualified functional safety` | Exact build and functional suite outcomes, including the selected and refused routes on the synthetic collecting fixtures, statistics-confidence checks and PGSS hook fixtures. |
+| `Measured qualification` | The same exact uninstrumented build's complete measured phase ledger, verified data seal, reconstructed fit and held-out confirmation, runtime gates, replacement and point-read limits. |
+| `Generated qualified SELECT differential` | The fitted site's actual generated qualified executions and refusal controls, with PostgreSQL parity, current execution receipts and provider scan notices. |
+| `Generated SELECT corpus (native, forced and shadow)` | PQ-94's separate three-arm generated synthetic differential corpus and worker controls. |
+
+The first three named checks download the current producer's artefact and
+verify the exact workflow SHA, run identity, archive and retained file
+checksums. `Measured qualification` requires PASS for the complete real
+measurement; the functional gate can report its own result when later
+measurement fails. `NOT_RUN`, a missing or failed measurement phase, or
+unavailable evidence cannot pass the measured or qualified differential
+checks. The qualified differential check also recomputes the generated
+corpus verdict. The [measured qualification and retest protocol](qualification-retest-protocol.md)
+remains the separate authority for the monitored candidate-level claims.
+
+The pre-merge policy covers every PR, including router, provider,
+calibration, build, test and workflow changes. This also covers docs-only
+PRs because the fitted-site differential uses the same exact build and
+source identity. No path filter or successful functional-only lane can
+skip measurement. Required checks are bound to GitHub Actions in the
+protected-main rules, with the current-head requirement enabled.
+Infrastructure failures leave the affected evidence unqualified. The
+repository owner may explicitly approve another attempt after an identified
+infrastructure problem, with the prior outcome and new run retained. Any
+exception to the merge policy also needs the repository owner's explicit,
+recorded decision for the exact revision and scope. No automatic exception
+produces a passing qualification or changes branch protection.
+
+Use a completed measurement at the release SHA from a main push or manual
+run for public timing claims. The stock-provider negative control remains
+part of ordinary compatibility CI.
+[Qualified beta workflow](../.github/workflows/qualified-beta.yml) · [Gate verifier](../scripts/beta/evidence.py) · [Reproduce the qualification](public-beta.md)
 
 ## Non-interference gates
 
@@ -92,7 +126,7 @@ run may retain that state only when the caller has not enabled the strict
 
 ## Generated differential corpus
 
-The [informational workflow](../.github/workflows/generated-differential.yml)
+The [required three-arm workflow](../.github/workflows/generated-differential.yml)
 runs PQ-94 on the pinned PostgreSQL 18.7 and patched-provider stack. It uses
 the existing three-arm oracle with native and shadow PostgreSQL execution and
 externally forced DuckDB execution. The isolated witness must identify the
@@ -147,8 +181,47 @@ On a failure the runner retains the original acquisition and replays the case
 from its seed. A bounded fixture reduction keeps only smaller inputs that
 reproduce the same confirmed failure. The regression artefact records the
 retained fixture sizes, SQL, bindings, build and each attempt. The workflow
-reports its real outcome and uploads the evidence. Promotion to a required
-check requires a separate decision.
+reports its real outcome and uploads the evidence.
+
+### Generated cases on the fitted site
+
+The measured producer extends the broad PQ-94 corpus using the same fixed
+seeds to generate three range thresholds inside the fitted reference
+workload, distinct from its training, validation and confirmation inputs.
+Each threshold exercises the seven `count(DISTINCT ...)` aggregates and
+numeric projection through simple SQL and typed custom Bind. Separate
+native and qualified lanes use the same guarded immutable heap, one client,
+the exact fitted binaries, text output and the calibrated settings. Every
+positive case requires a current V1 receipt with all three gates passing,
+the matching fitted profile and one provider scan, plus an independent
+PostgresTableReader notice from that execution. Rows (including their exact
+wire values), column names, type OIDs, typmods, formats, SQLSTATE, command
+completion and transaction state must match. Generic and binary Bind and
+read-write controls must stay native with zero provider scans. A malformed
+numeric Bind must produce PostgreSQL's `22P02` and the session must recover.
+No observed delegation or any missing positive case fails the check.
+
+After an ordinary uninstrumented qualification has passed, run the generated
+site control once on its stopped measurement directory:
+
+```sh
+measured=$(cat "$work/qualification/measurement-directory.txt")
+bash tools/phase7/select_site/check-generated.sh "$measured" "$PG_QI_BETA_REVISION"
+```
+
+The artefact retains `measurement/qualified-generated/corpus.json`,
+`cases.jsonl`, the case receipts and notices, and `report.json` with counts
+by form, engine and refusal reason. `check-ci --gate differential` replays
+these observations against the retained calibration and exact revision.
+This proves the covered range/aggregate workload within the existing
+[qualified claim boundary](qualified-claim-boundary.md); the broader PQ-94
+corpus provides complementary native/forced/shadow coverage for joins,
+grouping, order/limit and other types.
+
+SQLsmith continues to cover parser/planner hooks, stability, classification
+and refusal on its generated workloads. Its harness preloads pg_duckdb and
+pg_qi without a measured calibration site. Count an actual accepted delegated
+case only with a matching execution receipt and provider-scan evidence.
 
 Run the local checks only against a disposable PostgreSQL test installation.
 The probes create and drop database objects and some install a test fixture:

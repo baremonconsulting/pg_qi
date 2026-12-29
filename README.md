@@ -63,7 +63,7 @@ Use `SELECT qi.version()` for the installed SQL extension version (`0.0.1`). The
 
 Baremon s.r.o. maintains pg_qi under the lead of Jan Suchánek. Codex assists development and prepares the downstream pg_duckdb patch series. Work on upstream pg_duckdb itself belongs to that project. Codex and Claude help prepare and run tests. The maintainer reviews the results and approves changes for publication.
 
-CI exercises PostgreSQL 16–19 with regression and integration checks, differential semantic tests, ASan and UBSan, and a separate qualification workflow for the pinned beta stack. The [sanitiser notes](tests/sanitizers/known-findings.md) describe the coverage and known exclusions. [CI coverage](docs/production-compatibility-ci.md) · [Qualified beta workflow](.github/workflows/qualified-beta.yml)
+CI exercises PostgreSQL 16–19 with regression and integration checks, differential semantic tests, ASan and UBSan, and separately required functional, measured and actual delegated-correctness checks on the pinned beta stack. The [sanitiser notes](tests/sanitizers/known-findings.md) describe the coverage and known exclusions. [CI coverage](docs/production-compatibility-ci.md) · [Qualified beta workflow](.github/workflows/qualified-beta.yml)
 
 For the development regression suite, use a test instance that preloads `pg_duckdb,pg_qi`.
 

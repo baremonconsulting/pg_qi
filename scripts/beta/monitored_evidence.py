@@ -54,7 +54,7 @@ def frozen_pairs(affinity):
             for phase, pairs in phases.items()}
 
 
-def phase_events(path):
+def phase_events(path, phases=PHASES):
     """A complete terminal prefix of the declared phase sequence, or one interrupted phase."""
     with path.open(newline="") as stream:
         reader = csv.DictReader(stream, delimiter="\t")
@@ -63,8 +63,8 @@ def phase_events(path):
     outcomes = {}
     interrupted = None
     while rows:
-        require(len(outcomes) < len(PHASES), "unexpected extra phase")
-        phase = PHASES[len(outcomes)]
+        require(len(outcomes) < len(phases), "unexpected extra phase")
+        phase = phases[len(outcomes)]
         start = rows.pop(0)
         require(start["phase"] == phase and start["event"] == "start" and start["exit"] == "" and
                 bool(start["utc"]), f"unplanned or duplicate phase {start!r}")

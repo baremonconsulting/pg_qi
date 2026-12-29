@@ -45,6 +45,17 @@ MEASUREMENT_SEAL_FILES = (
 )
 
 
+# Additional current-CI evidence.  Historical release records retain their
+# original schema and required file set.
+CI_FUNCTIONAL_FILES = ("inputs.log", "install.log", "carrier.log", "provider.log", "qualified.log", "pgss.log")
+CI_MEASUREMENT_FILES = ("qualification-phases.tsv", "revisions.txt", "build_ids.h", "prepared-binaries.sha256",
+                        "fixture-windows.h", "fit-outcome.json", "confirmation-outcome.json", "point-reads.json",
+                        "training-progress.jsonl", "validation-progress.jsonl", "confirmation-progress.jsonl")
+CI_DIFFERENTIAL_FILES = ("exit.txt", "inputs.log", "binaries.sha256", "postmaster.log", "cleanup.log",
+                         "seal-ready.txt", "corpus.json", "cases.jsonl", "report.json")
+CI_GATES = ("functional", "measured", "differential")
+
+
 def archive_needs_measurement_seal(path):
     with tarfile.open(path, "r:gz") as archive:
         return any(member.name == "tools/phase7/select_site/site_measurement_seal.h" or
@@ -307,7 +318,7 @@ def collect(args):
     retain(qualification, "qualification", ("manifest.txt", "qualification.exit", "functional.status",
                                            "measurement.status", "sanitizer.status", "result.txt",
                                            "sanitizer-coverage.txt", "stats-confidence.status",
-                                           "stats-reference.log", "stats-fixture.log"))
+                                           "stats-reference.log", "stats-fixture.log", *CI_FUNCTIONAL_FILES))
     for suite in ("stats-reference", "stats-fixture"):
         retain(qualification / suite, suite, ("observations.json", "binaries.sha256", "build_ids.h",
                                              "fixture-binding.h", "fixture-seal.log", "test.log",
@@ -326,7 +337,8 @@ def collect(args):
         measured = Path(measured_path.read_text().strip()).resolve()
         if not measured.is_relative_to((qualification / "measure").resolve()):
             raise ValueError("measured site is outside the qualification directory")
-        retain(measured, "measurement", MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES)
+        retain(measured, "measurement", MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + CI_MEASUREMENT_FILES)
+        retain(measured / "qualified-generated", "measurement/qualified-generated", CI_DIFFERENTIAL_FILES)
         if states["measurement"] == "PASS" and args.archive.is_file() and archive_needs_measurement_seal(args.archive):
             verify_measurement_seal(measured)
 
@@ -432,6 +444,102 @@ def check_release(args):
             "technical_status": "PASS", "lanes": {mode: record["status"] for mode, record in lanes.items()}}
 
 
+
+def require_files(record, required):
+    missing = set(required) - record["files"].keys()
+    if missing:
+        raise ValueError(f"missing current CI evidence: {', '.join(sorted(missing))}")
+
+
+def check_ci(args):
+    """Verify one named check from its own exact workflow's retained artefact."""
+    from scripts.beta import monitored_evidence as measured
+    from tools.phase7 import qualified_differential
+
+    index = args.evidence
+    directory = index.parent
+    record = json.loads(index.read_text())
+    if (record["schema_version"] != SCHEMA_VERSION or record["pg_qi_revision"] != args.revision or
+            record["archive"] != archive_identity(args.archive, args.revision) or
+            record["origin"] != args.origin or record["run_url"] != args.run_url or record["sanitizer"] != "none" or
+            (args.origin != "azure" and not is_workflow_run(args.run_url))):
+        raise ValueError("different source, workflow or instrumented CI evidence")
+    required = {"build/manifest.txt", "build/build.exit", "build/install.sha256", "build/sources.sha256",
+                "qualification/manifest.txt", "qualification/qualification.exit", "qualification/functional.status",
+                "qualification/measurement.status", "qualification/sanitizer.status", "qualification/stats-confidence.status",
+                "qualification/stats-reference.log", "qualification/stats-fixture.log", "pgss/result.txt",
+                *(f"qualification/{name}" for name in CI_FUNCTIONAL_FILES)}
+    require_files(record, required)
+    for relative, expected in record["files"].items():
+        source = (directory / relative).resolve()
+        if not source.is_relative_to(directory.resolve()) or sha256(source) != expected:
+            raise ValueError(f"CI evidence checksum mismatch: {relative}")
+    build, qualification = directory / "build", directory / "qualification"
+    states = gate_states(build, qualification)
+    manifest = settings(build / "manifest.txt")
+    if (states != record["status"] or any(states[key] != "PASS" for key in ("build", "functional", "stats-confidence")) or
+            states["sanitizer"] != "NOT_RUN" or (manifest["pg_qi_revision"], manifest["sanitizer"]) != (args.revision, "none") or
+            record["pins"] != {key: manifest[key] for key in PINS} or
+            not all(re.fullmatch(r"[a-f0-9]{40}", manifest[key]) for key in PINS) or
+            (qualification / "manifest.txt").read_bytes() != (build / "manifest.txt").read_bytes() or
+            not (directory / "pgss/result.txt").read_text().startswith("PGSS fixture PASS ")):
+        raise ValueError("functional qualification failed or its source and evidence differ")
+    result = {"gate": args.gate, "status": "PASS", "revision": args.revision, "origin": args.origin}
+    if args.gate == "functional":
+        return result
+    if states["qualification"] != "PASS" or states["measurement"] != "PASS":
+        raise ValueError(f"real measurement required; qualification={states['qualification']}, measurement={states['measurement']}")
+    require_files(record, {"qualification/result.txt", *(f"measurement/{name}" for name in
+                        MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + CI_MEASUREMENT_FILES)})
+    if (qualification / "result.txt").read_text().strip() != f"Qualified beta PASS {args.revision}":
+        raise ValueError("qualification result differs from CI revision")
+    site = directory / "measurement"
+    if (f"pg_qi {args.revision} (source export)" not in (site / "revisions.txt").read_text().splitlines() or
+            "SITE_PGSS_BUILD" in (site / "build_ids.h").read_text()):
+        raise ValueError("measurement used a different source or monitoring profile")
+    expected_phases = tuple(phase for phase in measured.PHASES if phase != "pgss")
+    outcomes, interrupted = measured.phase_events(site / "qualification-phases.tsv", expected_phases)
+    if interrupted is not None or outcomes != dict.fromkeys(expected_phases, 0):
+        raise ValueError("the unmonitored measurement phase ledger is incomplete or failed")
+    verify_measurement_seal(site)
+    calibration_file = site / "calibration.json"
+    calibration = measured.read_json(calibration_file)
+    seal = calibration["data_seal_sha256"]
+    affinity = calibration["cpu_affinity"]
+    pair_plan = {"pairs": measured.frozen_pairs(affinity), "environment": {"cpu_affinity": affinity}}
+    result["pairs"] = {phase: measured.sample_pairs(site, phase, pair_plan, seal) for phase in measured.SAMPLE_PHASES}
+    source = Path(__file__).resolve().parents[2]
+    for phase in ("fit", "report"):
+        if measured.replay_decision(source, site, phase, 0)["status"] != "PASS":
+            raise ValueError(f"{phase}: missing real measured qualification")
+    points = measured.verify_points(site, measured.read_json(source / "tools/phase7/select_site/point-reads.json"))
+    if not points["passed"]:
+        raise ValueError("point-read measurement failed")
+    installed = measured.binary_hashes(build / "install.sha256")
+    confirmed = measured.binary_hashes(site / "confirmation-binaries.sha256")
+    stack = {name: installed[name] for name in ("postgres", "pg_qi.so", "pg_duckdb.so", "libduckdb.so")}
+    if any(measured.binary_hashes(site / f"{phase}-binaries.sha256").get(name) != digest
+           for phase in measured.SAMPLE_PHASES for name, digest in stack.items()):
+        raise ValueError("measurement phases used different installed binaries")
+    result.update(data_seal=seal, point_read_samples=points["samples"])
+    if args.gate == "measured":
+        return result
+    require_files(record, (f"measurement/qualified-generated/{name}" for name in CI_DIFFERENTIAL_FILES))
+    qualified = site / "qualified-generated"
+    if (status(qualified / "exit.txt", exit_code=True) != "PASS" or
+            f"pg_qi measured seal ready: {seal}" not in (qualified / "seal-ready.txt").read_text() or
+            measured.binary_hashes(qualified / "binaries.sha256") != confirmed):
+        raise ValueError("generated differential did not complete on the fitted binaries and seal")
+    document = measured.read_json(qualified / "report.json")
+    coverage = qualified_differential.verify(document, calibration, sha256(calibration_file), args.revision)
+    cases = [json.loads(line) for line in (qualified / "cases.jsonl").read_text().splitlines()]
+    if (document["status"] != "PASS" or document["coverage"] != coverage or document["cases"] != cases or
+            document["corpus"] != measured.read_json(qualified / "corpus.json")):
+        raise ValueError("generated differential summary differs from retained case observations")
+    result["coverage"] = coverage
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -444,12 +552,17 @@ def main():
     collect_args.add_argument("output", type=Path)
     check_args = commands.add_parser("check-release")
     check_args.add_argument("evidence", type=Path, nargs=3)
-    for command in (collect_args, check_args):
+    ci_args = commands.add_parser("check-ci")
+    ci_args.add_argument("--gate", choices=CI_GATES, required=True)
+    ci_args.add_argument("--origin", choices=ORIGINS, required=True)
+    ci_args.add_argument("--run-url")
+    ci_args.add_argument("evidence", type=Path)
+    for command in (collect_args, check_args, ci_args):
         command.add_argument("--archive", type=Path, required=True)
         command.add_argument("--revision", required=True)
     args = parser.parse_args()
     try:
-        result = collect(args) if args.command == "collect" else check_release(args)
+        result = {"collect": collect, "check-release": check_release, "check-ci": check_ci}[args.command](args)
     except (OSError, EOFError, ValueError, tarfile.TarError, KeyError) as error:
         print(json.dumps({"schema_version": SCHEMA_VERSION, "pg_qi_revision": args.revision,
                           "technical_status": "FAIL", "reason": str(error)}))
