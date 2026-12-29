@@ -27,6 +27,9 @@ heap bound proves that every partial `SUM(smallint)` fits `bigint`; the result i
 from DuckDB's exact `HUGEINT` to the PostgreSQL `bigint` descriptor. A nullable `smallint` key
 has at most 65,537 possible result groups, which bounds materialisation independently of estimates.
 The provider's functional proof alone does not establish a measured benefit.
+- The [PQ-98 candidate evidence](../../docs/qualification-results/22df4f90.md) records separate successful
+  unmonitored measured-site qualifications and the complete failed mixed-pilot acceptance result. The
+  [claim boundary](../../docs/qualified-claim-boundary.md) preserves the historical accepted pin and scope.
 - The released `v0.1.0-beta.1` archive retains pg_duckdb v1.2.2 and provider tree
   `5337861dfac2c41db9d84de65d3abb982b34405a`. Its evidence refers to that released stack.
 

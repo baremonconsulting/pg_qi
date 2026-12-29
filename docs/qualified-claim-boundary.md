@@ -55,6 +55,36 @@ claims remain subject to a passing exact-candidate qualification. The
 separate diagnostic results describe the observed stock variability and
 loaded-layer costs within their recorded conditions.
 
+## PQ-98 development candidate evidence
+
+The [PQ-98 result](qualification-results/22df4f90.md) records the exact
+unmonitored candidate with the 49-patch development provider and separate
+scalar and grouped heap seals. The grouped workload is bounded to one
+nullable `smallint` grouping key, direct built-in `COUNT` and `SUM` of
+bounded `smallint` values, a typed `bigint` predicate and explicit
+`NULLS FIRST` key ordering. Both the scalar and grouped measured-site
+qualifications, incremental point-read gates, and actual fitted-site
+generated differential suites passed. Their measured evidence applies to
+the exact candidate and its confirmed affinity, seal, protocol and window
+conditions.
+
+| Candidate evidence | Outcome |
+|---|---|
+| Provider functional grouped support and PostgreSQL parity | PASS |
+| Independent grouped fit, validation and confirmation | PASS, 144 / 216 / 144 pairs, 12 one-session windows |
+| Grouped exact identity, expiry, instance, capacity and seal controls | PASS |
+| Grouped actual fitted-site generated executions | 12 accepted cases, 12 scans, 5 native refusals, 1 recovered input error |
+| Scalar requalification on the same development stack | PASS |
+| Complete two-attempt QIB-06 mixed pilot against stock PostgreSQL | **FAIL** (first 12/13 gates, second 13/13 gates) |
+
+The observed grouped benefit is a bounded candidate result. Broader
+mixed-workload acceptance remains gated by the four-client cooler-cache
+p99 limit. The historical qualified scope below retains its exact accepted
+stack and claims. The development pin requires full measured acceptance
+and owner approval before transferring the accepted claim. Monitored
+grouped profiles and four-session delegated windows require their own
+matching measurement evidence.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
