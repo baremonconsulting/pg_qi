@@ -44,6 +44,17 @@ with `loaded_off` inside the loaded stack. A passing incremental-overhead
 gate leaves the total-overhead and mixed-pilot claims subject to their own
 exact-candidate evidence.
 
+The [PQ-103 measured result](qualification-results/94298763.md) binds the
+clean-stock comparison to measured source
+`94298763426419ff281c5fd60d45160e9ebaeea4`. The unmonitored qualification
+and incremental point-read gate passed. The two prospectively declared
+complete QIB-06 confirmations returned PASS and FAIL, respectively, with
+the second failing the four-client cooler-cache short-read tail gate.
+The complete QIB-06 status is **FAIL**. Broader mixed-workload performance
+claims remain subject to a passing exact-candidate qualification. The
+separate diagnostic results describe the observed stock variability and
+loaded-layer costs within their recorded conditions.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
