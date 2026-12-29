@@ -28,14 +28,17 @@ def lane(case, mode):
     result = {"sqlstate": case.sqlstate, "transaction": "I",
               "types": ([["count", 20, -1, case.output_format]] * 7 + [["amount", 1700, -1, case.output_format]])
               if success else None,
-              "rows": [["31"] * 8] if success else [], "row_count": int(success), "commands": ["SELECT 1"] if success else []}
+              "rows": [["31"] * 7 + [case.amount.encode().hex() if case.output_format == 0 else "31"]] if success else [],
+              "row_count": int(success), "commands": ["SELECT 1"] if success else []}
     receipt, scans = "none", []
     if mode == "qualified" and case.expected == "selected":
         invocation = "simple" if case.form == "literal" else "custom_bind"
         receipt = (f"sequence=1;engine=duckdb;eligible=pass;safe=pass;beneficial=pass;provider_scans=1;reason=selected;"
                    f"delivery=materialized;proposals=1;invocation={invocation};protocol=text;provider=pg_duckdb;"
                    f"plan=2;profile={case.form}-fresh-1s-{DIGEST[:16]};workload=1")
-        scans = ["(PGDuckDB/PostgresTableReader) EXECUTING: SELECT x FROM public.comparison_heap"]
+        predicate = str(case.threshold) if case.form == "literal" else f"'{case.threshold}'::bigint"
+        scans = ["(PGDuckDB/PostgresTableReader)\nQUERY: SELECT x FROM public.comparison_heap\nEXECUTING:\n"
+                 f"Seq Scan on comparison_heap\n  Filter: (id >= {predicate})"]
     elif mode == "qualified" and case.expected == "refused":
         receipt = ("not_observed;reason=uncalibrated;engine=postgresql" if case.reason == "uncalibrated" else
                    f"sequence=1;engine=postgresql;reason={case.reason};provider_scans=0")
@@ -62,6 +65,7 @@ class QualifiedDifferentialTest(unittest.TestCase):
         self.assertTrue({case.threshold for case in accepted}.isdisjoint({190001, run.SMOKE_THRESHOLD, 840001,
                                                                            *CONFIRMATION_VALUES}))
         self.assertEqual({case.form for case in accepted}, {"literal", "bind"})
+        self.assertEqual(len({case.amount for case in accepted}), 3)
 
     def test_actual_delegation_and_refusal_coverage(self):
         report = self.check(document())
@@ -89,6 +93,19 @@ class QualifiedDifferentialTest(unittest.TestCase):
         routed = data["cases"][0]["qualified"]
         routed["receipt"] = routed["receipt"].replace("provider_scans=1", "provider_scans=0")
         with self.assertRaisesRegex(ValueError, "missing accepted fitted delegation"):
+            self.check(data)
+
+    def test_wrong_filter_or_numeric_projection_is_rejected_even_with_native_parity(self):
+        data = document()
+        case = suite.cases()[0]
+        notices = data["cases"][0]["qualified"]["scan_notices"]
+        notices[0] = notices[0].replace(str(case.threshold), str(case.threshold + 1))
+        with self.assertRaisesRegex(ValueError, "different range"):
+            self.check(data)
+        data = document()
+        for mode in ("native", "qualified"):
+            data["cases"][0][mode]["result"]["rows"][0][-1] = "30"
+        with self.assertRaisesRegex(ValueError, "numeric projection"):
             self.check(data)
 
     def test_value_type_and_error_parity_are_mandatory(self):

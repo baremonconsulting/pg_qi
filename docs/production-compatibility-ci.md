@@ -189,7 +189,11 @@ The measured producer extends the broad PQ-94 corpus using the same fixed
 seeds to generate three range thresholds inside the fitted reference
 workload, distinct from its training, validation and confirmation inputs.
 Each threshold exercises the seven `count(DISTINCT ...)` aggregates and
-numeric projection through simple SQL and typed custom Bind. Separate
+numeric projection through simple SQL and typed custom Bind. Three distinct
+numeric values retain the calibrated 38-digit scale and magnitude. The
+aggregate counts saturate over this part of the fixture, so the scan notice
+must prove the exact generated range predicate and text results must contain
+the requested numeric value. Separate
 native and qualified lanes use the same guarded immutable heap, one client,
 the exact fitted binaries, text output and the calibrated settings. Every
 positive case requires a current V1 receipt with all three gates passing,

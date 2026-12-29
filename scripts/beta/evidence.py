@@ -516,11 +516,15 @@ def check_ci(args):
     if not points["passed"]:
         raise ValueError("point-read measurement failed")
     installed = measured.binary_hashes(build / "install.sha256")
-    confirmed = measured.binary_hashes(site / "confirmation-binaries.sha256")
     stack = {name: installed[name] for name in ("postgres", "pg_qi.so", "pg_duckdb.so", "libduckdb.so")}
-    if any(measured.binary_hashes(site / f"{phase}-binaries.sha256").get(name) != digest
-           for phase in measured.SAMPLE_PHASES for name, digest in stack.items()):
-        raise ValueError("measurement phases used different installed binaries")
+    expected_binaries = set(stack) | {"qi_measured_site.so"}
+    phase_binaries = {phase: measured.binary_hashes(site / f"{phase}-binaries.sha256")
+                      for phase in measured.SAMPLE_PHASES}
+    for phase, binaries in phase_binaries.items():
+        if (set(binaries) != expected_binaries or any(not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in binaries.values()) or
+                any(binaries[name] != digest for name, digest in stack.items())):
+            raise ValueError(f"{phase}: measurement phases used different or incomplete binary identities")
+    confirmed = phase_binaries["confirmation"]
     result.update(data_seal=seal, point_read_samples=points["samples"])
     if args.gate == "measured":
         return result

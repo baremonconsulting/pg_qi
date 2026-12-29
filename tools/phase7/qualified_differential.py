@@ -35,16 +35,17 @@ class Case:
     output_format: int = 0
     read_only: bool = True
     sqlstate: str = "00000"
+    amount: str = run.AMOUNT
 
     def statement(self):
         if self.form == "literal":
-            return run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(self.threshold)
+            return run.ANALYTIC.format(amount=self.amount + "::numeric") + str(self.threshold)
         return run.QUERIES["analytic_bind"][0]
 
     def inputs(self):
         if self.form == "literal":
             return []
-        value = run.AMOUNT if self.sqlstate == "00000" else "invalid-numeric"
+        value = self.amount if self.sqlstate == "00000" else "invalid-numeric"
         return [(20, 1, struct.pack("!q", self.threshold)), (1700, 0, value.encode())]
 
     def spec(self):
@@ -57,10 +58,18 @@ def cases():
     # PQ-94's fixed seeds generate inputs inside the calibrated range, distinct
     # from training, validation and confirmation thresholds.  Freeze all cases
     # independent of the fit and keep refusals in the same report.
-    thresholds = [(seed, random.Random(seed).randrange(300001, 760001)) for seed in FIXED_SEEDS]
-    result = [Case(f"{form}-{seed}", form, threshold, seed)
-              for seed, threshold in thresholds for form in ("literal", "bind")]
-    seed, threshold = thresholds[0]
+    inputs = []
+    for index, seed in enumerate(FIXED_SEEDS):
+        rng = random.Random(seed)
+        threshold = rng.randrange(300001, 760001)
+        # Preserve the calibrated scale, magnitude and numeric payload size.
+        # The aggregation over this data saturates in the fitted range, so
+        # vary the numeric projection as well as proving the exact scan filter.
+        amount = run.AMOUNT if index == 0 else "0." + "".join(str(rng.randint(1, 9)) for _ in range(38))
+        inputs.append((seed, threshold, amount))
+    result = [Case(f"{form}-{seed}", form, threshold, seed, amount=amount)
+              for seed, threshold, amount in inputs for form in ("literal", "bind")]
+    seed, threshold, _ = inputs[0]
     result.extend((
         Case("generic-bind", "bind", threshold, seed, "refused", "uncalibrated",
              plan="force_generic_plan"),
@@ -143,6 +152,8 @@ def verify_lane(case, lane, mode, calibration):
                 len(result["rows"][0]) == len(columns) and
                 all(isinstance(value, str) and re.fullmatch(r"(?:[0-9a-f]{2})+", value) for value in result["rows"][0])
                 and result["commands"] == ["SELECT 1"], f"{case.name}/{mode}: result shape or completion")
+        require(case.output_format != 0 or result["rows"][0][-1] == case.amount.encode().hex(),
+                f"{case.name}/{mode}: incorrect input numeric projection")
         require(lane["recovery"] is None, f"{case.name}/{mode}: unexpected recovery observation")
     else:
         require(result["types"] is None and result["row_count"] == 0 and result["rows"] == result["commands"] == []
@@ -154,18 +165,22 @@ def verify_lane(case, lane, mode, calibration):
 
     raw = lane["receipt"]
     receipt = report.receipt_fields(raw)
-    require(raw != lane["receipt_before"], f"{case.name}: stale receipt")
+    require(lane["receipt_before"] == "none" and raw != "none", f"{case.name}: stale receipt")
     if case.expected == "selected":
         selected, invalid = report.check_receipt("qualified", 1, {"kind": "analytic_" + case.form}, receipt, calibration)
         require(selected and not invalid and receipt["provider_scans"] == "1" and
                 receipt.get("invocation") == ("simple" if case.form == "literal" else "custom_bind") and
                 receipt.get("protocol") == "text" and receipt.get("delivery") == "materialized" and
+                receipt.get("sequence") == "1" and
                 calibration["windows"][receipt["profile"]]["instance"] == "fresh",
                 f"{case.name}: missing accepted fitted delegation: {raw}")
         scans = lane["scan_notices"]
         require(len(scans) == 1 and scans[0].startswith("(PGDuckDB/PostgresTableReader)") and
-                "FROM public.comparison_heap" in scans[0] and "EXECUTING:" in scans[0],
-                f"{case.name}: missing actual provider scan")
+                "FROM public.comparison_heap" in scans[0] and "EXECUTING:" in scans[0] and
+                "Seq Scan on comparison_heap" in scans[0], f"{case.name}: missing actual provider scan")
+        predicate = str(case.threshold) if case.form == "literal" else f"'{case.threshold}'::bigint"
+        filters = [line.strip() for line in scans[0].splitlines() if line.strip().startswith("Filter:")]
+        require(filters == [f"Filter: (id >= {predicate})"], f"{case.name}: provider scanned a different range")
         return 1
 
     # An uncalibrated generic plan is represented by the V1 not_observed
@@ -174,7 +189,7 @@ def verify_lane(case, lane, mode, calibration):
         require(raw == "not_observed;reason=uncalibrated;engine=postgresql", f"{case.name}: {raw}")
     else:
         require(receipt.get("engine") == "postgresql" and receipt.get("reason") == case.reason and
-                receipt.get("provider_scans") == "0", f"{case.name}: unexpected refusal: {raw}")
+                receipt.get("sequence") == "1" and receipt.get("provider_scans") == "0", f"{case.name}: unexpected refusal: {raw}")
     require(lane["scan_notices"] == [], f"{case.name}: provider scanned despite refusal")
     return 0
 
