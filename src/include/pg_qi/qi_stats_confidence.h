@@ -12,8 +12,17 @@
 
 typedef enum QiStatsConfidenceState
 {
-    QI_STATS_CONFIDENCE_UNKNOWN = 0
+    QI_STATS_CONFIDENCE_UNKNOWN = 0,
+    /* Independent evidence establishes the particular calibrated data/statistics context. */
+    QI_STATS_CONFIDENCE_PROVEN
 } QiStatsConfidenceState;
+
+/* A cumulative statistics observation alone never establishes this proof. */
+static inline bool
+qi_stats_proven_confident(QiStatsConfidenceState state)
+{
+    return state == QI_STATS_CONFIDENCE_PROVEN;
+}
 
 typedef enum QiStatsConfidenceReason
 {

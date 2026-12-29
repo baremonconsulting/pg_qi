@@ -12,6 +12,7 @@ from pathlib import Path
 from tools.phase7.select_site.margin_evidence import (MARGIN_CONFIDENCE, confirmed, heldout_margin, saving_met,
                                                       sign_test_p)
 from tools.phase7.select_site.measurement_plan import FORMS, GROUPS, INSTANCES
+from tools.phase7.select_site.seal_binding import SCHEMA, binding_digest
 
 SITE = Path(__file__).resolve().parents[2] / "tools/phase7/select_site"
 AXES = 22
@@ -75,16 +76,20 @@ def samples(pairs, first_block, native_ms=2000.0, provider_ms=600.0):
 
 
 class FitTest(unittest.TestCase):
-    def run_fit(self, training, validation):
+    def run_fit(self, training, validation, binding=None):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             shutil.copy(SITE / "fixture-windows.h", directory)
             (directory / "training-samples.json").write_text(json.dumps(training))
             (directory / "validation-samples.json").write_text(json.dumps(validation))
+            if binding is not None:
+                (directory / "seal-binding.json").write_text(json.dumps(binding))
             result = subprocess.run([sys.executable, str(SITE / "fit.py"), str(directory)],
                                     capture_output=True, text=True, check=False)
             calibration = directory / "calibration.json"
             windows = directory / "windows.h"
+            outcome = directory / "fit-outcome.json"
+            self.last_outcome = json.loads(outcome.read_text()) if outcome.exists() else None
             return (result, json.loads(calibration.read_text()) if calibration.exists() else None,
                     windows.read_text() if windows.exists() else None)
 
@@ -103,6 +108,34 @@ class FitTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"\.completion_margin = \{18, 18\},", windows)), len(GROUPS))
         self.assertEqual(len(re.findall(r"\.first_row_margin = \{18, 18\},", windows)), len(GROUPS))
 
+    def test_fit_requires_one_independent_seal_for_both_phases(self):
+        binding = {"schema": SCHEMA, "logical_rows": 2100000, "catalog_sha256": "a" * 64}
+        binding["binding_sha256"] = binding_digest(binding)
+        training, validation = samples(12, 0), samples(18, 1000)
+        for row in training + validation:
+            row["data_seal"] = binding["binding_sha256"]
+        result, calibration, windows = self.run_fit(training, validation, binding)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calibration["data_seal_sha256"], binding["binding_sha256"])
+        self.assertIn(f'#define SITE_FITTED_SEAL_ID "{binding["binding_sha256"]}"', windows)
+        validation[0]["data_seal"] = "b" * 64
+        result, _, windows = self.run_fit(training, validation, binding)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("data seal", result.stderr)
+        self.assertIsNone(windows)
+
+    def test_seal_manifest_tampering_fails_the_fit(self):
+        binding = {"schema": SCHEMA, "logical_rows": 2100000, "catalog_sha256": "a" * 64}
+        binding["binding_sha256"] = binding_digest(binding)
+        training, validation = samples(12, 0), samples(18, 1000)
+        for row in training + validation:
+            row["data_seal"] = binding["binding_sha256"]
+        binding["catalog_sha256"] = "b" * 64
+        result, _, windows = self.run_fit(training, validation, binding)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("seal identity", result.stderr)
+        self.assertIsNone(windows)
+
     def test_every_sample_needs_its_stage_report(self):
         validation = samples(18, 1000)
         del validation[5]["stages"]
@@ -116,6 +149,10 @@ class FitTest(unittest.TestCase):
         result, calibration, windows = self.run_fit(samples(12, 0), samples(18, 1000, provider_ms=1990.0))
         self.assertNotEqual(result.returncode, 0)
         self.assertIsNone(windows)
+        self.assertIsNone(calibration)
+        self.assertEqual(self.last_outcome["status"], "PERFORMANCE_FAIL")
+        self.assertEqual(len(self.last_outcome["diagnostic_windows"]), len(GROUPS))
+        self.assertTrue(any(v["criterion"] == "validation_coverage" for v in self.last_outcome["violations"]))
 
 
 if __name__ == "__main__":

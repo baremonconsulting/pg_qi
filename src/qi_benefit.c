@@ -46,17 +46,6 @@ qi_ceil_double(double value, uint64_t *out)
 }
 
 static bool
-qi_stats_proven_confident(QiStatsConfidenceState state)
-{
-    switch (state)
-    {
-        case QI_STATS_CONFIDENCE_UNKNOWN:
-            return false;
-    }
-    return false;
-}
-
-static bool
 qi_cost_settings_supported(void)
 {
     return seq_page_cost == DEFAULT_SEQ_PAGE_COST &&

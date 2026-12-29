@@ -7,6 +7,7 @@ dir=$(cd "$(dirname "$0")" && pwd)
 source "$dir/env.sh"
 mkdir -m 700 "$dir/.phase-points"
 sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/points-inputs.txt"
+(cd "$dir" && sha256sum --strict -c prepared-seal.sha256) >>"$dir/points-inputs.txt"
 pg_config="$PREFIX/bin/pg_config"
 pgbin="$("$pg_config" --bindir)"
 pglib="$("$pg_config" --pkglibdir)"
@@ -54,5 +55,6 @@ sha256sum "$pgbin/postgres" "$pglib/"{pg_qi.so,pg_duckdb.so,libduckdb.so} "$dir/
     >"$dir/points-binaries.sha256"
 # The measured site's scope, as run.sh starts the benchmark server.
 (ulimit -v 3145728 && "$pgbin/pg_ctl" -D "$points_root/data" -l "$dir/points-postmaster.log" -w start -o "-k $points_root/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi${MONITOR_SUFFIX:-} ${MONITOR_OPTIONS:-} -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_temp_directory_size=512MB -c duckdb.max_workers_per_postgres_scan=0")
-trap '"$pgbin/pg_ctl" -D "$points_root/data" -m fast -w stop >>"$dir/points-cleanup.log"' EXIT
+trap 'status=$?; bash "$dir/stop-sealed.sh" "$pgbin/pg_ctl" "$points_root/data" "$dir/points-postmaster.log" "$dir/points-cleanup.log" || status=1; exit "$status"' EXIT
+bash "$dir/wait-seal.sh" "$dir/points-postmaster.log" unavailable >"$dir/points-seal-ready.txt"
 PYTHONPATH="$QI_SRC/tests/phase7/select_carrier" python3 "$dir/point-reads.py" "$dir" "$points_root/socket"

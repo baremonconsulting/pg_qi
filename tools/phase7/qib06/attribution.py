@@ -11,6 +11,7 @@ import argparse
 import fcntl
 import json
 import math
+import os
 import statistics
 import struct
 from dataclasses import dataclass
@@ -98,6 +99,7 @@ def summarize(samples, rounds):
 
 def session(socket, config, requests):
     completions = []
+    results = []
     with connect(socket, timeout=120) as wire:
         for setting in run.SETTINGS:
             query(wire, "SET " + setting)
@@ -114,9 +116,24 @@ def session(socket, config, requests):
             if sample["sqlstate"] != "00000":
                 raise ValueError(f"{config.name}: {request[0]} failed with {sample['sqlstate']}")
             completions.append(sample["completion_ns"])
+            results.append({key: sample[key] for key in ("row_count", "types", "rows_sha256", "sqlstate", "transaction")})
             if config.show:
                 one_value(wire, "SHOW pg_qi.qualified_evidence")
-    return completions
+        pid = int(one_value(wire, "SELECT pg_backend_pid()"))
+        identity = run.backend_identity(wire, pid)
+    return completions, identity, contract.object_sha256(results)
+
+
+def configuration_valid(config, identity, expected_seal):
+    if config.layers == "stock":
+        return contract.stock_baseline_valid(identity)
+    if config.layers == "pg_qi":
+        return contract.loaded_mode_valid(identity, config.mode, expected_seal)
+    settings = identity["settings"]
+    return (settings["shared_preload_libraries"] == "pg_duckdb" and
+            settings["session_preload_libraries"] == settings["local_preload_libraries"] == "" and
+            settings["duckdb.force_execution"] == "off" and settings["pg_qi.enabled"] is None and
+            settings["pg_qi.routing_mode"] is None and settings["qi_select_test.data_seal"] is None)
 
 
 def measure(pilot, build, site, output, cycles):
@@ -125,6 +142,8 @@ def measure(pilot, build, site, output, cycles):
     requests = [request for block in corpus["blocks"] for request in block["queries"] if request[0] not in ANALYTIC]
     files = run.relation_paths(pilot)
     calibration = site.parent / "calibration.json"
+    expected_seal = json.loads(calibration.read_text()).get("data_seal_sha256")
+    affinity = sorted(os.sched_getaffinity(0))
     manifest = {
         "purpose": "pq89-layer-attribution",
         "installation": run.installed_identity(build, site, calibration),
@@ -134,6 +153,7 @@ def measure(pilot, build, site, output, cycles):
         "cycles": cycles,
         "configurations": [config.__dict__ for config in CONFIGURATIONS],
         "postgres_session_settings": list(run.SETTINGS),
+        "cpu_affinity": affinity,
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in [pilot / "relations.tsv", *files])),
         "driver": {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))},
     }
@@ -144,17 +164,30 @@ def measure(pilot, build, site, output, cycles):
     by_name = {config.name: config for config in CONFIGURATIONS}
     samples = {config.name: [] for config in CONFIGURATIONS}
     rounds = {config.name: [] for config in CONFIGURATIONS}
-    for cycle, order in enumerate(plan(cycles)):
-        for name in order:
-            config = by_name[name]
-            log = output / "logs" / f"{cycle:02d}-{name}.log"
-            with run.server(pilot, build / "prefix", site, config.server_mode(), 1, log,
-                            preload=config.preload(site)) as (socket, _):
-                run.prepare_cache(files, "warm")
-                completions = session(socket, config, requests)
-            samples[name].extend(completions)
-            rounds[name].append(completions)
-            print(cycle, name, f"median={statistics.median(completions) / 1e3:.1f}us", flush=True)
+    reference = None
+    with (output / "visits.jsonl").open("x", buffering=1) as stream:
+        for cycle, order in enumerate(plan(cycles)):
+            for position, name in enumerate(order):
+                config = by_name[name]
+                log = output / "logs" / f"{cycle:02d}-{name}.log"
+                with run.server(pilot, build / "prefix", site, config.server_mode(), 1, log,
+                                preload=config.preload(site)) as (socket, _):
+                    initial, prepared = run.prepare_cache(files, "warm")
+                    completions, identity, result_digest = session(socket, config, requests)
+                stream.write(json.dumps({"cycle": cycle, "position": position, "configuration": name,
+                                         "cache_initial_ppm": initial, "cache_prepared_ppm": prepared,
+                                         "completion_ns": completions, "backend": identity,
+                                         "result_sha256": result_digest}) + "\n")
+                os.fsync(stream.fileno())
+                if (not configuration_valid(config, identity, expected_seal) or identity["cpu_affinity"] != affinity):
+                    raise ValueError(f"{name}: actual configuration or CPU affinity differs")
+                if reference is None:
+                    reference = result_digest
+                if result_digest != reference:
+                    raise ValueError(f"{name}: result identity differs from the frozen short-read sequence")
+                samples[name].extend(completions)
+                rounds[name].append(completions)
+                print(cycle, name, f"median={statistics.median(completions) / 1e3:.1f}us", flush=True)
     result = {"manifest_sha256": contract.file_sha256(output / "manifest.json"), **summarize(samples, rounds)}
     contract.write_json(output / "attribution.json", result)
     contract.write_json(output / "samples.json", rounds)

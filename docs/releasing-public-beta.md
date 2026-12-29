@@ -11,8 +11,10 @@ and archives from published releases as immutable.
 Use the Qualified beta run from a push to `main` or dispatch the workflow
 for a ref that points to the exact candidate. Check the run's source SHA
 and download its `qualified-beta-<SHA>-<attempt>` artefact. The workflow
-builds an unpacked copy of `beta-source.tar.gz`. Pull requests exercise the
-functional gate and record measurement as `NOT_RUN`.
+builds an unpacked copy of `beta-source.tar.gz`. Pull requests also run the
+functional, measured and fitted-site differential checks on the generated
+merge commit. The required-check policy and evidence scopes are described in
+[Production compatibility CI](production-compatibility-ci.md#required-qualification-checks).
 [Qualified beta workflow](../.github/workflows/qualified-beta.yml)
 
 The archive can be reproduced from the recorded commit with the same Git

@@ -22,7 +22,7 @@
 #include "miscadmin.h"
 #include "nodes/parsenodes.h"
 #include "pg_qi/qi_select_route.h"
-#include "pgstat.h"
+#include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
 #include "storage/ipc.h"
 #include "storage/lmgr.h"
@@ -38,6 +38,30 @@
 #include "windows.h"
 #include "site_affinity.h"
 #include "site_scope.h"
+
+/*
+ * Real measurement windows require an independently verified seal. The
+ * functional fixture remains a separate synthetic calibration; an unbound
+ * reference build cannot infer confidence from cumulative counters.
+ */
+#if defined(SITE_FUNCTIONAL_FIXTURE) && defined(SITE_MEASURED_BINDING)
+#error "Functional and measured statistics proofs are mutually exclusive"
+#endif
+#ifdef SITE_MEASURED_BINDING
+#include "site_measurement_seal.h"
+#elif defined(SITE_FUNCTIONAL_FIXTURE)
+#ifndef SITE_COLLECTING
+#error "The functional fixture proof cannot be used in a fitted calibration"
+#endif
+#include "site_fixture_stats.h"
+#else
+static QiStatsConfidenceState
+site_relation_confidence(Relation table)
+{
+    (void) table;
+    return QI_STATS_CONFIDENCE_UNKNOWN;
+}
+#endif
 
 PG_MODULE_MAGIC;
 
@@ -64,6 +88,9 @@ static char cache_text[16];
 static char *connections_guc;
 static char connections_text[16];
 static char *capacity_guc;
+#ifdef SITE_MEASURED_BINDING
+static char *seal_guc;
+#endif
 
 static uint64
 identity_word(uint64 hash, uint64 value)
@@ -147,7 +174,7 @@ finish:
 }
 
 static bool
-measure_relation(Relation table, CacheSample *cache, bool *stats_current);
+measure_relation(Relation table, CacheSample *cache);
 
 /*
  * Samples a relation that the plan holds no lock on, such as an index or a
@@ -168,30 +195,19 @@ measure_related(Oid relid, CacheSample *cache)
         UnlockRelationOid(relid, AccessShareLock);
         return false;
     }
-    valid = relation->rd_rel->relkind == RELKIND_TOASTVALUE ? measure_relation(relation, cache, NULL) :
+    valid = relation->rd_rel->relkind == RELKIND_TOASTVALUE ? measure_relation(relation, cache) :
         measure_file(relation, cache);
     relation_close(relation, AccessShareLock);
     return valid;
 }
 
 static bool
-measure_relation(Relation table, CacheSample *cache, bool *stats_current)
+measure_relation(Relation table, CacheSample *cache)
 {
     List *indexes;
     ListCell *cell;
     Oid toast = table->rd_rel->reltoastrelid;
     bool valid;
-
-    if (stats_current != NULL)
-    {
-        const PgStat_StatTabEntry *stats = pgstat_fetch_stat_tabentry(RelationGetRelid(table));
-
-        /* Missing or stale statistics make the estimates unconfident, not the site unavailable. */
-        if (stats == NULL || (stats->last_analyze_time == 0 && stats->last_autoanalyze_time == 0) ||
-            stats->live_tuples < 0 || stats->mod_since_analyze < 0 ||
-            stats->mod_since_analyze > Max(1, stats->live_tuples / 100))
-            *stats_current = false;
-    }
 
     if (!RELKIND_HAS_STORAGE(table->rd_rel->relkind) || !measure_file(table, cache))
         return false;
@@ -215,6 +231,9 @@ request_capacity(void)
     if (previous_request)
         previous_request();
     RequestAddinShmemSpace(MAXALIGN(sizeof(*cluster_capacity)));
+#ifdef SITE_MEASURED_BINDING
+    seal_request();
+#endif
 }
 
 static void
@@ -228,6 +247,9 @@ initialize_capacity(void)
     cluster_capacity = ShmemInitStruct("pg_qi measured capacity", sizeof(*cluster_capacity), &found);
     if (!found)
         pg_atomic_init_u32(cluster_capacity, 0);
+#ifdef SITE_MEASURED_BINDING
+    seal_initialize();
+#endif
     LWLockRelease(AddinShmemInitLock);
 }
 
@@ -292,7 +314,11 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     ListCell *cell;
     int connected;
     uint32 available = 0;
-    bool stats_current = true;
+    bool stats_confident = true;
+    bool observed_relation = false;
+#ifdef SITE_MEASURED_BINDING
+    bool seal_locks[lengthof(seal_guard_relations)] = {false};
+#endif
     static const char *const settings[] = {
         "work_mem", "shared_buffers", "jit", "max_parallel_workers_per_gather",
         "enable_presorted_aggregate", "TimeZone", "server_encoding", "client_encoding", "duckdb.max_memory"
@@ -343,15 +369,18 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
         relation = RelationIdGetRelation(entry->relid);
         if (!RelationIsValid(relation))
             return NULL;
-        sampled = measure_relation(relation, &cache, &stats_current);
+        observed_relation = true;
+        stats_confident = stats_confident &&
+            qi_stats_proven_confident(site_relation_confidence(relation));
+        sampled = measure_relation(relation, &cache);
         RelationClose(relation);
         if (!sampled)
             return NULL;
     }
     /*
-     * The runtime identity covers the effective configuration only. Relation
-     * sizes and cache state enter the workload as measured axes, so the
-     * calibration does not depend on which relation or database a query reads.
+     * The runtime identity covers the effective configuration and, for a
+     * real measured site, the exact independently verified data/statistics
+     * seal. A fitted window from another seal cannot be reused.
      */
     for (int i = 0; i < lengthof(settings); ++i)
         cache.identity = identity_setting(cache.identity, settings[i]);
@@ -359,15 +388,32 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     for (int i = 0; i < lengthof(monitor_settings); ++i)
         cache.identity = identity_setting(cache.identity, monitor_settings[i]);
 #endif
+#ifdef SITE_MEASURED_BINDING
+    for (const unsigned char *value = (const unsigned char *) SITE_SEAL_ID; *value; value++)
+        cache.identity = identity_word(cache.identity, *value);
+    cache.identity = identity_word(cache.identity, 0);
+#endif
     capacity.observed = (QiSelectRuntimeMeasurements) {
         .cache_resident_ppm = cache.minimum_residency,
         .concurrent_queries = connected,
-        .stats_confident = stats_current,
+        .stats_confident = observed_relation && stats_confident,
         .runtime_identity = cache.identity,
     };
     *refusal = QI_SELECT_SITE_CAPACITY;
-    if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
+#ifdef SITE_MEASURED_BINDING
+    /* Finish the fallible proof before taking ownership of the capacity slot. */
+    if (pg_atomic_read_u32(cluster_capacity) != 0)
         return NULL;
+    if (capacity.observed.stats_confident)
+        capacity.observed.stats_confident = seal_protect_read(seal_locks);
+#endif
+    if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
+    {
+#ifdef SITE_MEASURED_BINDING
+        seal_release_read_locks(seal_locks);
+#endif
+        return NULL;
+    }
     *grant = (QiSelectResources) {limit.rlim_cur, SITE_SPILL_BYTES, limit.rlim_cur, 0};
     capacity.held = true;
     return &capacity;
@@ -380,6 +426,10 @@ observe(void *lease, const QiSelectCandidate *candidate,
     if (lease != &capacity || !capacity.held)
         return false;
     *observed = capacity.observed;
+#ifdef SITE_MEASURED_BINDING
+    /* The provider callback only checks the already protected attestation. */
+    observed->stats_confident = observed->stats_confident && seal_is_ready();
+#endif
 #ifdef SITE_COLLECTING
     for (unsigned int axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)
         if (qi_benefit_axis_is_categorical(axis))
@@ -421,6 +471,14 @@ show_capacity(void)
     return cluster_capacity != NULL && pg_atomic_read_u32(cluster_capacity) != 0 ? "held" : "free";
 }
 
+#ifdef SITE_MEASURED_BINDING
+static const char *
+show_seal(void)
+{
+    return seal_is_ready() ? SITE_SEAL_ID : "unavailable";
+}
+#endif
+
 void
 _PG_init(void)
 {
@@ -461,4 +519,9 @@ _PG_init(void)
                                "", PGC_INTERNAL, 0, NULL, NULL, show_connections);
     DefineCustomStringVariable("qi_select_test.capacity", NULL, NULL, &capacity_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_capacity);
+#ifdef SITE_MEASURED_BINDING
+    DefineCustomStringVariable("qi_select_test.data_seal", NULL, NULL, &seal_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_seal);
+    seal_register();
+#endif
 }

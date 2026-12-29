@@ -37,7 +37,7 @@ dir=$(mktemp -d "$work_root/perf/b.XXXXXX")
 chmod 700 "$dir"
 printf 'Measurement evidence %s\n' "$dir" >&2
 data_root="$dir/bench"
-cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,check-pgss.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
+cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,site_measurement_seal.h,seal_binding.py,comparison-heap-proof.sql,seal-catalog.sql,seal-identity.sql,wait-seal.sh,check-server-log.sh,stop-sealed.sh,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,check-pgss.sh,check-seal.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
 mkdir -m 700 "$dir/socket" "$dir/include"
 cp -r "$qi/src/include/pg_qi" "$dir/include/"
 
@@ -74,7 +74,7 @@ mkdir -p "$variant/third_party"
     mkdir -p -m 700 "$data_root" "$data_root/socket"
     "$pgbin/initdb" --no-sync --no-locale --encoding=UTF8 --auth=trust -D "$data_root/data" >"$data_root/initdb.log"
     "$pgbin/pg_ctl" -D "$data_root/data" -l "$data_root/setup-postmaster.log" -w start \
-        -o "-k $data_root/socket -c listen_addresses= -c shared_preload_libraries=pg_duckdb,pg_qi${monitor_suffix} $monitor_options -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off" >/dev/null
+        -o "-k $data_root/socket -c listen_addresses= -c autovacuum=off -c shared_preload_libraries=pg_duckdb,pg_qi${monitor_suffix} $monitor_options -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off" >/dev/null
     trap '"$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"' EXIT
     "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
         -f "$template/comparison-heap.sql" >"$data_root/setup.log" 2>&1
@@ -82,6 +82,15 @@ mkdir -p "$variant/third_party"
         "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
             -c 'CREATE EXTENSION pg_stat_statements' >>"$data_root/setup.log" 2>&1
     fi
+    # Verify the logical data independently of the loader, and capture the exact
+    # statistics that the subsequent phases must retain. There is one setup
+    # client and no concurrent maintenance or writers.
+    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
+        -c 'SET search_path=pg_catalog' -c 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' \
+        -f "$dir/comparison-heap-proof.sql" -f "$dir/seal-catalog.sql" \
+        -f "$dir/seal-identity.sql" -c COMMIT >"$dir/seal-probe.txt"
+    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
+        -c CHECKPOINT >>"$data_root/setup.log" 2>&1
     "$pgbin/pg_ctl" -D "$data_root/data" -m fast -w stop >>"$data_root/cleanup.log"
     trap - EXIT
     cat > "$data_root/manifest.txt" <<'TXT'
@@ -90,9 +99,16 @@ with ids 1..2100000 and seven smallint keys from hashint8 with fixed ranges, fro
 TXT
 )
 
+# Hash the stopped, checkpointed main fork. The guard verifies it again under
+# an exclusive lock before it makes the measurement seal available.
+python3 "$dir/seal_binding.py" "$dir" "$data_root/data"
+(cd "$dir" && sha256sum seal-binding.json site-binding.h seal-probe.txt \
+    comparison-heap-proof.sql seal-catalog.sql seal-identity.sql >prepared-seal.sha256)
+
 build_id() { readelf -n "$1" | awk '/Build ID:/ && !seen++ {print $3}'; }
 read -r valid_from expires_at < <(python3 -c 'import time; n = int((time.time() - 946684800) * 1e6); print(n - 60_000_000, n + 12 * 3600 * 1_000_000)')
 {
+    printf '#define SITE_MEASURED_BINDING 1\n'
     printf '#define SITE_POSTGRES_BUILD "%s"\n' "$(build_id "$pgbin/postgres")"
     printf '#define SITE_ROUTER_BUILD "%s"\n' "$(build_id "$pglib/pg_qi.so")"
     printf '#define SITE_PROVIDER_BUILD "%s"\n' "$(build_id "$pglib/pg_duckdb.so")"

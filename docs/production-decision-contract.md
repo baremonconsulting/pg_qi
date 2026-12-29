@@ -222,7 +222,46 @@ types and the types the provider transports, keep it, so a plan that passes
 whole rows of a table never shares a region with the same plan over another
 table. Measured costs, cardinality,
 source sizes and cache residency enter the region as numerical ranges.
-Planner statistics must be current.
+Planner statistics must be current. A site's `stats_confident` attestation
+requires evidence independent of cumulative PostgreSQL statistics that binds
+the calibrated data and statistical assumptions to the current plan and
+snapshot. A zero or low modification counter, even when freshly fetched after
+clearing the statistics snapshot, cannot establish that proof. Asynchronous
+publication, counter resets and intervening analysis can leave the counter and
+the statistics consumed by the plan in different epochs. The classifier's
+cumulative observation therefore remains `unknown`.
+
+For the bounded reference comparison heap, the measured site has an explicit
+independent seal. Preparation verifies every logical row, captures the exact
+catalogue statistics and hashes the stopped heap's main fork. On each
+postmaster a reference-site worker verifies the same identities, catalogue
+fingerprint and flushed heap under `AccessExclusiveLock`. The worker retains
+session `ShareLock` on the heap and the database-local `pg_index` catalogue
+before releasing the exclusive lock, and publishes readiness only when no earlier regular client plans can survive. This scope
+assumes the isolated reference read workload, with no row-locking clients,
+direct catalogue writes or external storage changes. Normal heap changes,
+`ANALYZE` and other conflicting maintenance cannot run against the armed
+heap. The catalogue lock excludes regular index definition changes, including
+`CREATE INDEX` with a compatible heap lock. Unrelated indexed fixtures are
+created before loading the reference site. The worker does not add a regular client session. During reservation,
+before provider planning or taking ownership of the capacity slot, the backend takes compatible conditional
+transaction locks and rechecks readiness and the frozen state. An error or backend exit during the proof cannot
+strand capacity. A lost capacity race releases only the reservation's newly acquired locks. The qualification
+vote checks the retained attestation and current atomic readiness without
+fallible PostgreSQL operations. The transaction locks protect the read if readiness is subsequently revoked
+and remain held until transaction end even when a later vote refuses delegation.
+
+An unavailable or revoked seal leaves confidence unproven and the benefit
+gate refuses with `stats_unconfident` when that gate is reached, preserving
+native execution with zero provider scans. The full seal identity is recorded
+in the fit and confirmation evidence, checked by the fitted site, and contributes
+to the categorical runtime identity. A fitted window remains tied to its exact build, seal and
+expiry. Renewed isolation or preparation requires independent verification;
+changed data or statistics require a new fit. Refreshing cumulative counters
+alone cannot renew a seal. The [measured site](../tools/phase7/select_site/README.md)
+is for the isolated reference profile; mutable workloads require their own
+applicable evidence. Separate functional fixtures use synthetic windows for
+actual execution tests and cannot produce a fitted performance calibration.
 
 The current pg_duckdb attestation requires a finite Linux `RLIMIT_AS`, a
 configured DuckDB memory limit, and a site capacity lease. It checks process

@@ -5,6 +5,7 @@ dir=$(cd "$(dirname "$0")" && pwd)
 source "$dir/env.sh"
 mkdir -m 700 "$dir/.phase-replacement"
 sha256sum -c "$dir/prepared-binaries.sha256" >"$dir/replacement-inputs.txt"
+(cd "$dir" && sha256sum --strict -c prepared-seal.sha256) >>"$dir/replacement-inputs.txt"
 expected=$PREFIX
 replacement=$(mktemp -d "$dir/replacement.XXXXXXXX")
 expected_bin=$(realpath "$("$expected/bin/pg_config" --bindir)")
@@ -47,12 +48,13 @@ for phase in control-before replaced control-after; do
     pgctl="$pgbin/pg_ctl"
     if "$pgctl" -D "$DATA" status >/dev/null 2>&1; then exit 1; fi
     (ulimit -v 3145728 && "$pgctl" -D "$DATA" -l "$dir/$phase-postmaster.log" -w start -o "-k $dir/socket -c listen_addresses= -c max_connections=2 -c superuser_reserved_connections=0 -c max_parallel_workers_per_gather=0 -c shared_preload_libraries=pg_duckdb,$dir/qi_measured_site,pg_qi${MONITOR_SUFFIX:-} ${MONITOR_OPTIONS:-} -c duckdb.enable_external_access=off -c duckdb.autoinstall_known_extensions=off -c duckdb.autoload_known_extensions=off -c autovacuum=off -c duckdb.threads=1 -c duckdb.max_memory=768 -c duckdb.max_workers_per_postgres_scan=0 -c duckdb.max_temp_directory_size=512MB")
-    trap '"$pgctl" -D "$DATA" -m fast -w stop >>"$dir/replacement-cleanup.log"' EXIT
+    trap 'status=$?; bash "$dir/stop-sealed.sh" "$pgctl" "$DATA" "$dir/$phase-postmaster.log" "$dir/replacement-cleanup.log" || status=1; exit "$status"' EXIT
+    bash "$dir/wait-seal.sh" "$dir/$phase-postmaster.log" ready >"$dir/$phase-seal-ready.txt"
     paths=$("$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" -f "$dir/cache-files.sql" postgres)
     while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"
     "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" postgres < "$dir/replacement-input.sql" >"$dir/$phase-result.txt"
-    "$pgctl" -D "$DATA" -m fast -w stop >>"$dir/replacement-cleanup.log"
     trap - EXIT
+    bash "$dir/stop-sealed.sh" "$pgctl" "$DATA" "$dir/$phase-postmaster.log" "$dir/replacement-cleanup.log"
 done
 sha256sum -c "$dir/replacement-original.sha256" >"$dir/replacement-original-verify.txt"
 

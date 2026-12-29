@@ -16,7 +16,46 @@ off and the reference hook chain in place, `qualified` preserves the native
 plan until the actual execution passes every gate. Each evaluation requires
 matching build identities, configuration, calibration and evidence.
 
-## Supported
+The table below retains the historical qualification boundaries. After
+PQ-101 the reference site requires independent data/statistics applicability
+evidence and reports `stats_unconfident` for an unproven context. The prior
+measurements apply to their exact accepted revisions and settings. Current
+measured qualification binds the exact comparison heap and catalogue statistics
+to an independently verified, locked reference context. A new candidate still
+requires complete measured evidence. Functional fixture execution is covered
+separately.
+
+The [versioned monitored qualification and retest protocol](qualification-retest-protocol.md)
+defines the prospective four-profile measurement and the exact candidate's
+claim result. Each published result identifies its measured revision and
+bundle. Unqualified and incomplete profiles remain visible alongside the
+complete passing profiles.
+
+The [PQ-102 measured result](qualification-results/93ce6dba.md) records four
+complete passing monitored profiles for revision `93ce6dba` under its
+prospectively frozen plan. The result is limited to that measured source
+and reference context. The separate QIB-06 and total-overhead gates remain
+applicable.
+
+The [QIB-06 protocol](../tools/phase7/qib06/README.md) establishes the
+separate clean PostgreSQL baseline and the prospective complete mixed-pilot
+evaluation. The measured-site point-read gate compares the routed lane
+with `loaded_off` inside the loaded stack. A passing incremental-overhead
+gate leaves the total-overhead and mixed-pilot claims subject to their own
+exact-candidate evidence.
+
+The [PQ-103 measured result](qualification-results/94298763.md) binds the
+clean-stock comparison to measured source
+`94298763426419ff281c5fd60d45160e9ebaeea4`. The unmonitored qualification
+and incremental point-read gate passed. The two prospectively declared
+complete QIB-06 confirmations returned PASS and FAIL, respectively, with
+the second failing the four-client cooler-cache short-read tail gate.
+The complete QIB-06 status is **FAIL**. Broader mixed-workload performance
+claims remain subject to a passing exact-candidate qualification. The
+separate diagnostic results describe the observed stock variability and
+loaded-layer costs within their recorded conditions.
+
+## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
 |---|---|---|
@@ -36,7 +75,9 @@ matching build identities, configuration, calibration and evidence.
 
 These are the refusal reasons for the reference configuration when the
 corresponding gate is reached. An earlier gate can refuse the same read.
-The [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes)
+The current reference site reaches `stats_unconfident` for otherwise eligible
+requests without independently established statistical applicability. Benefit
+window reasons below require that proof. The [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes)
 defines the complete versioned reason codes and the form of each record.
 
 | Context or request | Expected reason | Contract or evidence |
@@ -52,15 +93,18 @@ defines the complete versioned reason codes and the form of each record.
 | Partial read through a forward-only cursor or an Execute row limit | `site_scope`; a cursor declared under `pg_stat_statements.track=top` has no per-query timer and refuses earlier with `capture`. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Connected-client count at least the number of CPUs in the backend affinity mask, or an unavailable or empty affinity mask | `capacity` before provider preparation, with zero provider proposals and scans. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Site capacity slot already held | `capacity` | [Measured site](../tools/phase7/select_site/README.md) |
-| Two or three connected sessions with spare CPUs, or the cooler cache control | `profile_unknown` when the provider candidate reaches the benefit gate. | [Measured site](../tools/phase7/select_site/README.md) |
+| Unproven data/statistics applicability, including cached, delayed, zero or low modification counts | `stats_unconfident` with `engine=postgresql` and zero provider scans when the benefit gate is reached. | [Production decision contract](production-decision-contract.md), [statistics confidence](phase7/PQ7-9-statistics-confidence.md) |
+| Two or three connected sessions with spare CPUs, or the cooler cache control | Historically `profile_unknown` after the statistics-confidence gate passes. | [Measured site](../tools/phase7/select_site/README.md) |
 | Missing, expired or incompatible build-bound calibration | `calibration` when the calibration gate is reached. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 | Unmeasurable source relation or missing value transport proof | `site_storage` or `transport`, respectively. | [Measured site](../tools/phase7/select_site/README.md), [qualification contract](production-decision-contract.md#qualification-of-general-select-routing) |
-| Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
+| Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or, after the statistics-confidence gate passes, a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 
 After the test read, use `SHOW pg_qi.qualified_evidence` in the same
-superuser session. A selected read of this workload has `engine=duckdb`,
-`reason=selected` and a positive `provider_scans` count. For a native
-control, check `engine=postgresql` and the refusal reason. `off` and `shadow`
+superuser session. A historically selected read of this workload has
+`engine=duckdb`, `reason=selected` and a positive `provider_scans` count.
+The current reference site must retain native execution for unproven
+statistics. Check `engine=postgresql`, the refusal reason and zero provider
+scans. `off` and `shadow`
 leave caller-owned downstream force in effect. Follow the complete
 [STOP procedure](public-beta-rollback.md) for accepted portals.
 [Decision evidence](configuration.md#settings-queried-explicitly) · [Fallback contract](production-decision-contract.md#fallback-contract)

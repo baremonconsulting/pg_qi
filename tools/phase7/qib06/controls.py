@@ -3,6 +3,7 @@
 
 import concurrent.futures
 import hashlib
+import json
 import math
 import struct
 import time
@@ -93,7 +94,8 @@ def backend_writes(pid):
     return int(fields["wchar"])
 
 
-def stop_and_restore(socket, before, checksums):
+def stop_and_restore(socket, before, checksums, expected_seal=None):
+    seals = {}
     threshold = run.SMOKE_THRESHOLD
     literal = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(threshold)
     bound = run.ANALYTIC.format(amount="$2") + "$1"
@@ -103,6 +105,8 @@ def stop_and_restore(socket, before, checksums):
         rows = data_rows(query(wire, literal))
         literal_writes = backend_writes(pid) - start_writes
         initial = receipt(wire)
+        if expected_seal is not None:
+            seals["initial"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
         if initial.get("engine") != "duckdb" or initial.get("provider_scans") != "1":
             return {"status": "NOT_RUN", "reason": "qualified control did not select DuckDB", "receipt": initial}
     with control_client(socket) as (wire, pid):
@@ -131,6 +135,8 @@ def stop_and_restore(socket, before, checksums):
         assert data_rows(query(wire, literal)) == rows
         query(wire, "PREPARE qib_stop_check(bigint, numeric) AS " + bound)
         assert data_rows(query(wire, f"EXECUTE qib_stop_check({threshold}, {run.AMOUNT})")) == rows
+        if expected_seal is not None:
+            seals["stopped"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
     with control_client(socket) as (wire, _):
         assert one_value(wire, "SHOW pg_qi.routing_mode") == b"off"
         configure(wire, "qualified")
@@ -138,6 +144,8 @@ def stop_and_restore(socket, before, checksums):
         native_restore = receipt(wire)
         assert data_rows(query(wire, literal)) == rows
         restored = receipt(wire)
+        if expected_seal is not None:
+            seals["restored"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
     intact = before == run.command("sha256sum", *checksums)
     elapsed = (time.monotonic_ns() - started) / 1e9
     observation = {"elapsed_seconds": elapsed, "accepted_portal": report.one_scan(portal), "portal_closed": True,
@@ -145,7 +153,9 @@ def stop_and_restore(socket, before, checksums):
                    "native_restore": native_restore, "restored": restored,
                    "all_writes_during_isolated_qualified_read": {"literal": literal_writes, "bind": bind_writes},
                    "initial_receipt": initial, "portal_receipt": portal}
-    return {"status": stop_verdict(observation), **observation}
+    if expected_seal is not None:
+        observation["data_seal"] = seals
+    return {"status": stop_verdict(observation, expected_seal), **observation}
 
 
 def source_spill_evidence(prefix):
@@ -186,10 +196,13 @@ def collect(pilot, prefix, site, logs):
     log = logs / f"controls-{uuid.uuid4().hex[:8]}.log"
     checksums = [bin_dir / "postgres", *(Path(lib) / component for component in ("pg_qi.so", "pg_duckdb.so", "libduckdb.so")),
                  site, site.parent / "calibration.json"]
+    expected_seal = json.loads((site.parent / "calibration.json").read_text()).get("data_seal_sha256")
+    if expected_seal is not None:
+        checksums.append(site.parent / "seal-binding.json")
     before = run.command("sha256sum", *checksums)
     with run.server(pilot, prefix, site, "qualified", 1, log) as (socket, _):
         run.prepare_cache(run.relation_paths(pilot), "warm")
-        stop = attempt(stop_and_restore, socket, before, checksums)
+        stop = attempt(stop_and_restore, socket, before, checksums, expected_seal)
         cancellations = [attempt(cancelled_read, socket, log) for _ in range(12)]
     times = sorted(row["elapsed_ms"] for row in cancellations if "elapsed_ms" in row)
     p95 = times[math.ceil(.95 * len(times)) - 1] if times else None

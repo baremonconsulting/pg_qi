@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from tools.phase7.select_site.measurement_plan import FORMS, GROUPS, PROFILE_SCHEMA, group_name, instance_confirmation_plan
+from tools.phase7.select_site.seal_binding import SCHEMA, binding_digest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,15 +32,19 @@ def stage_report(lane, sequence):
 
 
 class ConfirmationPlanTest(unittest.TestCase):
-    def run_report(self, rows, calibration):
+    def run_report(self, rows, calibration, binding=None):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             (directory / "calibration.json").write_text(json.dumps(calibration))
             (directory / "confirmation-samples.json").write_text(json.dumps(rows))
+            if binding is not None:
+                (directory / "seal-binding.json").write_text(json.dumps(binding))
             result = subprocess.run([sys.executable, "-O", str(REPORT), str(directory)],
                                     capture_output=True, text=True, check=False)
             report_path = directory / "confirmation-report.json"
             report = json.loads(report_path.read_text()) if report_path.exists() else None
+            outcome_path = directory / "confirmation-outcome.json"
+            self.last_outcome = json.loads(outcome_path.read_text()) if outcome_path.exists() else None
         return result, report
 
     def test_missing_pairs_are_invalid(self):
@@ -47,6 +52,23 @@ class ConfirmationPlanTest(unittest.TestCase):
         result, report = self.run_report([row for row in rows if row["block"] < 60], calibration)
         self.assertEqual(result.returncode, 2)
         self.assertIn("missing", result.stderr)
+        self.assertIsNone(report)
+
+    def test_confirmation_must_use_the_fitted_data_seal(self):
+        rows, calibration = self.instance_confirmation()
+        binding = {"schema": SCHEMA, "logical_rows": 2100000, "catalog_sha256": "a" * 64}
+        binding["binding_sha256"] = binding_digest(binding)
+        calibration["data_seal_sha256"] = binding["binding_sha256"]
+        for row in rows:
+            row["data_seal"] = binding["binding_sha256"]
+        result, report = self.run_report(rows, calibration, binding)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(report)
+        for row in rows:
+            row["data_seal"] = "b" * 64
+        result, report = self.run_report(rows, calibration, binding)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("different data seal", result.stderr)
         self.assertIsNone(report)
 
     def test_duplicate_pair_entry_is_invalid(self):
@@ -82,6 +104,22 @@ class ConfirmationPlanTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("paired-ratio bound", result.stderr)
         self.assertIsNone(report)
+        self.assertEqual(self.last_outcome["status"], "PERFORMANCE_FAIL")
+        self.assertEqual(len(self.last_outcome["groups"]), len(GROUPS))
+
+    def test_later_receipt_failure_is_not_hidden_by_earlier_performance_failure(self):
+        rows, calibration = self.instance_confirmation()
+        for row in rows:
+            row["completion_ms"] = 4.0
+        instance, form, sessions = GROUPS[-1]
+        wrong = next(row for row in rows if (row["instance"], row["form"], row["sessions"]) ==
+                     (instance, form, sessions) and row["lane"] == "adopt")
+        wrong["witness"] = wrong["witness"].replace("provider_scans=1", "provider_scans=0")
+        result, report = self.run_report(rows, calibration)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("missed the expected DuckDB scan", result.stderr)
+        self.assertIsNone(report)
+        self.assertEqual(self.last_outcome["status"], "GATE_FAIL")
 
     @staticmethod
     def instance_confirmation(affinity=None):

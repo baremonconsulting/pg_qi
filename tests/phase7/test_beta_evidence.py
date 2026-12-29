@@ -1,6 +1,8 @@
 import gzip
+import hashlib
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -26,7 +28,21 @@ class BetaEvidenceTest(unittest.TestCase):
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
 
-    def lane(self, mode, origin, monitored=False):
+    def test_reservation_controls_required_for_the_archived_test_source(self):
+        self.assertIsNone(evidence.archive_reservation_sources(self.archive))
+        with tarfile.open(self.archive, "w:gz") as tar:
+            for name in evidence.SEAL_RESERVATION_SOURCES.values():
+                data = name.encode()
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        expected = {name: hashlib.sha256(path.encode()).hexdigest()
+                    for name, path in evidence.SEAL_RESERVATION_SOURCES.items()}
+        self.assertEqual(evidence.archive_reservation_sources(self.archive), expected)
+        with self.assertRaisesRegex(ValueError, "missing measured seal reservation controls"):
+            evidence.verify_reservation_controls(self.root, {}, {}, expected)
+
+    def lane(self, mode, origin, monitored=False, stats_confidence=False):
         root = self.root / mode
         build, qualification, output = root / "build", root / "qualification", root / "evidence"
         build.mkdir(parents=True)
@@ -81,6 +97,17 @@ class BetaEvidenceTest(unittest.TestCase):
                 "".join(f"{component}={kind}\n" for component, kind in coverage.items()))
             option_name = "ASAN_OPTIONS" if mode == "address" else "UBSAN_OPTIONS"
             (qualification / "sanitizer-options.txt").write_text(f"{option_name}=abort_on_error=1:log_path=/private\n")
+        if stats_confidence:
+            (qualification / "stats-confidence.status").write_text("PASS\n")
+            for suite in ("stats-reference", "stats-fixture"):
+                directory = qualification / suite
+                directory.mkdir()
+                for name in ("observations.json", "binaries.sha256", "build_ids.h", "test.log"):
+                    (directory / name).write_text("stats confidence evidence\n")
+            (qualification / "stats-fixture/fixture-binding.h").write_text("fixture binding\n")
+            (qualification / "stats-fixture/fixture-seal.log").write_text("fixture verification\n")
+            if monitored:
+                (pgss / "fixture-binding.h").write_text("PGSS fixture binding\n")
         evidence.collect(SimpleNamespace(build=build, qualification=qualification, output=output,
                                          archive=self.archive, revision=REVISION, origin=origin,
                                          run_url=WORKFLOW_RUN if origin != "azure" else None, sanitizer=mode))
@@ -90,6 +117,16 @@ class BetaEvidenceTest(unittest.TestCase):
         lanes = [self.lane("none", uninstrumented_origin, monitored),
                  self.lane("address", "azure", monitored), self.lane("undefined", "azure", monitored)]
         return SimpleNamespace(archive=archive or self.archive, revision=REVISION, evidence=lanes)
+
+    def test_site_shutdown_log_retains_worker_failure(self):
+        script = Path(__file__).resolve().parents[2] / "tools/phase7/select_site/check-server-log.sh"
+        log = self.root / "postmaster.log"
+        log.write_text("LOG: database system is shut down\n")
+        self.assertEqual(subprocess.run(["bash", script, log], capture_output=True).returncode, 0)
+        with log.open("a") as stream:
+            stream.write('TRAP: failed Assert("guard lock released")\n'
+                         'LOG: background worker "pg_qi measured seal" terminated by signal 6\n')
+        self.assertNotEqual(subprocess.run(["bash", script, log], capture_output=True).returncode, 0)
 
     def test_exact_archive_and_three_completed_lanes_pass(self):
         record = evidence.check_release(self.release())
@@ -109,6 +146,35 @@ class BetaEvidenceTest(unittest.TestCase):
         index.write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, "missing the PGSS fixture evidence"):
             evidence.check_release(args)
+
+    def test_collect_retains_stats_confidence_receipts_and_fixture_binding(self):
+        index = self.lane("none", "push", monitored=True, stats_confidence=True)
+        record = json.loads(index.read_text())
+        self.assertEqual(record["status"]["stats-confidence"], "PASS")
+        names = {"qualification/stats-confidence.status", "stats-reference/observations.json",
+                 "stats-reference/binaries.sha256", "stats-reference/build_ids.h",
+                 "stats-fixture/observations.json", "stats-fixture/binaries.sha256",
+                 "stats-fixture/build_ids.h", "stats-fixture/fixture-binding.h",
+                 "stats-fixture/fixture-seal.log", "pgss/fixture-binding.h"}
+        self.assertTrue(names <= record["files"].keys())
+        for name in names:
+            self.assertEqual(record["files"][name], evidence.sha256(index.parent / name))
+
+    def test_seal_control_pass_without_receipts_is_rejected(self):
+        root = self.root / "seal-check"
+        root.mkdir()
+        (root / "seal-check-report.json").write_text(json.dumps({"status": "PASS"}))
+        with self.assertRaisesRegex(ValueError, "missing or failed measured data seal controls"):
+            evidence.verify_seal_controls(self.root, {}, {})
+
+    def test_new_measured_archive_requires_actual_seal_evidence(self):
+        with tarfile.open(self.archive, "w:gz", pax_headers={"comment": REVISION}) as tar:
+            data = b"real measured seal implementation\n"
+            member = tarfile.TarInfo("tools/phase7/select_site/site_measurement_seal.h")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+        with self.assertRaisesRegex(ValueError, "missing measured data seal evidence"):
+            self.lane("none", "push")
 
     def test_pull_request_measurement_is_not_release_evidence(self):
         with self.assertRaisesRegex(ValueError, "measurement needs PASS"):

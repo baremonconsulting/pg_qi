@@ -45,7 +45,7 @@ The query returns `1 | 2`. The shadow decision reports `pass_through` and `decis
 
 The [beta quickstart](docs/public-beta.md) verifies the released source archive, builds PostgreSQL 18.7, pg_duckdb 1.2.2 with the pinned 45-patch series, and DuckDB 2.0.1 on Linux x86_64. It builds the reference measured site, then shows one real delegation and one native refusal. The technical beta is for isolated evaluation of the documented stack and workload.
 
-For the integrated post-beta.1 candidate, the [claim-boundary matrix](docs/qualified-claim-boundary.md) lists the qualification conditions, native refusal reasons and limits of the evaluation.
+For the integrated post-beta.1 candidate, the [claim-boundary matrix](docs/qualified-claim-boundary.md) lists the qualification conditions, native refusal reasons and limits of the evaluation. The current reference site requires independently proven data/statistics applicability. Until that is established, otherwise eligible reads stay native with `stats_unconfident` and no provider scans. The released beta evidence remains tied to its exact historical build.
 
 The stock pg_duckdb release lacks the qualified provider interface, so pg_qi retains the PostgreSQL plan and reports `reason=provider`. The reference setup preloads the patched provider, the calibrated site module and then pg_qi. The monitored pilot permits stock PostgreSQL 18.7 `pg_stat_statements` as the outermost hook, with its own build-bound calibration for the exact monitoring profile. Other planner or path hooks keep the query native. [Provider patch series](providers/pg_duckdb/README.md) · [Qualification preconditions](docs/production-decision-contract.md#preconditions) · [Measured site](tools/phase7/select_site/README.md)
 
@@ -63,7 +63,7 @@ Use `SELECT qi.version()` for the installed SQL extension version (`0.0.1`). The
 
 Baremon s.r.o. maintains pg_qi under the lead of Jan Suchánek. Codex assists development and prepares the downstream pg_duckdb patch series. Work on upstream pg_duckdb itself belongs to that project. Codex and Claude help prepare and run tests. The maintainer reviews the results and approves changes for publication.
 
-CI exercises PostgreSQL 16–19 with regression and integration checks, differential semantic tests, ASan and UBSan, and a separate qualification workflow for the pinned beta stack. The [sanitiser notes](tests/sanitizers/known-findings.md) describe the coverage and known exclusions. [CI coverage](docs/production-compatibility-ci.md) · [Qualified beta workflow](.github/workflows/qualified-beta.yml)
+CI exercises PostgreSQL 16–19 with regression and integration checks, differential semantic tests, ASan and UBSan, and separately required functional, measured and actual delegated-correctness checks on the pinned beta stack. The [sanitiser notes](tests/sanitizers/known-findings.md) describe the coverage and known exclusions. [CI coverage](docs/production-compatibility-ci.md) · [Qualified beta workflow](.github/workflows/qualified-beta.yml)
 
 For the development regression suite, use a test instance that preloads `pg_duckdb,pg_qi`.
 

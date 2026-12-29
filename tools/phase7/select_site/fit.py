@@ -7,6 +7,7 @@ from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
 from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
+from seal_binding import read_binding, sample_binding
 
 
 def workload(row):
@@ -23,6 +24,12 @@ training_source = (root / "training-samples.json").read_bytes()
 validation_source = (root / "validation-samples.json").read_bytes()
 rows = json.loads(training_source)
 validation_rows = json.loads(validation_source)
+# Old unbound measurements can still be analysed with this tool; the current
+# measured site cannot admit their fitted windows without a real seal.
+seal_id = sample_binding(rows)
+expected_seal = (read_binding(root)["binding_sha256"] if (root / "seal-binding.json").is_file() else None)
+if seal_id != expected_seal or sample_binding(validation_rows) != expected_seal:
+    raise ValueError("training and validation data seals differ from the measurement binding")
 affinity = sample_affinity(rows)
 if sample_affinity(validation_rows) != affinity:
     raise ValueError("training and validation samples use different backend CPU affinity")
@@ -45,6 +52,7 @@ scope = tuple(f"#define {name} " for name in
 caps = tuple(line for line in (root / "fixture-windows.h").read_text().splitlines() if line.startswith(scope))
 assert len(caps) == len(scope), caps
 windows = []
+violations = []
 # Every latency the fit uses must carry the stage report of its own run.
 for row in rows + validation_rows:
     stage_times(row)
@@ -61,6 +69,8 @@ report = {
 }
 if affinity is not None:
     report["cpu_affinity"] = list(affinity)
+if seal_id is not None:
+    report["data_seal_sha256"] = seal_id
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
 concurrency_axis = features.index("concurrent_queries")
@@ -104,7 +114,9 @@ for instance, form, sessions in groups:
     confidence = .9
     heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
                     (1 - coverage) ** miss for miss in range(len(misses) + 1))
-    assert heldout_p < 1 - confidence, (instance, form, sessions, misses, heldout_p)
+    if not heldout_p < 1 - confidence:
+        violations.append({"group": group_name(form, instance, sessions), "criterion": "validation_coverage",
+                           "missed_blocks": sorted(misses), "p": heldout_p, "limit": 1 - confidence})
     for axis in ("delivery", "invocation", "native_structure", "provider_structure",
                  "runtime_identity", "output_formats", "provider_execution_class"):
         at = features.index(axis)
@@ -113,13 +125,19 @@ for instance, form, sessions in groups:
     structures[form].add(lower[features.index("provider_structure")])
     absolute = 30_000_000
     ppm = 50_000
-    assert all(bound[3] + absolute < bound[0] * (1 - ppm / 1e6) for bound in profile.values())
+    for metric, bound in profile.items():
+        if not bound[3] + absolute < bound[0] * (1 - ppm / 1e6):
+            violations.append({"group": group_name(form, instance, sessions), "criterion": "interval_margin",
+                               "metric": metric, "bounds": bound})
     # The independent pairs must show the same saving that the intervals claim.
     heldout = {}
     for row in validate:
         heldout.setdefault(row["block"], {})[row["lane"]] = row
     margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
-    assert all(confirmed(margin) for margin in margins.values()), (instance, form, sessions, margins)
+    for metric, margin in margins.items():
+        if not confirmed(margin):
+            violations.append({"group": group_name(form, instance, sessions), "criterion": "validation_margin",
+                               "metric": metric, "margin": margin})
     name = f"{group_name(form, instance, sessions)}-{evidence[:16]}"
     report["windows"][name] = {
         "form": form, "instance": instance, "sessions": sessions,
@@ -154,6 +172,18 @@ assert all(len(values) == 1 for values in classes.values()), classes
 assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes
 assert all(len(values) == 1 for values in structures.values()), structures
 
-(root / "windows.h").write_text("\n".join(caps) + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
+outcome = {"status": "PERFORMANCE_FAIL" if violations else "PASS",
+           "training_sha256": report["training_sha256"], "validation_sha256": report["validation_sha256"],
+           "sample_sha256": evidence, "violations": violations}
+if violations:
+    # Keep the complete fit diagnostics, but never install windows from an
+    # unsuccessful fit, including groups whose own limits passed.
+    outcome["diagnostic_windows"] = report["windows"]
+    (root / "fit-outcome.json").write_text(json.dumps(outcome, indent=2) + "\n")
+    print(f"Fit failed: {violations[0]}", file=sys.stderr)
+    sys.exit(1)
+seal_header = f'\n#define SITE_FITTED_SEAL_ID "{seal_id}"' if seal_id is not None else ""
+(root / "windows.h").write_text("\n".join(caps) + seal_header + "\n\nstatic const QiBenefitWindow site_windows[] = {\n" +
                                 ",\n".join(windows) + "\n};\n")
 (root / "calibration.json").write_text(json.dumps(report, indent=2) + "\n")
+(root / "fit-outcome.json").write_text(json.dumps(outcome, indent=2) + "\n")

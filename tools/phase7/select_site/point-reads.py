@@ -1,4 +1,4 @@
-"""Cheap TAO-style point reads with pg_qi disabled, observing and routing, checked against point-reads.json."""
+"""Incremental point-read overhead within the loaded stack, checked against point-reads.json."""
 
 import gzip
 import hashlib
@@ -17,6 +17,7 @@ directory = Path(sys.argv[1])
 socket_directory = Path(sys.argv[2])
 spec_text = (directory / "point-reads.json").read_bytes()
 spec = json.loads(spec_text)
+assert spec["comparison"] == {"scope": "incremental_loaded_stack", "baseline_lane": "loaded_off"}
 limits = spec["limits"]
 method = spec["method"]
 SETTINGS = (
@@ -25,7 +26,7 @@ SETTINGS = (
 )
 # Each lane's settings, applied in this order. Routing is switched off before pg_qi is disabled or enabled.
 LANES = {
-    "native": ("pg_qi.routing_mode=off", "pg_qi.enabled=off"),
+    "loaded_off": ("pg_qi.routing_mode=off", "pg_qi.enabled=off"),
     "observing": ("pg_qi.routing_mode=off", "pg_qi.enabled=on"),
     "routed": ("pg_qi.enabled=on", "pg_qi.routing_mode=qualified"),
 }
@@ -81,7 +82,7 @@ def overhead(blocks, lanes, lane, baseline):
 
 rng = random.Random(20261130)
 report = {"limits": limits, "spec_sha256": hashlib.sha256(spec_text).hexdigest(), "runs": method["runs"],
-          "results": {}, "violations": []}
+          "comparison": spec["comparison"], "results": {}, "violations": []}
 samples = gzip.open(directory / "point-read-samples.csv.gz", "wt", compresslevel=6)
 samples.write("run,cell,block,position,lane,read,key,latency_us\n")
 for kind, (statement, types, keys) in QUERIES.items():
@@ -103,7 +104,7 @@ for kind, (statement, types, keys) in QUERIES.items():
                                     b"".join(struct.pack("!I", oid) for oid in types))
                     checked(send(wire, parse, message(b"S")), b"I")
                 # The tables are read once before the first timed read.
-                for setting in LANES["native"]:
+                for setting in LANES["loaded_off"]:
                     query(wire, "SET " + setting)
                 for table in ("tao_objects", "tao_assocs"):
                     query(wire, f"SELECT count(*) FROM {table}")
@@ -111,7 +112,7 @@ for kind, (statement, types, keys) in QUERIES.items():
                     chunk = sequence[block * method["reads_per_block"]:(block + 1) * method["reads_per_block"]]
                     blocks.append({})
                     # The block's keys are read once, untimed, so that no lane pays for the block's cold pages.
-                    for setting in LANES["native"]:
+                    for setting in LANES["loaded_off"]:
                         query(wire, "SET " + setting)
                     for key in chunk:
                         read(wire, sql(literal(statement, key)) if protocol == "simple" else bind(types, key))
@@ -131,19 +132,25 @@ for kind, (statement, types, keys) in QUERIES.items():
                             if lane == "routed":
                                 facts = dict(field.split("=", 1) for field in receipt.split(";") if "=" in field)
                                 outcome = (facts.get("engine"), facts.get("reason"), facts.get("proposals"))
+                                engine, reason, proposals = outcome
+                                if engine not in ("postgresql", "duckdb") or not reason:
+                                    raise ValueError(f"missing point-read engine attribution: {receipt}")
+                                if engine == "postgresql" and not receipt.startswith("not_observed;"):
+                                    if facts.get("provider_scans") != "0" or proposals is None:
+                                        raise ValueError(f"missing native point-read refusal evidence: {receipt}")
                                 decisions[outcome] = decisions.get(outcome, 0) + 1
                         blocks[-1][lane] = median(latency[lane][before:])
-            assert rows["native"] == rows["observing"] == rows["routed"], (name, run)
+            assert rows["loaded_off"] == rows["observing"] == rows["routed"], (name, run)
             stats = {lane: statistics(latency[lane]) for lane in LANES}
             runs.append({"lanes": stats, "block_medians_us": blocks,
-                         "overhead": overhead(blocks, stats, "routed", "native"),
+                         "overhead": overhead(blocks, stats, "routed", "loaded_off"),
                          "overhead_over_observing": overhead(blocks, stats, "routed", "observing"),
-                         "observing_over_native": overhead(blocks, stats, "observing", "native")})
+                         "observing_over_loaded_off": overhead(blocks, stats, "observing", "loaded_off")})
         aggregate = {
             comparison: {statistic: median(run[comparison][statistic] for run in runs)
                          for statistic in ("median_us", "median_ratio", "p99_us", "pooled_median_us",
                                            "pooled_median_ratio")}
-            for comparison in ("overhead", "overhead_over_observing", "observing_over_native")
+            for comparison in ("overhead", "overhead_over_observing", "observing_over_loaded_off")
         }
         delegated = sum(count for (engine, _, _), count in decisions.items() if engine == "duckdb")
         report["results"][name] = {
@@ -158,11 +165,11 @@ for kind, (statement, types, keys) in QUERIES.items():
                 report["violations"].append(f"{name} {limit}={value:.3f} > {limits[limit]}")
         lanes = " ".join(f"{lane} " + "/".join(f"{run['lanes'][lane]['median_us']:.1f}" for run in runs)
                          for lane in LANES)
-        print(f"{name}: medians per run (us) {lanes}; overhead over native {checked_overhead['median_us']:.1f} us "
+        print(f"{name}: medians per run (us) {lanes}; incremental overhead over loaded_off {checked_overhead['median_us']:.1f} us "
               f"({checked_overhead['median_ratio'] * 100:.1f}%; pooled {checked_overhead['pooled_median_us']:.1f} us, "
               f"{checked_overhead['pooled_median_ratio'] * 100:.1f}%), p99 {checked_overhead['p99_us']:.1f} us; over "
-              f"observing {aggregate['overhead_over_observing']['median_us']:.1f} us; observing over native "
-              f"{aggregate['observing_over_native']['median_us']:.1f} us; decisions {report['results'][name]['decisions']}",
+              f"observing {aggregate['overhead_over_observing']['median_us']:.1f} us; observing over loaded_off "
+              f"{aggregate['observing_over_loaded_off']['median_us']:.1f} us; decisions {report['results'][name]['decisions']}",
               flush=True)
 samples.close()
 

@@ -44,7 +44,9 @@ build_site() {
     mkdir "$destination" "$destination/include"
     cp "$template/"{Makefile,qi_measured_site.c,site_scope.h,site_affinity.h} "$destination/"
     cp "$template/fixture-windows.h" "$destination/windows.h"
-    cp -r "$source_root/src/include/pg_qi" "$destination/include/"
+    cp "$source_root/tests/phase7/select_carrier/site_fixture_stats.h" "$destination/"
+    cp "$output/fixture-binding.h" "$destination/"
+    cp -R "$source_root/src/include/pg_qi" "$destination/include/"
     {
         printf '#define SITE_POSTGRES_BUILD "%s"\n' "$(build_id "$pgbin/postgres")"
         printf '#define SITE_ROUTER_BUILD "%s"\n' "$(build_id "$pglib/pg_qi.so")"
@@ -53,6 +55,7 @@ build_site() {
         printf '#define SITE_PROVIDER_ATTESTATION "%s"\n' "$(strings "$pglib/pg_duckdb.so" | awk '/^pg_duckdb\.local_select\.[0-9]+$/')"
         printf '#define SITE_VALID_FROM INT64CONST(%s)\n#define SITE_EXPIRES_AT INT64CONST(%s)\n' "$begin" "$end"
         printf '#define SITE_PGSS_BUILD "%s"\n#define SITE_MONITOR_PROFILE QI_MONITOR_PGSS_%s_%s\n' "$id" "${track^^}" "${planning^^}"
+        printf '#define SITE_FUNCTIONAL_FIXTURE 1\n'
     } >"$destination/build_ids.h"
     make -C "$destination" PG_CONFIG="$config" >"$destination/build.log" 2>&1
     sha256sum "$destination/qi_measured_site.so" >"$destination/binaries.sha256"
@@ -78,6 +81,11 @@ trap 'if "$pgbin/pg_ctl" -D "$data" status >/dev/null 2>&1; then stop; fi' EXIT
 start setup pg_duckdb,pg_qi,pg_stat_statements top off
 "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$output/socket" postgres \
     -f "$template/comparison-heap.sql" -c 'CREATE EXTENSION pg_stat_statements' >"$output/setup.log" 2>&1
+if [[ "$fixture" == qualified && ${QI_SELECT_ADDRESS_BASELINE:-} != postmaster ]]; then
+    # This is functional attribution on a verified immutable fixture, not a measured site claim.
+    bash "$source_root/tests/phase7/select_carrier/seal_measured_fixture.sh" \
+        "$output/socket" "$output/fixture-binding.h" >"$output/fixture-seal.log" 2>&1
+fi
 stop
 
 if [[ "$fixture" == stock ]]; then

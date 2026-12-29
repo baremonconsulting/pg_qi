@@ -2,8 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from tools.phase7.qib06 import contract, report
+from tools.phase7.qib06 import contract, report, run
 
 
 IDENTITY = "a" * 64
@@ -86,6 +87,66 @@ class PilotContractTest(unittest.TestCase):
         self.assertFalse(report.within_overhead(500000, 525001, 20, 25000))
         self.assertEqual(report.pair_bound([.4] * 9 + [1.01] * 3), 1.01)
 
+    def test_stock_baseline_requires_empty_preloads_and_extension_settings(self):
+        settings = dict.fromkeys(contract.BASELINE_SETTINGS)
+        settings.update(dict.fromkeys(contract.BASELINE_SETTINGS[:3], ""))
+        proof = {"settings": settings, "mapped_extension_libraries": [], "maps_status": "read"}
+        self.assertTrue(contract.stock_baseline_valid(proof))
+        self.assertFalse(contract.stock_baseline_valid({**proof, "mapped_extension_libraries": ["pg_qi.so"]}))
+        self.assertFalse(contract.stock_baseline_valid({**proof, "settings": {**settings, "pg_qi.enabled": "off"}}))
+        self.assertFalse(contract.stock_baseline_valid({**proof, "settings": {**settings, "shared_preload_libraries": "pg_qi"}}))
+        self.assertTrue(contract.stock_baseline_valid({**proof, "mapped_extension_libraries": None,
+                                                       "maps_status": "unavailable"}))
+
+    def test_planned_run_rejects_mismatched_identity_before_timing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "result"
+            with patch.object(run, "run_manifest", return_value={"attempt_id": "confirmation-1"}), \
+                    patch.object(run, "visit") as visit:
+                with self.assertRaisesRegex(ValueError, "prospectively frozen identity"):
+                    run.replay(root / "fixture", root / "build", root / "site", output,
+                               False, False, False, attempt_id="confirmation-1", expected_identity=IDENTITY)
+                visit.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_complete_detail_keeps_every_visit_and_the_actual_slowest_cases(self):
+        seal = "a" * 64
+        manifest = {"host": {"cpu_affinity": [0, 1, 2, 3]}}
+        identity = contract.object_sha256(manifest)
+        base = dict.fromkeys(contract.BASELINE_SETTINGS)
+        base.update(dict.fromkeys(contract.BASELINE_SETTINGS[:3], ""))
+        extra = {"postgresql": 0, "off": 5000, "shadow": 8000, "qualified": 12000}
+        for visit in self.visits:
+            mode = visit["mode"]
+            visit["run"] = identity
+            visit["cache_prepared_ppm"] = 750000 if visit["cache"] == "cool" else 950000
+            settings = base if mode == "postgresql" else {**base, "shared_preload_libraries": "pg_duckdb,/site,pg_qi",
+                "pg_qi.enabled": "on", "pg_qi.routing_mode": mode, "duckdb.force_execution": "off",
+                "qi_select_test.data_seal": seal}
+            visit["backend_observations"] = [{"pid": 100 + worker, "cpu_affinity": [0, 1, 2, 3], "settings": settings,
+                "mapped_extension_libraries": [] if mode == "postgresql" else ["pg_qi.so"], "maps_status": "read"}
+                for worker in range(visit["clients"])]
+            for row in visit["requests"]:
+                latency = (1_000_000_000 if row["kind"] in contract.ANALYTIC else 100_000) + extra[mode]
+                row.update(completion_ns=latency, first_row_ns=latency, receipt="engine=postgresql")
+        slow = next(v for v in self.visits if (v["clients"], v["cache"], v["index"], v["mode"]) == (4, "cool", 3, "off"))
+        slow["requests"][8].update(completion_ns=8_000_000, first_row_ns=8_000_000)
+        result = report.qualification_detail(self.corpus, self.visits, {"data_seal_sha256": seal}, manifest)
+        self.assertEqual(result["baseline_identity"]["status"], "PASS")
+        self.assertEqual(result["baseline_identity"]["worker_counts"], dict.fromkeys(contract.MODES, 120))
+        self.assertEqual(len(result["per_visit"]), 192)
+        entry = result["per_visit"][slow["ordinal"]]
+        self.assertEqual(entry["slowest_short_reads"][0]["request_index"], 8)
+        self.assertEqual(entry["slowest_short_reads"][0]["completion_ns"], 8_000_000)
+        layers = result["cell_layer_comparisons"]["1/warm"]
+        self.assertEqual(layers["off_over_postgresql"]["pooled"]["p95_ns"]["delta_ns"], 5000)
+        self.assertEqual(layers["shadow_over_off"]["pooled"]["p95_ns"]["delta_ns"], 3000)
+        stock = next(v for v in self.visits if v["mode"] == "postgresql")
+        stock["backend_observations"][0]["settings"] = {**base, "pg_qi.enabled": "off"}
+        result = report.qualification_detail(self.corpus, self.visits, {"data_seal_sha256": seal}, manifest)
+        self.assertEqual(result["baseline_identity"]["status"], "UNQUALIFIED")
+
     def test_bad_operational_controls_cannot_be_labelled_pass(self):
         case = dict(status="PASS", elapsed_ms=200.0, delegated_scan=True, sent=True,
                     session_recovered=True, sqlstate="57014")
@@ -111,6 +172,12 @@ class PilotContractTest(unittest.TestCase):
         self.assertEqual(report.stop_status({"stop": {**stop, "restored": two}}), "FAIL")
         self.assertEqual(report.stop_status({"stop": {**stop, "portal_receipt": two}}), "NOT_RUN")
         self.assertEqual(report.stop_status({"stop": {**stop, "awaiting_bind": False}}), "NOT_RUN")
+        seal = "a" * 64
+        self.assertEqual(report.stop_status({"stop": stop}, seal), "FAIL")
+        sealed_stop = {**stop, "data_seal": {"initial": seal, "stopped": seal, "restored": seal}}
+        self.assertEqual(report.stop_status({"stop": sealed_stop}, seal), "PASS")
+        sealed_stop["data_seal"]["restored"] = "b" * 64
+        self.assertEqual(report.stop_status({"stop": sealed_stop}, seal), "FAIL")
         self.assertIs(collector.stop_verdict, report.stop_verdict)
 
 

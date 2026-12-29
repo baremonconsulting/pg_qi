@@ -11,6 +11,7 @@ from time import perf_counter_ns
 
 from measurement_plan import (CONFIRMATION_VALUES, LANES, backend_affinity, calibration_affinity,
                               instance_confirmation_plan, instance_plan, measurement_groups)
+from seal_binding import read_binding
 from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
@@ -69,7 +70,11 @@ def run(wire, form, lane, value, allow_native=False):
             assert ";workload=" in witness, witness
             cache_ppm = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
             assert cache_ppm >= 900000, cache_ppm
+    actual_seal = one_value(wire, "SHOW qi_select_test.data_seal").decode()
+    if actual_seal != seal_id:
+        raise RuntimeError("the measured-site seal became unavailable or changed")
     return {
+        "data_seal": actual_seal,
         "cache_ppm": cache_ppm,
         "input": value,
         "form": form,
@@ -128,14 +133,19 @@ settings = (
 )
 name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
 
+seal_id = read_binding(directory)["binding_sha256"]
 with connect(directory / "socket") as wire:
     affinity = backend_affinity(wire)
     if confirmation:
         calibration = json.loads((directory / "calibration.json").read_text())
         if calibration_affinity(calibration) != affinity:
             raise RuntimeError("confirmation backend CPU affinity differs from calibration")
+        if calibration.get("data_seal_sha256") != seal_id:
+            raise RuntimeError("confirmation data seal differs from calibration")
     for setting in settings:
         query(wire, "SET " + setting)
+    if one_value(wire, "SHOW qi_select_test.data_seal").decode() != seal_id:
+        raise RuntimeError("the expected measured-site seal is unavailable")
     paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
     files = [data / name.decode() for (name,) in paths]
     assert files and all(not Path(str(path) + ".1").exists() for path in files)

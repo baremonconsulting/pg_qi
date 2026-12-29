@@ -20,8 +20,12 @@ windows instead. Their latencies are not measurements.
   The site samples OS cache residency with `mincore` for the heap, TOAST
   and index files of the relations the plan reads. A relation it cannot sample, such as a partitioned parent, a
   foreign table or one whose heap, TOAST or index file has reached the segment size (1 GiB in a default build),
-  makes it refuse with `site_storage`. It reports whether planner statistics are current, and it digests the
-  effective settings into the runtime identity. `build_ids.h` binds it to the binaries and a validity
+  makes it refuse with `site_storage`. It requires independent evidence that the calibrated data and planner
+  statistics still apply, and it digests the effective settings and measurement seal into the runtime identity.
+  The unbound functional reference passes `stats_confident=false`, so otherwise eligible requests preserve the
+  native plan with `stats_unconfident` and no provider scans. The actual measured site requires the real seal
+  described below. Updating the cumulative counter or
+  clearing its cache cannot create a proof. `build_ids.h` binds it to the binaries and a validity
   window, and `windows.h` holds the fitted workload windows. Before it samples anything, it refuses with
   `site_scope` a request that no fitted window could hold on the axes the native plan and the request already fix:
   native startup cost, total cost and rows, fetch demand, invocation and output formats. pg_qi itself attaches no
@@ -32,6 +36,49 @@ windows instead. Their latencies are not measurements.
   reuse and reinitialisation of the private instance for each SQL form. No window
   holds the class of pg_duckdb's shared instance, so a read on it keeps the native
   plan (`profile_unknown`).
+
+  The functional `check_measured_stats.sh` covers the actual reference site and a separately bound verified
+  fixture. The fixture build validates its exact data before testing, uses synthetic collecting windows and
+  checks the fixture's relation identity and frozen heap state. Its controlled fixture excludes maintenance
+  resealing or restoration from a copy after setup, and has no concurrent heap writes during the proof and vote. This makes the
+  visibility-map count applicable to the quiescent fixture. Actual positive provider execution can then be
+  observed, and ordinary committed heap changes invalidate the fixture proof. This proof cannot be compiled
+  into fitted windows.
+  For actual measurements, `prepare.sh` independently checks all 2,100,000 logical rows of `comparison_heap`
+  after the final committed load and `VACUUM FREEZE, ANALYZE`. It captures the binary catalogue fingerprint
+  and the exact main-fork SHA-256 after a clean checkpoint and stop. `seal-binding.json`, `site-binding.h`
+  and `prepared-seal.sha256` retain this proof. A dedicated site worker acquires `AccessExclusiveLock`, flushes
+  the relation and re-verifies its identity, frozen state, catalogue fingerprint and file digest at each startup.
+  It then holds session `ShareLock` on the heap and the database-local `pg_index` catalogue without an active
+  transaction snapshot. Regular `CREATE INDEX` can take `ShareLock` on a heap, so the catalogue lock also protects
+  the bound no-index definition. The worker publishes the full seal identity
+  only after excluding pre-existing regular client plans. The worker does not count as a client connection.
+  The actual site requires this identity for collecting and fitted windows. During reservation, before provider
+  planning and capacity acquisition, it takes compatible conditional transaction locks on both relations and
+  rechecks readiness and the frozen state. An error or backend exit during the proof cannot strand the slot;
+  a reservation that loses the capacity race releases only its newly acquired locks. At the
+  vote the callback only checks the retained attestation and the atomic readiness flag. Fitted windows
+  also carry and check the full seal identity. Old windows cannot qualify another seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
+
+  This guard belongs to the isolated, read-only reference benchmark. Ordinary modifications and conflicting
+  maintenance of the sealed heap and index definition changes in the database wait behind these locks. Create
+  unrelated indexed tables before loading the site, as QIB-06 does. Unrelated ordinary heap writes remain
+  possible. Row-locking clients, privileged direct catalogue writes and external storage alterations are outside
+  the profile. The guard stops on site shutdown, normal termination or expiry;
+  its readiness becomes unavailable before the session lock is released. A transaction that proves applicability
+  and acquires the capacity lease retains both locks until transaction end, including when a later vote refuses
+  delegation. Routing `off` stops adoption and the reference guard continues to protect
+  the heap until site shutdown or revocation. A stopped QIB-06 copy is eligible only after its own startup verifies
+  the same exact seal. Unrelated datasets stay native.
+
+  `run-all.sh` preserves the fit, independent validation, confirmation and runtime acceptance thresholds. It also
+  runs `check-seal.sh` on stopped copies of the reference heap: actual simple and Bind delegations, normal write and
+  analysis exclusion, guard termination, cached and fresh low counters after a committed ordinary change,
+  statistics-only changes, and refusal of old windows under a new genuine seal. A separate test-only site build
+  interposes the visibility-map call to exercise a controlled reservation error, normal backend termination,
+  recovery within the same postmaster, and guard revocation between the initial proof and the vote. The latter must refuse natively while the transaction
+  retains protection. These controls are outside the timed measurement. Previous results are historical
+  evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:
   how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign
   test shows at 95 percent confidence that more than half of them did. `margin_evidence.py` holds that rule and the
@@ -39,8 +86,9 @@ windows instead. Their latencies are not measurements.
   `within_margin`.
 - `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` creates a new measurement directory for the binaries installed in
   `PG_PREFIX`. Each attempt has its own benchmark database, provider variant and logs. A phase checks the prepared
-  checksums before it runs and saves its own evidence. Start a new attempt with `prepare.sh` after a failure or after
-  the twelve-hour calibration expires, then run `run-all.sh` to fit and confirm the new calibration. For a source
+  checksums before it runs and saves its own evidence. A failed or expired attempt remains in the retained
+  evidence. The [versioned monitored qualification and retest protocol](../../../docs/qualification-retest-protocol.md)
+  defines the complete prospective attempt sequence, terminal outcomes and rules for a later new plan. For a source
   export, pass the recorded release SHA in `PG_QI_BUILD_ID`. If the provider was
   built with compilers other than the PostgreSQL defaults, pass the same
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
@@ -64,6 +112,8 @@ windows instead. Their latencies are not measurements.
   [PGSS fixture](../../../tests/phase7/pgss_probe/check.sh) exercises the
   supported and unsupported hook vectors with synthetic windows.
   [Monitoring contract](../../../docs/production-decision-contract.md#monitored-hook-chain).
+  Use the versioned qualification protocol for a candidate-level claim covering the four profiles. It records
+  the plan before execution, every attempt and phase exit, all raw and failed outcomes, and the verified claim matrix.
 - Every measured lane records the stage report of its run (`pg_qi.select_stage_timings`). The fit and the
   confirmation check that each report belongs to its run and lies inside the client's completion time, and they
   report median planning, proposal, transport, provider, conversion and delivery times. `calibration.json` (schema
@@ -96,11 +146,11 @@ windows instead. Their latencies are not measurements.
   `session_load.py` holds the other sessions of a block.
 - `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`
   with this directory's site: object gets, association ranges and association counts by key, through literals and
-  typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
-  observing with routing off, and qualified routing. Disabled pg_qi makes no routing decision but, in the production
-  build, still observes each statement (a decision snapshot and a digest of the plan), so the disabled lane is
-  the closest to PostgreSQL's own path that one backend can run, not that path; `point-reads.json` gives the estimate
-  of the difference. Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
+  typed Binds. One backend runs three lanes in blocks that cycle through every lane order: `loaded_off` with pg_qi
+  disabled, `observing` with routing off and `routed` with qualified routing. Disabled pg_qi makes no routing decision
+  and still observes each statement in the production build (a decision snapshot and a digest of the plan). The
+  reported overhead is incremental within the loaded stack. The clean PostgreSQL baseline for total extension cost
+  is the `postgresql` arm of [QIB-06](../qib06/README.md). Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
   measurement runs three times. Within each run the overhead of the routed lane over the disabled one is paired by
   block, because latency regimes that last several blocks affect every lane in a block alike, and the check uses the
   median of the runs' overheads. It fails unless every query kind and protocol stays within the limits in
@@ -108,7 +158,7 @@ windows instead. Their latencies are not measurements.
   were fixed, the owner's decision on the ratio limit, and every revision of the method. Every read's latency is kept
   in `point-read-samples.csv.gz`.
 
-The results cover one workload and one configuration. The literal form runs over the simple query protocol and the
+The historical results cover one workload and one configuration. The literal form runs over the simple query protocol and the
 Bind form as a custom plan, both with text results. The same query through Parse and Bind without parameters, or with
 binary results, has no fitted window, and the site refuses it with `site_scope` before a candidate is planned. So does
 a partial read, through a cursor or through a row limit on Execute. When PostgreSQL switches the prepared statement to

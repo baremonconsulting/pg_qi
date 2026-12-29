@@ -13,10 +13,12 @@ jobs:
   qualified:
     name: Qualified beta
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 100
+    outputs:
+      artifact-id: ${{ steps.retain.outputs.artifact-id }}
     env:
       CLANG_VERSION: "18"
-      BETA_MEASURE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      BETA_MEASURE: "1"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -58,6 +60,10 @@ jobs:
         run: |
           "$RUNNER_TEMP/beta-source/scripts/beta/qualify.sh" \
             "$RUNNER_TEMP/beta-build" "$RUNNER_TEMP/beta-results" "$GITHUB_SHA"
+      - name: Verify generated correctness on the fitted site
+        run: |
+          measured=$(cat "$RUNNER_TEMP/beta-results/measurement-directory.txt")
+          "$RUNNER_TEMP/beta-source/tools/phase7/select_site/check-generated.sh" "$measured" "$GITHUB_SHA"
       - name: Record gate evidence
         if: always()
         run: |
@@ -67,10 +73,54 @@ jobs:
             --sanitizer none --build "$RUNNER_TEMP/beta-build" \
             --qualification "$RUNNER_TEMP/beta-results" "$RUNNER_TEMP/beta-evidence"
       - name: Retain gate evidence
+        id: retain
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: qualified-beta-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
           path: |
             ${{ runner.temp }}/beta-source.tar.gz
             ${{ runner.temp }}/beta-evidence/
+
+  gates:
+    name: ${{ matrix.name }}
+    needs: qualified
+    # A failed or interrupted producer must still give an explicit verdict.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gate: functional
+            name: Qualified functional safety
+          - gate: measured
+            name: Measured qualification
+          - gate: differential
+            name: Generated qualified SELECT differential
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Require this run's evidence artefact
+        env:
+          ARTIFACT_ID: ${{ needs.qualified.outputs.artifact-id }}
+        run: |
+          [[ $ARTIFACT_ID =~ ^[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.qualified.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/gate-artifact
+      - name: Verify exact gate evidence
+        env:
+          GATE: ${{ matrix.gate }}
+        run: |
+          python3 -m scripts.beta.evidence check-ci --gate "$GATE" \
+            --revision "$GITHUB_SHA" --origin "$GITHUB_EVENT_NAME" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --archive "$RUNNER_TEMP/gate-artifact/beta-source.tar.gz" \
+            "$RUNNER_TEMP/gate-artifact/beta-evidence/evidence.json"

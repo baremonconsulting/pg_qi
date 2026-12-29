@@ -38,7 +38,11 @@ def prepare(base, frozen, corpus_sha256, oltp_sha256, build, site, pilot):
         raise ValueError("the measured-site PGDATA started during the copy")
 
     prefix = build / "prefix"
-    with run.server(pilot, prefix, site, "off", 1, pilot / "setup-server.log") as (socket, _):
+    # The reference guard excludes index DDL while armed. Build the unrelated
+    # pilot tables and indexes using native routing before the site is loaded;
+    # each measured postmaster independently re-verifies the analytic heap.
+    with run.server(pilot, prefix, site, "off", 1, pilot / "setup-server.log",
+                    preload="pg_duckdb,pg_qi") as (socket, _):
         psql = (prefix / "bin/psql", "-XqAt", "-h", socket, "-d", "postgres", "-v", "ON_ERROR_STOP=1")
         with (pilot / "setup-fixture.log").open("x") as log:
             subprocess.run([*psql, "-f", pilot / "frozen/oltp.sql"], stdout=log, stderr=subprocess.STDOUT, check=True)
