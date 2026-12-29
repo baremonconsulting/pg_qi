@@ -37,6 +37,13 @@ prospectively frozen plan. The result is limited to that measured source
 and reference context. The separate QIB-06 and total-overhead gates remain
 applicable.
 
+The [QIB-06 protocol](../tools/phase7/qib06/README.md) establishes the
+separate clean PostgreSQL baseline and the prospective complete mixed-pilot
+evaluation. The measured-site point-read gate compares the routed lane
+with `loaded_off` inside the loaded stack. A passing incremental-overhead
+gate leaves the total-overhead and mixed-pilot claims subject to their own
+exact-candidate evidence.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |

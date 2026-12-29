@@ -169,6 +169,25 @@ def perform(wire, request):
             "rows_sha256": hashlib.sha256(b"".join(message(kind, value) for kind, value in replies)).hexdigest()}
 
 
+def backend_identity(wire, pid):
+    # Take the proof after the timed reads. The stock backend must have no
+    # extension preloads or extension GUCs, regardless of catalogue objects.
+    statement = "SELECT " + ", ".join(f"current_setting('{name}', true)" for name in contract.BASELINE_SETTINGS)
+    values, = data_rows(query(wire, statement))
+    settings = {name: None if value is None else value.decode()
+                for name, value in zip(contract.BASELINE_SETTINGS, values, strict=True)}
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+    except OSError:
+        modules, maps_status = None, "unavailable"
+    else:
+        paths = (line.split(maxsplit=5)[-1].removesuffix(" (deleted)") for line in maps)
+        modules = sorted({Path(path).name for path in paths if Path(path).name in contract.EXTENSION_LIBRARIES})
+        maps_status = "read"
+    return {"settings": settings, "mapped_extension_libraries": modules, "maps_status": maps_status,
+            "cpu_affinity": sorted(os.sched_getaffinity(pid))}
+
+
 def work(socket, mode, requests, worker, workers, synchronize, stages):
     with connect(socket, timeout=120) as wire:
         for setting in SETTINGS:
@@ -203,7 +222,9 @@ def work(socket, mode, requests, worker, workers, synchronize, stages):
             if entry.startswith(("wchar:", "write_bytes:"))
         }
         synchronize.wait()
-        return rows, {"pid": pid, "rss_hwm_kib": hwm_kib, **writes}
+        # All workers have finished their timed requests before the identity query.
+        actual = backend_identity(wire, pid)
+        return rows, {"pid": pid, "rss_hwm_kib": hwm_kib, **writes, **actual}
 
 
 @contextmanager
@@ -326,7 +347,11 @@ def run_purpose(smoke, stages, cells):
     return "diagnostic-smoke" if stages else "smoke" if smoke else "confirmation"
 
 
-def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None):
+def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, attempt_id=None):
+    if attempt_id is not None:
+        seal = json.loads(calibration.read_text()).get("data_seal_sha256", "")
+        if not isinstance(seal, str) or not re.fullmatch(r"[0-9a-f]{64}", seal):
+            raise ValueError("a planned attempt requires the independently bound site seal")
     frozen = fixture_inputs(pilot)
     files = [pilot / "relations.tsv", *relation_paths(pilot)]
     driver = {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))}
@@ -334,6 +359,7 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None):
     return {
         "schema": contract.RUN_SCHEMA,
         "purpose": run_purpose(smoke, stages, cells),
+        **({"attempt_id": attempt_id} if attempt_id is not None else {}),
         **({"cells": [list(cell) for cell in cells]} if cells else {}),
         "installation": installed_identity(build, site, calibration),
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in files)),
@@ -344,7 +370,14 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None):
         "postgres_session_settings": list(SETTINGS),
         "protocol": {"simple": "analytic_literal", "extended": sorted(QUERIES),
                      "integer_parameters": "binary", "numeric_parameter": "text", "results": "text"},
-        "host": {"kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version()},
+        "host": {"kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
+                 "cpu_affinity": sorted(os.sched_getaffinity(0)),
+                 "cpu_model": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                                   if line.startswith("model name")),
+                 "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                 "mem_total_kib": int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                                           if line.startswith("MemTotal:")))},
+        "stock_baseline": "empty preloads, absent extension GUCs in actual timed backends",
         "cache_policy": "page-cache residency from mincore, evict first quarter for cool",
         "fixture_path": str(pilot),
     }
@@ -368,6 +401,12 @@ def check_smoke(visits, calibration):
             if any(observed[key] != reference[key] for key in fields) or observed["sqlstate"] != "00000":
                 raise ValueError(f"smoke result diverged in {mode}")
     selections = {}
+    for visit in visits:
+        mode = visit["mode"]
+        verify = (contract.stock_baseline_valid if mode == "postgresql" else
+                  lambda backend: contract.loaded_mode_valid(backend, mode, calibration.get("data_seal_sha256")))
+        if not all(verify(backend) for backend in visit["backend_observations"]):
+            raise ValueError(f"smoke did not establish the actual {mode} baseline or loaded configuration")
     for mode, rows in results.items():
         checks = [report.check_receipt(mode, 1, row, report.receipt_fields(row.get("receipt", "")), calibration)
                   for row in rows]
@@ -412,11 +451,13 @@ def stage_comparison(observations):
     return results
 
 
-def replay(pilot, build, site, output, smoke, resume, stages, cells=None):
+def replay(pilot, build, site, output, smoke, resume, stages, cells=None, attempt_id=None, expected_identity=None):
     source = pilot / "frozen/corpus.json"
     calibration = site.parent / "calibration.json"
-    manifest = run_manifest(pilot, build, site, calibration, smoke, stages, cells)
+    manifest = run_manifest(pilot, build, site, calibration, smoke, stages, cells, attempt_id)
     identity = contract.object_sha256(manifest)
+    if expected_identity is not None and identity != expected_identity:
+        raise ValueError("actual run manifest differs from the prospectively frozen identity")
     observed_path = output / "visits.jsonl"
     corpus = json.loads(source.read_text())
     if cells:
@@ -474,7 +515,7 @@ def replay(pilot, build, site, output, smoke, resume, stages, cells=None):
         if not controls.exists():
             contract.write_json(controls, collect(pilot, build / "prefix", site, output / "logs"))
         contract.validate_visits(corpus, visits, identity)
-    if run_manifest(pilot, build, site, calibration, smoke, stages, cells) != manifest:
+    if run_manifest(pilot, build, site, calibration, smoke, stages, cells, attempt_id) != manifest:
         raise ValueError("the pilot fixture or installation changed during measurement")
     artifacts = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl",
                  "focused.json" if cells else "smoke.json" if smoke else "controls.json")
@@ -493,6 +534,9 @@ def main():
     parser.add_argument("--stage-timings", action="store_true",
                         help="collect a separate diagnostic smoke or focused run with timings")
     parser.add_argument("--cells", help="replay only the confirmation visits of these cells, such as 1/cool,4/cool")
+    parser.add_argument("--attempt-id", help="unique identifier for a prospectively planned attempt")
+    parser.add_argument("--freeze-manifest", action="store_true", help="write the run manifest to output without measuring")
+    parser.add_argument("--expected-run-identity", help="canonical SHA-256 printed by a previous manifest freeze")
     args = parser.parse_args()
     cells = None
     if args.cells:
@@ -505,11 +549,24 @@ def main():
             parser.error("--cells takes clients/cache pairs, such as 1/cool,4/cool")
     if args.stage_timings and not (args.smoke or cells):
         parser.error("--stage-timings belongs to a separate --smoke or --cells run")
+    if args.attempt_id is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", args.attempt_id):
+        parser.error("--attempt-id must identify a single planned attempt")
+    if (args.freeze_manifest and args.expected_run_identity) or (args.resume and args.attempt_id):
+        parser.error("freeze and execution are separate, and a bound attempt cannot be resumed")
+    if bool(args.attempt_id) != bool(args.freeze_manifest or args.expected_run_identity):
+        parser.error("a planned attempt needs --attempt-id with --freeze-manifest or --expected-run-identity")
     pilot = args.pilot.resolve()
     with (pilot / "run.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.freeze_manifest:
+            site = args.site.resolve()
+            manifest = run_manifest(pilot, args.build.resolve(), site, site.parent / "calibration.json",
+                                    args.smoke, args.stage_timings, cells, args.attempt_id)
+            contract.write_json(args.output.resolve(), manifest)
+            print(f"Frozen run identity {contract.object_sha256(manifest)}", flush=True)
+            return
         replay(pilot, args.build.resolve(), args.site.resolve(), args.output.resolve(), args.smoke,
-               args.resume, args.stage_timings, cells)
+               args.resume, args.stage_timings, cells, args.attempt_id, args.expected_run_identity)
 
 
 if __name__ == "__main__":

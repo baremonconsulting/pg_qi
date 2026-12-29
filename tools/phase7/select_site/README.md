@@ -139,11 +139,11 @@ windows instead. Their latencies are not measurements.
   `session_load.py` holds the other sessions of a block.
 - `point-reads.sh` creates a cluster of TAO-style tables inside the attempt and runs `point-reads.py`
   with this directory's site: object gets, association ranges and association counts by key, through literals and
-  typed Binds. One backend runs three lanes in blocks that cycle through every lane order: pg_qi disabled, pg_qi
-  observing with routing off, and qualified routing. Disabled pg_qi makes no routing decision but, in the production
-  build, still observes each statement (a decision snapshot and a digest of the plan), so the disabled lane is
-  the closest to PostgreSQL's own path that one backend can run, not that path; `point-reads.json` gives the estimate
-  of the difference. Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
+  typed Binds. One backend runs three lanes in blocks that cycle through every lane order: `loaded_off` with pg_qi
+  disabled, `observing` with routing off and `routed` with qualified routing. Disabled pg_qi makes no routing decision
+  and still observes each statement in the production build (a decision snapshot and a digest of the plan). The
+  reported overhead is incremental within the loaded stack. The clean PostgreSQL baseline for total extension cost
+  is the `postgresql` arm of [QIB-06](../qib06/README.md). Each block first reads its keys once, untimed, so that no lane pays for cold pages. The whole
   measurement runs three times. Within each run the overhead of the routed lane over the disabled one is paired by
   block, because latency regimes that last several blocks affect every lane in a block alike, and the check uses the
   median of the runs' overheads. It fails unless every query kind and protocol stays within the limits in

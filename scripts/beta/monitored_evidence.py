@@ -25,7 +25,7 @@ PHASES = ("lifecycle", "training", "validation", "fit", "confirmation", "report"
           "replacement", "gates", "points", "pgss", "seal")
 SAMPLE_PHASES = ("training", "validation", "confirmation")
 FIT_INPUTS = (190001, 580001, 840001)
-POINT_LANES = ("native", "observing", "routed")
+LOADED_POINT_COMPARISON = {"scope": "incremental_loaded_stack", "baseline_lane": "loaded_off"}
 POINT_KINDS = ("obj_get", "assoc_range", "assoc_count")
 POINT_FORMS = ("simple", "bind")
 OUTCOMES = ("PASS", "PERFORMANCE_FAIL", "GATE_FAIL", "UNQUALIFIED_ERROR", "INFRA_INVALID", "NOT_RUN")
@@ -187,6 +187,22 @@ def same_numbers(actual, expected):
     return actual == expected
 
 
+def point_read_layout(spec, report):
+    """Keep the old native label for the historical loaded-stack evidence."""
+    comparison = spec.get("comparison")
+    if comparison is None:
+        require("comparison" not in report, "unexpected comparison in legacy point-read evidence")
+        baseline = "native"
+    else:
+        require(comparison == LOADED_POINT_COMPARISON and report.get("comparison") == comparison,
+                "point-read comparison scope or baseline differs")
+        baseline = comparison["baseline_lane"]
+    lanes = (baseline, "observing", "routed")
+    comparisons = {"overhead": ("routed", baseline), "overhead_over_observing": ("routed", "observing"),
+                   f"observing_over_{baseline}": ("observing", baseline)}
+    return lanes, comparisons
+
+
 def verify_points(site, spec):
     """Recompute the original paired-block and tail metrics from every raw point read."""
     report = read_json(site / "point-reads-report.json")
@@ -200,9 +216,8 @@ def verify_points(site, spec):
     samples = 0
     require(set(report["results"]) == {f"{kind}/{form}" for kind in POINT_KINDS for form in POINT_FORMS},
             "missing or extra point-read cells")
-    orders = list(itertools.permutations(POINT_LANES))
-    comparisons = {"overhead": ("routed", "native"), "overhead_over_observing": ("routed", "observing"),
-                   "observing_over_native": ("observing", "native")}
+    lanes_in_order, comparisons = point_read_layout(spec, report)
+    orders = list(itertools.permutations(lanes_in_order))
     with gzip.open(site / "point-read-samples.csv.gz", "rt", newline="") as stream:
         reader = csv.DictReader(stream)
         require(reader.fieldnames == ["run", "cell", "block", "position", "lane", "read", "key", "latency_us"],
@@ -212,7 +227,7 @@ def verify_points(site, spec):
                 cell = f"{kind}/{form}"
                 runs = []
                 for run in range(method["runs"]):
-                    latency = {lane: [] for lane in POINT_LANES}
+                    latency = {lane: [] for lane in lanes_in_order}
                     blocks = []
                     for block in range(method["blocks"]):
                         keys = [(str(rng.randint(1, 1000000)) if kind == "obj_get" else

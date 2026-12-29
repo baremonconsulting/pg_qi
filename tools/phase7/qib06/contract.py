@@ -13,7 +13,35 @@ BLOCKS_PER_CELL = 12
 MEMORY_MAX = 8 * 1024 ** 3
 DUCKDB_MAX_MIB = 768
 SPILL_MAX_MIB = 512
-RUN_SCHEMA = 1
+RUN_SCHEMA = 2
+LEGACY_RUN_SCHEMA = 1
+BASELINE_SETTINGS = ("shared_preload_libraries", "session_preload_libraries", "local_preload_libraries",
+                     "pg_qi.enabled", "pg_qi.routing_mode", "duckdb.force_execution",
+                     "qi_select_test.data_seal", "pg_stat_statements.track")
+EXTENSION_LIBRARIES = ("pg_qi.so", "pg_duckdb.so", "libduckdb.so", "qi_measured_site.so",
+                       "pg_stat_statements.so")
+
+
+def stock_baseline_valid(observation):
+    """The actual stock backend has no preloads or extension GUCs."""
+    settings = observation.get("settings", {})
+    modules = observation.get("mapped_extension_libraries")
+    return (set(settings) == set(BASELINE_SETTINGS) and
+            all(settings[name] == "" for name in BASELINE_SETTINGS[:3]) and
+            all(settings[name] is None for name in BASELINE_SETTINGS[3:]) and
+            ((modules == [] and observation.get("maps_status") == "read") or
+             (modules is None and observation.get("maps_status") == "unavailable")))
+
+
+def loaded_mode_valid(observation, mode, expected_seal):
+    settings = observation.get("settings", {})
+    preloads = (settings.get("shared_preload_libraries") or "").split(",")
+    return (set(settings) == set(BASELINE_SETTINGS) and {"pg_qi", "pg_duckdb"} <= {name.strip() for name in preloads}
+            and settings["pg_qi.enabled"] == "on" and settings["pg_qi.routing_mode"] == mode
+            and settings["duckdb.force_execution"] == "off"
+            and settings["pg_stat_statements.track"] is None
+            and settings["session_preload_libraries"] == settings["local_preload_libraries"] == ""
+            and settings["qi_select_test.data_seal"] == expected_seal)
 
 
 def file_sha256(path):

@@ -9,10 +9,22 @@ import unittest
 from unittest.mock import patch
 
 from scripts.beta import monitored_qualification as protocol
-from scripts.beta.monitored_evidence import PROFILES, frozen_pairs, phase_events
+from scripts.beta.monitored_evidence import PROFILES, frozen_pairs, phase_events, point_read_layout
 
 
 class MonitoredQualificationTest(unittest.TestCase):
+    def test_point_read_baseline_label_preserves_historical_evidence(self):
+        legacy_lanes, legacy_comparisons = point_read_layout({}, {})
+        self.assertEqual(legacy_lanes, ("native", "observing", "routed"))
+        self.assertEqual(legacy_comparisons["overhead"], ("routed", "native"))
+        comparison = {"scope": "incremental_loaded_stack", "baseline_lane": "loaded_off"}
+        lanes, comparisons = point_read_layout({"comparison": comparison}, {"comparison": comparison})
+        self.assertEqual(lanes, ("loaded_off", "observing", "routed"))
+        self.assertEqual(comparisons["overhead"], ("routed", "loaded_off"))
+        self.assertEqual(comparisons["observing_over_loaded_off"], ("observing", "loaded_off"))
+        with self.assertRaisesRegex(ValueError, "comparison scope"):
+            point_read_layout({"comparison": comparison}, {"comparison": {**comparison, "scope": "stock"}})
+
     def test_frozen_plan_preserves_separate_inputs_and_spare_cpu_groups(self):
         four = frozen_pairs([0, 1, 2, 3])
         five = frozen_pairs([0, 1, 2, 3, 4])

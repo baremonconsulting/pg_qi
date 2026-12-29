@@ -40,8 +40,10 @@ and PGSS fixture controls. The measured profiles use the real, independently
 sealed `comparison_heap` and the existing profile-specific monitor preloads.
 The unmonitored configuration, QIB-06 and TAOBench have their own qualification
 scope and results. The point-read overhead in this protocol is incremental
-overhead within the loaded stack. PQ-103 covers total extension overhead
-against stock PostgreSQL and the complete mixed QIB-06 pilot.
+overhead within the loaded stack, using `loaded_off` as the baseline with
+pg_qi and routing disabled. The [QIB-06 protocol](../tools/phase7/qib06/README.md)
+uses the stock PostgreSQL arm with empty preloads for total loaded-stack
+overhead and assesses the complete mixed pilot under its own gates.
 
 ## Sampling and acceptance
 

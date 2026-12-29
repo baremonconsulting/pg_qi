@@ -349,6 +349,93 @@ def summarize(corpus, observed, calibration, controls, identity=None):
     }
 
 
+def latency_summary(rows):
+    return {"requests": len(rows), "p50_ns": median(row["completion_ns"] for row in rows),
+            "p95_ns": percentile(rows, "completion_ns", .95),
+            "p99_ns": percentile(rows, "completion_ns", .99),
+            "max_ns": max(row["completion_ns"] for row in rows)}
+
+
+def slow_reads(block, visit, rows, limit=5):
+    return [{"block": visit["index"], "request_index": row["index"], "worker": row["worker"],
+             "kind": row["kind"], "request": block["queries"][row["index"]],
+             "request_sha256": row["request_sha256"], "completion_ns": row["completion_ns"],
+             "first_row_ns": row["first_row_ns"], "cache_prepared_ppm": visit["cache_prepared_ppm"]}
+            for row in sorted(rows, key=lambda row: (-row["completion_ns"], row["index"]))[:limit]]
+
+
+def layer_difference(higher, lower):
+    return {name: {"delta_ns": higher[name] - lower[name],
+                   "relative_pct": 100 * (higher[name] - lower[name]) / lower[name]}
+            for name in ("p50_ns", "p95_ns", "p99_ns")}
+
+
+def qualification_detail(corpus, observed, calibration, manifest):
+    """Current full-run evidence; preserve the original pooled short-read gates."""
+    visits = contract.validate_visits(corpus, observed, contract.object_sha256(manifest))
+    expected_affinity = manifest["host"]["cpu_affinity"]
+    expected_seal = calibration.get("data_seal_sha256")
+    problems = []
+    if not expected_seal or not expected_affinity:
+        problems.append({"reason": "missing independently bound seal or backend CPU scope"})
+    worker_counts = collections.Counter()
+    per_visit = []
+    cells = collections.defaultdict(list)
+    by_block = {}
+    for (clients, cache, index, mode), visit in visits.items():
+        # The proof is collected on the actual timed backends after all timed
+        # requests finish, with no change to the workload or the timing samples.
+        backends = visit["backend_observations"]
+        if len({backend.get("pid") for backend in backends}) != clients or any(not backend.get("pid") for backend in backends):
+            problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                             "reason": "backend identity count differs"})
+        for backend in backends:
+            worker_counts[mode] += 1
+            valid = (contract.stock_baseline_valid(backend) if mode == "postgresql" else
+                     contract.loaded_mode_valid(backend, mode, expected_seal))
+            if not valid or backend.get("cpu_affinity") != expected_affinity:
+                problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                                 "pid": backend.get("pid"), "configuration_valid": valid,
+                                 "cpu_affinity": backend.get("cpu_affinity")})
+        rows = visit["requests"]
+        short = [row for row in rows if row["kind"] not in ANALYTIC]
+        analytic = [row for row in rows if row["kind"] in ANALYTIC]
+        block = corpus["blocks"][visit["ordinal"] // len(MODES)]
+        require_block = (block["clients"], block["cache"], block["index"])
+        if require_block != (clients, cache, index):
+            raise ValueError("detailed report visit is outside its frozen block")
+        short_stats = latency_summary(short)
+        per_visit.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                          "ordinal": visit["ordinal"], "short": short_stats, "analytic": latency_summary(analytic),
+                          "analytic_delegated": sum(receipt_fields(row.get("receipt", "")).get("engine") == "duckdb"
+                                                    for row in analytic),
+                          "cache_prepared_ppm": visit["cache_prepared_ppm"],
+                          "slowest_short_reads": slow_reads(block, visit, short),
+                          "slowest_analytic_reads": slow_reads(block, visit, analytic, limit=3)})
+        cells[clients, cache, mode].extend(short)
+        by_block[clients, cache, index, mode] = short_stats
+
+    summaries = {key: latency_summary(rows) for key, rows in cells.items()}
+    comparisons = (("off", "postgresql"), ("shadow", "postgresql"), ("qualified", "postgresql"),
+                   ("shadow", "off"), ("qualified", "off"), ("qualified", "shadow"))
+    layers = {}
+    for clients, cache in contract.CELLS:
+        layer = {}
+        for higher, lower in comparisons:
+            stats = layer_difference(summaries[clients, cache, higher], summaries[clients, cache, lower])
+            deltas = [by_block[clients, cache, index, higher]["p50_ns"] -
+                      by_block[clients, cache, index, lower]["p50_ns"] for index in range(contract.BLOCKS_PER_CELL)]
+            layer[f"{higher}_over_{lower}"] = {"comparison": "total_over_stock" if lower == "postgresql" else "loaded_mode_delta",
+                                               "pooled": stats, "block_median_deltas_ns": deltas}
+        layers[f"{clients}/{cache}"] = layer
+    baseline = {"status": "PASS" if not problems else "UNQUALIFIED", "worker_counts": dict(worker_counts),
+                "expected_cpu_affinity": expected_affinity, "violations": problems}
+    return {"baseline_identity": baseline, "stock_baseline": "postgresql (no extension preloads or GUCs)",
+            "short_read_limits": {name: {"absolute_ns": absolute, "relative_pct": percent}
+                                  for name, _, percent, absolute in OVERHEAD_LIMITS},
+            "per_visit": per_visit, "cell_layer_comparisons": layers}
+
+
 def archive_report(path, expected_sha256):
     if contract.file_sha256(path) != expected_sha256:
         raise ValueError("archived evidence checksum does not match")
@@ -381,17 +468,23 @@ def sealed_report(directory, expected_sha256):
     files = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl", "controls.json")
     contract.check_seal(directory, json.loads(seal.read_text()), files)
     manifest = json.loads((directory / "manifest.json").read_text())
-    if (manifest["schema"] != contract.RUN_SCHEMA or manifest["purpose"] != "confirmation"
+    if (manifest["schema"] not in (contract.LEGACY_RUN_SCHEMA, contract.RUN_SCHEMA) or manifest["purpose"] != "confirmation"
             or contract.file_sha256(directory / "corpus.json") != manifest["corpus"]
             or contract.file_sha256(directory / "calibration.json") != manifest["calibration"]):
         raise ValueError("sealed inputs differ from the run manifest")
+    corpus = json.loads((directory / "corpus.json").read_text())
+    visits = contract.load_jsonl((directory / "visits.jsonl").read_bytes())
+    calibration = json.loads((directory / "calibration.json").read_text())
     report = summarize(
-        json.loads((directory / "corpus.json").read_text()),
-        contract.load_jsonl((directory / "visits.jsonl").read_bytes()),
-        json.loads((directory / "calibration.json").read_text()),
+        corpus, visits, calibration,
         json.loads((directory / "controls.json").read_text()),
         contract.object_sha256(manifest),
     )
+    if manifest["schema"] == contract.RUN_SCHEMA:
+        report.update(qualification_detail(corpus, visits, calibration, manifest))
+        if report["baseline_identity"]["status"] != "PASS":
+            report["observed_gate_status"] = report["status"]
+            report["status"] = "UNQUALIFIED"
     report["run_manifest"] = manifest
     return report
 

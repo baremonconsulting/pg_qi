@@ -7,6 +7,17 @@ combination of one or four clients and warm or cooler cache. Each block has
 traced edge keys, and 10 analytical reads split between literal and typed Bind.
 The analytical data and calibration come from the separate measured site.
 
+The stock `postgresql` arm runs the same fixture with empty preloads.
+Each timed backend records its actual preload and extension settings and,
+where readable, its mapped extension libraries after the timed requests.
+The stock arm must have no pg_qi, pg_duckdb, measured-site or PGSS module
+loaded. The other three arms use the loaded provider, measured site and
+pg_qi. The report verifies their actual routing modes, data seal and CPU
+affinity. These comparisons measure total loaded-stack overhead against
+stock PostgreSQL. The [measured-site point-read gate](../select_site/README.md)
+uses a separate `loaded_off` baseline with both pg_qi and routing disabled
+inside the loaded stack, and measures incremental overhead.
+
 ## Reproduce the archived result
 
 Run from the root of the source tree. Use the SHA-256 recorded separately
@@ -76,31 +87,62 @@ python3 -m tools.phase7.qib06.attribution "$fixture" "$build" "$site" "$attribut
 session: stock PostgreSQL, pg_duckdb only, pg_qi `off`, `off` with the runner's receipt query after each read,
 `shadow`, and `shadow` with that query. The order rotates, so the cycle count is a multiple of six and in every six
 cycles each configuration takes every position once. `attribution.json` reports each layer's median and p95 delta and
-the cycles in which it was higher. A run is valid only without read errors; `focused.json` also records parity
+the cycles in which it was higher. The receipt query occurs between timed requests. Keep the
+attribution samples and actual configuration proof for every visit. This diagnostic explains layer costs under
+its own warm conditions. Cold-cache stock/stock pairs on the same frozen blocks can characterize baseline
+variability separately. A run is valid only without read errors; `focused.json` also records parity
 failures against the block's native visit and DuckDB executions other than qualified analytic reads, and marks
 such a run invalid.
 
 ## Final candidate and resume
 
-Run confirmation only against a frozen final candidate with a fresh
-results directory. The run manifest binds the build, calibration, corpus,
-fixture relation bytes and cache setup to the ordered observations.
-Each visit has its own server log. To resume an interrupted confirmation,
-reuse its output directory and append `--resume`. The inputs must match
-and completed observations must form the exact planned prefix. A partial
-or modified observation is an error. Preserve failed outputs separately.
+Before confirmation, freeze the exact source revision and archive, dependency
+pins, installed binary hashes, calibration and its independent data seal,
+corpus, fixture relation bytes, cache policy and execution environment.
+Declare the number of complete attempts, their order, separate diagnostic
+runs and stopping rule before taking timing samples. A claim of two passing
+independent confirmations requires both declared attempts to pass all original
+gates. Preserve every failed or interrupted attempt with its own evidence.
+Stop further confirmation after a correctness, resource, cancellation,
+restore or evidence-integrity failure. A complete performance failure
+remains attributable to that attempt. A separate diagnostic or later passing
+attempt cannot turn it into a pass.
+
+For each declared attempt, freeze its manifest with an individual identifier
+and retain the manifest and printed identity outside the measurement host
+before starting the run. Execute with that identity in a new results directory.
 
 ```sh
-python3 -m tools.phase7.qib06.run "$fixture" "$build" "$site" "$confirmation"
+python3 -m tools.phase7.qib06.run "$fixture" "$build" "$site" "$manifest" \
+    --attempt-id "$attempt" --freeze-manifest
+python3 -m tools.phase7.qib06.run "$fixture" "$build" "$site" "$confirmation" \
+    --attempt-id "$attempt" --expected-run-identity "$recorded_run_identity"
 python3 -m tools.phase7.qib06.report run "$confirmation" "$seal_sha256"
 ```
 
+Use the same procedure with `--smoke` in a separate directory for the
+declared smoke test. Each visit has its own server log. The older unbound
+confirmation interface supports `--resume` for a stopped, unsealed run
+whose inputs and completed observations match the exact planned prefix.
+A prospectively bound attempt cannot be resumed. A partial or modified
+observation is an error.
+
 Record the seal SHA-256 printed by the runner before moving the evidence.
 The report checks the seal and compares all four visits in each block
-against the same native control. The required limits include both absolute
+against the same stock control. The required limits include both absolute
 and relative p95/p99 overhead, parity and routing receipts, at least 50%
 warm analytical delegation, an upper paired completion ratio below 1,
 8 GiB server memory, a conservative upper bound for the 768 MiB per-backend
 DuckDB memory limit and the 512 MiB spill limit, cancellation, and STOP
 with portal closure and restore of the same stack. A gate without its
 required evidence cannot pass.
+
+The current report retains the original pooled short-read gates and adds
+the measured backend identity, every visit's short and analytical latency
+distribution, slowest requests tied to their frozen inputs, per-visit
+analytical delegation and per-cell layer comparisons. Each layer comparison
+includes median, p95 and p99 deltas plus the paired block median changes.
+An invalid actual baseline or loaded-stack identity leaves the attempt
+unqualified, with the original observed gate outcomes retained. Historical
+sealed runs remain readable under their original report schema. Their
+recorded identities and results retain their original scope.
