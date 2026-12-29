@@ -31,6 +31,12 @@ claim result. Each published result identifies its measured revision and
 bundle. Unqualified and incomplete profiles remain visible alongside the
 complete passing profiles.
 
+The [PQ-102 measured result](qualification-results/93ce6dba.md) records four
+complete passing monitored profiles for revision `93ce6dba` under its
+prospectively frozen plan. The result is limited to that measured source
+and reference context. The separate QIB-06 and total-overhead gates remain
+applicable.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
