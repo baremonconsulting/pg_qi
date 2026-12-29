@@ -1,7 +1,9 @@
 """Exercise the actual fitted site's seal on disposable copies of its heap."""
 
+import concurrent.futures
 import json
 import sys
+import time
 from pathlib import Path
 
 from tests.phase7.select_carrier.measured_stats_confidence import (
@@ -174,7 +176,59 @@ def different_seal(socket, seal, calibration):
         return record
 
 
-def main(socket, action, binding, calibration):
+def reservation_error(socket, seal):
+    with connect(socket, timeout=120) as wire:
+        begin_reader(wire, "cache")
+        wait_single(wire)
+        assert current_seal(wire) == seal
+        failed = run.perform(wire, ["analytic_literal", run.SMOKE_THRESHOLD])
+        assert (failed["sqlstate"], failed["transaction"], failed["row_count"]) == ("57014", "E", 0), failed
+        query(wire, "ROLLBACK")
+        capacity = one_value(wire, "SHOW qi_select_test.capacity").decode()
+        assert capacity == "free", capacity
+        begin_reader(wire, "cache")
+        recovery = compare(wire, "after_reservation_error", mod_count(wire))
+        receipt = recovery["receipt"]
+        assert (receipt["engine"], receipt["provider_scans"], receipt["reason"]) == ("duckdb", "1", "selected"), recovery
+        query(wire, "ROLLBACK")
+        assert one_value(wire, "SHOW qi_select_test.capacity") == b"free"
+        return {"error": {key: failed[key] for key in ("sqlstate", "transaction", "row_count")},
+                "capacity_after_rollback": capacity, "same_backend_recovery": recovery}
+
+
+def reservation_revoked(socket, seal, log):
+    with connect(socket, timeout=120) as reader:
+        begin_reader(reader, "cache")
+        wait_single(reader)
+        assert current_seal(reader) == seal
+        request = ["analytic_literal", run.SMOKE_THRESHOLD]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(run.perform, reader, request)
+            marker = "measured seal reservation control: waiting for revocation"
+            deadline = time.monotonic() + 10
+            while marker not in log.read_text():
+                assert not pending.done() and time.monotonic() < deadline, "reservation never reached the control"
+                time.sleep(0.01)
+            with connect(socket, timeout=120) as writer:
+                stop_guard(writer)
+                locked = blocked_maintenance(writer)
+            result = outcome(pending.result(timeout=120))
+        receipt = evidence(reader)
+        assert current_seal(reader) == "unavailable"
+        capacity = one_value(reader, "SHOW qi_select_test.capacity").decode()
+        assert capacity == "free", capacity
+        wait_single(reader)
+        query(reader, "SET LOCAL pg_qi.routing_mode=off")
+        native = outcome(run.perform(reader, request))
+        assert result == native and result["sqlstate"] == "00000", (result, native)
+        record = {"result": result, "native_result": native, "receipt": receipt,
+                  "capacity_after_refusal": capacity, "locked_after_revocation": locked}
+        refuse(record)
+        query(reader, "ROLLBACK")
+        return record
+
+
+def main(socket, action, binding, calibration, log=None):
     seal = json.loads(binding.read_text())["binding_sha256"]
     if action == "data":
         result = mutate_data(socket, seal)
@@ -184,10 +238,15 @@ def main(socket, action, binding, calibration):
         result = rejected(socket)
     elif action == "different-seal":
         result = different_seal(socket, seal, json.loads(calibration.read_text()))
+    elif action == "reservation-error":
+        result = reservation_error(socket, seal)
+    elif action == "reservation-revoked":
+        result = reservation_revoked(socket, seal, log)
     else:
         raise ValueError(f"unknown measured seal check {action}")
     print(json.dumps(result, indent=2, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
+    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]),
+         Path(sys.argv[5]) if len(sys.argv) > 5 else None)

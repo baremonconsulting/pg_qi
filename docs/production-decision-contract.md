@@ -243,10 +243,12 @@ direct catalogue writes or external storage changes. Normal heap changes,
 `ANALYZE` and other conflicting maintenance cannot run against the armed
 heap. The catalogue lock excludes regular index definition changes, including
 `CREATE INDEX` with a compatible heap lock. Unrelated indexed fixtures are
-created before loading the reference site. The worker does not add a regular client session. At the qualification
-vote the backend takes compatible conditional transaction locks and rechecks
-readiness and the frozen state. The transaction locks protect the read if
-readiness is subsequently revoked.
+created before loading the reference site. The worker does not add a regular client session. During reservation,
+before provider planning, the backend takes compatible conditional transaction locks and rechecks readiness
+and the frozen state. If the proof raises an error, the reservation releases its capacity slot and propagates
+the original error. The qualification vote checks the retained attestation and current atomic readiness without
+fallible PostgreSQL operations. The transaction locks protect the read if readiness is subsequently revoked
+and remain held until transaction end even when a later vote refuses delegation.
 
 An unavailable or revoked seal leaves confidence unproven and the benefit
 gate refuses with `stats_unconfident` when that gate is reached, preserving

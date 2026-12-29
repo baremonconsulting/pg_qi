@@ -399,6 +399,23 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     *refusal = QI_SELECT_SITE_CAPACITY;
     if (!pg_atomic_compare_exchange_u32(cluster_capacity, &available, 1))
         return NULL;
+#ifdef SITE_MEASURED_BINDING
+    if (capacity.observed.stats_confident)
+    {
+        /* The caller cannot release a lease until reserve returns it. */
+        PG_TRY();
+        {
+            capacity.observed.stats_confident = seal_protect_read();
+        }
+        PG_CATCH();
+        {
+            capacity.held = false;
+            pg_atomic_write_u32(cluster_capacity, 0);
+            PG_RE_THROW();
+        }
+        PG_END_TRY();
+    }
+#endif
     *grant = (QiSelectResources) {limit.rlim_cur, SITE_SPILL_BYTES, limit.rlim_cur, 0};
     capacity.held = true;
     return &capacity;
@@ -412,8 +429,8 @@ observe(void *lease, const QiSelectCandidate *candidate,
         return false;
     *observed = capacity.observed;
 #ifdef SITE_MEASURED_BINDING
-    if (observed->stats_confident)
-        observed->stats_confident = seal_protect_vote();
+    /* The provider callback only checks the already protected attestation. */
+    observed->stats_confident = observed->stats_confident && seal_is_ready();
 #endif
 #ifdef SITE_COLLECTING
     for (unsigned int axis = 0; axis < QI_BENEFIT_AXIS_COUNT; axis++)

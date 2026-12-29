@@ -9,10 +9,33 @@ import unittest
 from unittest.mock import patch
 
 from scripts.beta import monitored_qualification as protocol
-from scripts.beta.monitored_evidence import PROFILES, frozen_pairs, phase_events, point_read_layout
+from scripts.beta.monitored_evidence import (PROFILES, frozen_pairs, phase_events, point_delegations,
+                                             point_read_layout, verify_phase_binaries)
 
 
 class MonitoredQualificationTest(unittest.TestCase):
+    def test_point_read_attribution_cannot_infer_native_from_missing_engine(self):
+        native = "engine=postgresql;reason=uncalibrated;proposals=None"
+        delegated = "engine=duckdb;reason=selected;proposals=1"
+        self.assertEqual(point_delegations({native: 2}, 2), 0)
+        self.assertEqual(point_delegations({native: 1, delegated: 1}, 2), 1)
+        with self.assertRaisesRegex(ValueError, "unattributed point-read decisions"):
+            point_delegations({"engine=None;reason=None;proposals=None": 2}, 2)
+
+    def test_collecting_phases_require_the_measured_site_binary(self):
+        names = ("postgres", "pg_qi.so", "pg_duckdb.so", "libduckdb.so", "pg_stat_statements.so")
+        plan = {"installed_binaries": dict.fromkeys(names, "1" * 64)}
+        with tempfile.TemporaryDirectory() as temp:
+            site = Path(temp)
+            for phase in ("training", "validation"):
+                path = site / f"{phase}-binaries.sha256"
+                text = "".join(f"{'1' * 64}  {name}\n" for name in names)
+                path.write_text(text)
+                with self.assertRaisesRegex(ValueError, "incomplete or invalid measured binary identities"):
+                    verify_phase_binaries(site, phase, plan)
+                path.write_text(text + f"{'2' * 64}  qi_measured_site.so\n")
+                verify_phase_binaries(site, phase, plan)
+
     def test_point_read_baseline_label_preserves_historical_evidence(self):
         legacy_lanes, legacy_comparisons = point_read_layout({}, {})
         self.assertEqual(legacy_lanes, ("native", "observing", "routed"))

@@ -40,8 +40,9 @@ stop_copy() {
 
 check() {
     local action=$1 binding=$2 name=$3
+    shift 3
     (cd "$QI_SRC" && PYTHONDONTWRITEBYTECODE=1 python3 -m tests.phase7.select_carrier.measured_seal \
-        "$socket" "$action" "$binding" "$calibration") >"$root/$name.json"
+        "$socket" "$action" "$binding" "$calibration" "$@") >"$root/$name.json"
 }
 
 active_copy="$root/data-change"
@@ -83,12 +84,34 @@ sha256sum "$new/qi_measured_site.so" "$new/site-binding.h" "$new/seal-binding.js
 start_copy "$active_copy" "$new/qi_measured_site" ready new-seal
 check different-seal "$new/seal-binding.json" different-seal
 stop_copy
+
+# The controlled variant uses the fitted source with only the visibility-map
+# call interposed. Its disposable copy and observations are separate from
+# measurement. Neither fault injection nor the wait participates in fitting.
+control="$root/reservation-site"
+mkdir -m 700 "$control"
+cp "$dir/"{Makefile,site_affinity.h,site_scope.h,site_measurement_seal.h,build_ids.h,windows.h,site-binding.h} "$control/"
+cp "$dir/qi_measured_site.c" "$control/qi_measured_site_original.c"
+cp "$QI_SRC/tests/phase7/select_carrier/site_seal_callback_control.c" "$control/qi_measured_site.c"
+cp -R "$dir/include" "$control/"
+make -C "$control" PG_CONFIG="$pg_config" all >"$control/build.log" 2>&1
+sha256sum "$control/"{qi_measured_site.so,qi_measured_site.c,qi_measured_site_original.c,site_measurement_seal.h} >"$control/binaries.sha256"
+active_copy="$root/reservation-control"
+cp -a --reflink=auto "$DATA" "$active_copy"
+PG_QI_SEAL_CONTROL_MODE=error start_copy "$active_copy" "$control/qi_measured_site" ready reservation-error
+check reservation-error "$dir/seal-binding.json" reservation-error
+stop_copy
+PG_QI_SEAL_CONTROL_MODE=revoke start_copy "$active_copy" "$control/qi_measured_site" ready reservation-revoked
+check reservation-revoked "$dir/seal-binding.json" reservation-revoked "$active_log"
+stop_copy
+
 sha256sum --strict -c "$root/original-heap.sha256" >"$root/original-heap-after.txt"
 python3 - "$root" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 records = {name: json.loads((root / (name + ".json")).read_text()) for name in (
-    "data-change", "data-rejected", "stats-change", "stats-rejected", "different-seal")}
+    "data-change", "data-rejected", "stats-change", "stats-rejected", "different-seal",
+    "reservation-error", "reservation-revoked")}
 (root / "seal-check-report.json").write_text(json.dumps({"status": "PASS", **records}, indent=2) + "\n")
-print("Measured seal: actual fitted scans, revocation, data and statistics changes, and non-transferable windows verified")
+print("Measured seal: fitted scans, reservation cleanup, revocation, data and statistics changes, and non-transferable windows verified")
 PY

@@ -132,6 +132,12 @@ for kind, (statement, types, keys) in QUERIES.items():
                             if lane == "routed":
                                 facts = dict(field.split("=", 1) for field in receipt.split(";") if "=" in field)
                                 outcome = (facts.get("engine"), facts.get("reason"), facts.get("proposals"))
+                                engine, reason, proposals = outcome
+                                if engine not in ("postgresql", "duckdb") or not reason:
+                                    raise ValueError(f"missing point-read engine attribution: {receipt}")
+                                if engine == "postgresql" and not receipt.startswith("not_observed;"):
+                                    if facts.get("provider_scans") != "0" or proposals is None:
+                                        raise ValueError(f"missing native point-read refusal evidence: {receipt}")
                                 decisions[outcome] = decisions.get(outcome, 0) + 1
                         blocks[-1][lane] = median(latency[lane][before:])
             assert rows["loaded_off"] == rows["observing"] == rows["routed"], (name, run)

@@ -53,8 +53,10 @@ windows instead. Their latencies are not measurements.
   transaction snapshot. Regular `CREATE INDEX` can take `ShareLock` on a heap, so the catalogue lock also protects
   the bound no-index definition. The worker publishes the full seal identity
   only after excluding pre-existing regular client plans. The worker does not count as a client connection.
-  The actual site requires this identity for collecting and fitted windows. At the vote it takes compatible
-  conditional transaction locks on both relations and rechecks readiness and the frozen state. Fitted windows
+  The actual site requires this identity for collecting and fitted windows. During reservation, before provider
+  planning, it takes compatible conditional transaction locks on both relations and rechecks readiness and the
+  frozen state. An error in this proof releases the capacity slot before propagating the original error. At the
+  vote the callback only checks the retained attestation and the atomic readiness flag. Fitted windows
   also carry and check the full seal identity. Old windows cannot qualify another seal. The paired samples, fitted calibration and independent confirmation all carry the same seal identity.
 
   This guard belongs to the isolated, read-only reference benchmark. Ordinary modifications and conflicting
@@ -62,15 +64,19 @@ windows instead. Their latencies are not measurements.
   unrelated indexed tables before loading the site, as QIB-06 does. Unrelated ordinary heap writes remain
   possible. Row-locking clients, privileged direct catalogue writes and external storage alterations are outside
   the profile. The guard stops on site shutdown, normal termination or expiry;
-  its readiness becomes unavailable before the session lock is released. Any reader lock already taken is
-  released when its transaction ends. Routing `off` stops adoption and the reference guard continues to protect
+  its readiness becomes unavailable before the session lock is released. A transaction that proved applicability
+  retains both locks until transaction end, including when a later vote refuses delegation. Routing `off` stops
+  adoption and the reference guard continues to protect
   the heap until site shutdown or revocation. A stopped QIB-06 copy is eligible only after its own startup verifies
   the same exact seal. Unrelated datasets stay native.
 
   `run-all.sh` preserves the fit, independent validation, confirmation and runtime acceptance thresholds. It also
   runs `check-seal.sh` on stopped copies of the reference heap: actual simple and Bind delegations, normal write and
   analysis exclusion, guard termination, cached and fresh low counters after a committed ordinary change,
-  statistics-only changes, and refusal of old windows under a new genuine seal. Previous results are historical
+  statistics-only changes, and refusal of old windows under a new genuine seal. A separate test-only site build
+  interposes the visibility-map call to exercise a controlled reservation error, capacity release and recovery,
+  and guard revocation between the initial proof and the vote. The latter must refuse natively while the transaction
+  retains protection. These controls are outside the timed measurement. Previous results are historical
   evidence for their exact builds.
   Each window also carries its held-out pairs for first row and completion:
   how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign

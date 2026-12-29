@@ -349,13 +349,14 @@ site_relation_confidence(Relation table)
 }
 
 /*
- * At the vote, overlap the worker's ShareLocks with transaction-owned locks.
- * They survive through the read and are released at transaction end, including
- * error cleanup. Guard exit cannot release the only protection between a
- * positive attestation and the provider scan.
+ * Before provider planning, overlap the worker's ShareLocks with transaction-
+ * owned locks and check the relation and visibility map. These operations can
+ * raise ERROR. Once established, the locks survive to transaction end even
+ * if a later vote refuses, so guard exit cannot leave a positively attested
+ * provider scan unprotected.
  */
 static bool
-seal_protect_vote(void)
+seal_protect_read(void)
 {
 	bool		acquired[lengthof(seal_guard_relations)] = {false};
 	Relation	table;

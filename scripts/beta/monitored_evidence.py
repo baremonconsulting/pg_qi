@@ -7,6 +7,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -124,7 +125,11 @@ def binary_hashes(path):
 
 def verify_phase_binaries(site, phase, plan):
     observed = binary_hashes(site / f"{phase}-binaries.sha256")
-    for key in ("postgres", "pg_qi.so", "pg_duckdb.so", "libduckdb.so", "pg_stat_statements.so"):
+    stack = ("postgres", "pg_qi.so", "pg_duckdb.so", "libduckdb.so", "pg_stat_statements.so")
+    require(set(observed) == set(stack) | {"qi_measured_site.so"} and
+            all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in observed.values()),
+            f"{phase}: incomplete or invalid measured binary identities")
+    for key in stack:
         require(observed[key] == plan["installed_binaries"][key], f"{phase}: different installed {key}")
     if phase == "confirmation":
         require(observed["qi_measured_site.so"] == sha256(site / "qi_measured_site.so"),
@@ -203,6 +208,14 @@ def point_read_layout(spec, report):
     return lanes, comparisons
 
 
+def point_delegations(decisions, expected_reads):
+    require(all(type(count) is int and count > 0 and
+                re.fullmatch(r"engine=(?:postgresql|duckdb);reason=[a-z][a-z0-9_]*;proposals=(?:None|[0-9]+)", key)
+                for key, count in decisions.items()) and sum(decisions.values()) == expected_reads,
+            "incomplete or unattributed point-read decisions")
+    return sum(count for key, count in decisions.items() if key.startswith("engine=duckdb;"))
+
+
 def verify_points(site, spec):
     """Recompute the original paired-block and tail metrics from every raw point read."""
     report = read_json(site / "point-reads-report.json")
@@ -260,10 +273,7 @@ def verify_points(site, spec):
                 require(same_numbers(actual["runs"], runs) and same_numbers(actual["median_of_runs"], aggregate),
                         f"point-read arithmetic differs in {cell}")
                 decisions = actual["decisions"]
-                require(all(type(v) is int and v > 0 for v in decisions.values()) and sum(decisions.values()) ==
-                        method["runs"] * method["blocks"] * method["reads_per_block"],
-                        f"incomplete point-read decisions in {cell}")
-                cell_delegated = sum(count for key, count in decisions.items() if key.startswith("engine=duckdb;"))
+                cell_delegated = point_delegations(decisions, method["runs"] * method["blocks"] * method["reads_per_block"])
                 require(cell_delegated == actual["delegated_reads"], "point-read delegation count differs")
                 delegated += cell_delegated
                 measured = aggregate["overhead"]
