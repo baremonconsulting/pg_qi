@@ -43,6 +43,22 @@ The lab builds the provider this way for PostgreSQL 16, 17, 18 and 19, with warn
 CI builds it. `tests/phase7/select_carrier/check_qualified.sh` takes the patched tree as `PG_DUCKDB_SOURCE`, and
 `tools/phase7/select_site/prepare.sh` takes it as its provider source.
 
+## Tracking upstream compatibility
+
+The [patch inventory](patch-inventory.md) records the current series, source and
+interface identities, shared-file dependencies, upstream overlap and the first
+independent general-purpose patch. The scheduled and manual
+[provider compatibility canary](../../.github/workflows/provider-compatibility-canary.yml)
+resolves the latest stable release and upstream main separately. Each lane
+records the exact source SHA and DuckDB gitlink, attempts the full patch series,
+and verifies the stock provider's native fallback. Successfully patched trees
+also run the synthetic qualified-provider and lifecycle controls.
+
+See [production compatibility CI](../../docs/production-compatibility-ci.md#upstream-provider-compatibility-canary)
+for the local commands, evidence format, optional general-patch comparison and
+qualification boundary. New dependency pins require their own measured
+qualification and approval.
+
 ## Licence
 
 The upstream pg_duckdb material in the patch series is under the MIT licence.
