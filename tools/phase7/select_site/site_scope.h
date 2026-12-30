@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * The server configuration a measured site admits. It depends only on its
  * arguments and on the SITE_* limits that windows.h defines, so a unit test

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Licence the first-party core prospectively under AGPL-3.0-only, with
+  original provider/interface and benchmark terms, historical Apache-2.0
+  grants and notices preserved. Document the path boundaries and source
+  distribution requirements; no functional routing change.
+
 - Support the exact PostgreSQL 18.7 pg_stat_statements hook chain for the
   monitored pilot, with query ID and call accounting through the original
   PostgreSQL executor hooks, calibration version 11 and separately measured

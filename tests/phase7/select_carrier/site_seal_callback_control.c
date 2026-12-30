@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Test-only translation unit. Interpose a controlled visibility-map outcome
  * on the measured site, leaving its production source and normal build intact.

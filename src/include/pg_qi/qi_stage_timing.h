@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Baremon s.r.o.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 #ifndef PG_QI_STAGE_TIMING_H
 #define PG_QI_STAGE_TIMING_H
 

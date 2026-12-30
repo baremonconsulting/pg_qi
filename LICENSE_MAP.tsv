@@ -1,0 +1,537 @@
+path	licence_scope	note
+.editorconfig	Apache-2.0 (Baremon-owned material); applicable original terms	Repository metadata; original terms retained
+.gitattributes	Apache-2.0 (Baremon-owned material); applicable original terms	Repository metadata; original terms retained
+.github/ISSUE_TEMPLATE/bug_report.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/ISSUE_TEMPLATE/config.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/ISSUE_TEMPLATE/feature_request.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/ISSUE_TEMPLATE/incompatibility.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/pull_request_template.md	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-build-install-pg-qi.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-build-pg-duckdb.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-build-postgresql-source.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-copy-duckdb-notices.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-copy-pg-qi-notices.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-install-postgresql.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-mapped-file.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-postgres-build-id.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-postgresql-pin.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-production-boundary.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-provider-manifest.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-run-sanitizer-suites.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/scripts/ci-sha256.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/benchmark.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/ci.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/generated-differential.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/provider-compatibility-canary.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/qualified-beta.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.github/workflows/sanitizers.yml	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+.gitignore	Apache-2.0 (Baremon-owned material); applicable original terms	Repository metadata; original terms retained
+CHANGELOG.md	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+CONTRIBUTING.md	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+LICENSE	AGPL-3.0-only licence text	Canonical text; core scope per LICENSING.md
+LICENSES/Apache-2.0.txt	Apache-2.0 licence text	Retained original/pinned licence text; its notice scope remains
+LICENSES/CC-BY-4.0.txt	CC-BY-4.0 licence text	Retained original/pinned licence text; its notice scope remains
+LICENSES/CC0-1.0.txt	CC0-1.0 licence text	Retained original/pinned licence text; its notice scope remains
+LICENSE_MAP.tsv	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+LICENSING.md	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+NOTICE	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+README.md	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+SECURITY.md	Apache-2.0 (Baremon-owned text); applicable original terms	Repository documentation/notice; recorded licence boundaries apply
+deps/pg_duckdb.env	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+docs/README.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/architecture.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/configuration.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/editions.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/execution-trace.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase2/WP14-production-test-boundary.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase4/PGQI-4A-shadow-decision-engine.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase4/PGQI-4B-controlled-routing.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase4/PGQI-4C-closeout.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase4/PGQI-4C-operator-cookbook.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase4/PGQI-4C-pilot-readiness.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-corpus-oracle.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-evidence-contract.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-measurement-concurrency.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-qualification.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-recovery-rehearsal.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-release-site-preflight.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-stop-resource-fault.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PGQI-5-validator-exporter.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/PQ-4-protocol-memory-spike-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/README.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/adr/001-pilot-runtime-and-protocol.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/current/implementation-qualification.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/current/p5-8-customer-delta-not-run.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/decisions/PQ-2-implementation-authorisation.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/p5-7a-single-session-canary.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/p5-7b-bounded-internal-pilot-closeout.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/p5-8-customer-delta.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/qualification-metrics.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/baseline-manifest.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/corpus-qualification.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/measurement-plan-v2.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/measurement-plan.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/natural-workload-inventory.tsv	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/qualification-charter.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/qualification-decision.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/resource-policy.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase5/templates/resource-sample.example.json	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-1-v2-decision-contract.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-10-immutable-profiles.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-11-conservative-benefit-model.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-12-plan-lifecycle.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-2-inert-shadow-dispatch.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-3-private-atomic-snapshot.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-4-differential-oracle.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-5-bounded-p0-capability-facts.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-6-inactive-semantic-profiles.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-7-count-semantic-certificate.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-8-bounded-native-plan-features.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/phase7/PQ7-9-statistics-confidence.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/plan-selection-interface.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/production-compatibility-ci.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/production-decision-contract.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta-distribution.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta-evidence.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta-release-notes.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta-rollback.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta-support.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/public-beta.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/qualification-results/113d78c4.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/5e8e7c3f.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/93ce6dba.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/94298763.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/9566788f.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/fe38c6a4.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-retest-protocol.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/qualified-claim-boundary.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/qualified-routing-candidate.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/releasing-public-beta.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/00-preparation.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP1-planner-compatibility.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP10-concurrency-smoke-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP11-benchmark-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP12-CI-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP2-preflight-pg-duckdb-guc.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP3-authoritative-plan-detector.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP4-backend-local-state-and-frames.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP5-canonical-planner-wrapper.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP6-backend-local-one-shot-token.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP7-reentrancy-helper.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP8-diagnostics-and-failpoints.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/WP9-S0-S11-scenario-matrix.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/evidence/wp0-source-snapshot.txt	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/spike1/spike-1-recon.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/spike1/spike-1-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/wp14/PGQI-2-pg19-rc2-replay.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/wp14/PQ-58-pg-duckdb-1.2.2-replay.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/wp14/WP14.2-technical-gate-report.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
+docs/wp14/evidence/azure-pg16/differential-results.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg16/known-issues.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/differential-results.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/known-issues.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/pg-duckdb-duckdb-shas.txt	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/pg19-sha.txt	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/pg19-version.txt	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/azure-pg19/s0-s11-results.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/wp14/evidence/hosted-run-41856103831.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+expected/pg_qi_basic.out	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+expected/pg_qi_shadow.out	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+pg_qi.control	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+pg_qi_spike_test.control	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+providers/pg_duckdb/LICENSE	MIT licence text	Pinned upstream provider licence
+providers/pg_duckdb/README.md	Apache-2.0 (Baremon-owned text); applicable original terms	Provider documentation; not a new provider-code grant
+providers/pg_duckdb/notices/duckdb-data/README.md	Existing terms retained	Provider notice documentation
+providers/pg_duckdb/notices/duckdb-data/cldr-48-LICENSE	Unicode-3.0 licence text	Original data notice
+providers/pg_duckdb/notices/duckdb-data/iana-tzdb-2026f-LICENSE	Public domain with BSD-3-Clause exceptions	Original timezone-data notice
+providers/pg_duckdb/notices/duckdb-data/icu-data-LICENSE	Unicode-3.0; older ICU notice	Original data notices
+providers/pg_duckdb/notices/duckdb-data/ucd-17-LICENSE	Unicode-3.0 licence text	Original data notice
+providers/pg_duckdb/patch-inventory.md	Apache-2.0 (Baremon-owned text); applicable original terms	Provider documentation; not a new provider-code grant
+providers/pg_duckdb/patches/0001-Observe-an-isolated-typed-local-read-plan-before-exe.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0002-Gate-a-private-read-on-the-exact-active-DuckDB-physi.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0003-Bind-the-local-source-scan-to-locked-heap-identity-a.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0004-Poll-interrupts-during-bounded-heap-scans-and-declin.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0005-Preserve-PostgreSQL-errors-and-interrupt-cleanup-dur.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0006-Attest-typed-SELECT-input-storage-and-output-at-phys.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0007-Prove-operations-and-output-provenance-on-the-retain.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0008-Prove-composable-pg_duckdb-SELECT-plans-against-the-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0009-Attest-exact-directional-mappings-on-the-adopted-SEL.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0010-Compose-checked-operation-modules-and-retain-proven-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0011-Report-candidate-work-and-keep-command-snapshots-acr.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0012-Prove-visible-ordering-and-read-only-repeatable-snap.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0013-Attest-physical-plan-sources-and-check-live-provider.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0014-Attest-original-Bind-inputs-and-initialize-a-contain.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0015-Use-native-detoasting-for-bounded-provider-values-an.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0016-Compose-proven-single-reference-CTEs-with-local-SELE.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0017-Prove-variable-data-bounds-with-constraints-in-the-e.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0018-Attest-physical-operator-identities-and-stage-bounde.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0019-Prove-stored-decimal-and-temporal-domains-with-snaps.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0020-Propagate-original-PostgreSQL-errors-before-private-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0021-Attest-read-only-SPI-SELECTs-and-preserve-extended-e.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0022-Declare-the-streaming-buffer-and-key-the-plan-struct.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0023-Bound-streamed-units-by-DuckDB-s-own-allocation-acco.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0024-Name-DuckDB-s-planner-scan-and-decline-forced-execut.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0025-Keep-private-reads-on-one-thread-and-fall-back-on-un.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0026-Release-failed-TOAST-reads-start-no-async-threads-an.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0027-Document-which-executions-must-declare-every-later-c.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0028-Roll-back-the-subtransaction-of-every-out-of-line-re.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0029-Declare-no-spill-into-a-disabled-file-system.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0030-Bind-proven-relations-by-OID-and-stream-only-in-free.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0031-Keep-filters-over-toastable-columns-above-the-scan-a.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0032-Pass-a-non-const-TupleDesc-to-TupleDescAttr.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0033-Build-the-local-read-without-Weffc-warnings.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0034-Keep-backend-exit-out-of-DuckDB-scan-calls.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0035-Keep-filters-over-every-variable-width-column-above-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0036-Leave-a-read-s-DuckDB-objects-alone-when-the-process.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0037-Take-TOAST-locks-without-waiting-inside-a-delegated-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0038-Include-storage-ipc.h-on-every-PostgreSQL-major.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0039-Test-the-TOAST-read-s-volatile-flags-directly-after-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0040-Count-a-delegated-read-s-bound-heap-scan-once.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0041-Use-British-spelling-in-the-provider-interface-s-com.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0042-Decline-qualified-reads-when-proof-locks-are-busy.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0043-Validate-a-bound-TOAST-source-before-taking-locks.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0044-Document-candidate-identities-required-by-qualified-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0045-Preserve-bound-scan-identity-and-cleanup-across-prov.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0046-Report-optional-qualified-SELECT-stage-timings.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0047-Attest-provider-instance-class-separately-from-plan-.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0048-Destroy-the-private-DuckDB-instance-at-proc_exit.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/patches/0049-Bound-qualified-private-read-attempts-cooperatively.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+providers/pg_duckdb/upstream-ready/0001-Release-owned-PostgreSQL-error-copy.patch	Mixed original terms; see LICENSING.md	MIT upstream plus existing terms for modifications/shared material; no blanket relicensing
+scripts/beta/archive.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/build.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/check-provider-headers.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/check-routing-config.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/evidence.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/monitored_evidence.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/monitored_qualification.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/beta/qualify.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/common.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/production-driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/run-benchmark.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/run-production.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/run-rollback-drill.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/phase4c/verify-overhead.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp1-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp10-concurrency-smoke.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp10-parse-final.awk	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp10-workload.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp11-bench-driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp11-benchmark.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp2-wp3-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp4-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp5-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp6-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp7-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp8-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/spike1/wp9-matrix.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/taobench/README.md	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/build.sh	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/evidence.py	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/overlay/paired.cc	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/overlay/paired.h	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/overlay/types.cc	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/postgres.patch	CC0-1.0 upstream; existing downstream terms	Mixed patch; upstream grant unchanged
+scripts/taobench/run.sh	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/schema.sql	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/taobench/wire_probe.py	Apache-2.0 (Baremon-owned material); applicable original terms	Separate harness/benchmark; third-party terms preserved
+scripts/wp14/run-differential.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+scripts/wp14/run-known-issues.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+sql/pg_qi--0.0.1.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+sql/pg_qi_basic.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+sql/pg_qi_shadow.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+sql/pg_qi_spike_test--0.0.1.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/pgduckdb_local_operators.h	Existing terms retained; Apache-2.0 for Baremon-owned material	Unchanged shared header; no new grant over upstream fragments
+src/include/pg_qi/pgduckdb_local_read.h	Existing terms retained; Apache-2.0 for Baremon-owned material	Unchanged shared header; no new grant over upstream fragments
+src/include/pg_qi/pgduckdb_local_types.h	Existing terms retained; Apache-2.0 for Baremon-owned material	Unchanged shared header; no new grant over upstream fragments
+src/include/pg_qi/planner_compat.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_benefit.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_benefit_model.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_build_identity.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_classify.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_context.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_count_cert_parser.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_count_certificate.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_decision.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_decision_v2.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_delegation.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_detector.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_diag.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_explain_guard.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_lifecycle.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_loaded_build_id.h	Apache-2.0	Unchanged explicit shared header
+src/include/pg_qi/qi_pgss_context.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_plan_features.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_profile.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_profile_parser.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_reenter.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_provider.h	Apache-2.0	Unchanged explicit shared header
+src/include/pg_qi/qi_select_route.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_budget_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_decision_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_feedback_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_provider_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_receipt_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_site_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_semantic.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_shadow_p0.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_snapshot.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_spill.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_stage_timing.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_stats_confidence.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/pg_qi.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_benefit.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_benefit_model.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_classify.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_context.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_count_cert_parser.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_count_certificate.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_decision.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_decision_v2.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_delegation.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_detector.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_diag.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_explain_guard.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_lifecycle.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_pgss_context.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_plan_features.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_profile.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_profile_parser.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_reenter.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_budget.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_decision.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_feedback.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_provider.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_receipt.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_site.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_semantic.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_shadow_p0.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_snapshot.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_spill.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_stage_timing.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_stats_confidence.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/explain_guard/verify.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/fuzz/run-sqlsmith.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/outer_hook/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/outer_hook/pg_qi_outer_test.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/outer_hook/verify.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/outer_hook/verify_runtime.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase4c/cases.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase4c/refusal-tests.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase4c/setup.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/contracts/invalid/boolean-integer.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase5/contracts/invalid/duplicate-key.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase5/contracts/invalid/non-finite.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase5/contracts/invalid/unknown-field.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase5/create-site-preflight-fixture.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/close-streams-driver.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/double-terminal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/framed-driver.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/hang-driver.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/incomplete-terminal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/inherited-pipe.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/invalid-utf8-terminal.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/noisy-driver.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/scalar-terminal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/fixtures/stalled-postgres-socket.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/run-protocol-spike.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/run-site-preflight-integration.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/byte-exact.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/byte-one-over.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/byte-two-fields.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/empty-columns.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/large.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/literal.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/max-field.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/multiple-simple.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/null-empty.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/parameter-custom.psql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/parameter-generic.psql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/runtime-error.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/sql/slow.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_canary_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_contracts.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_control_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_corpus_oracle.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_customer_delta.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_evidence_tool.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_internal_pilot_closeout.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_measurement_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_offline.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_pilot_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_recovery_rehearsal.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/test_site_preflight.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase5/verify_spike.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/benefit_model_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/count_cert_parser_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/feedback_clock_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/lifecycle_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/paired_distinct_report.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/pgss_probe/check.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/pgss_probe/controls.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/pgss_probe/observe.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/pgss_probe/unknown.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/profile_parser_fuzz.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/run-differential-integration.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/run_live_mutations.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/phase7/select_carrier/check.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/check_measured_stats.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/check_provider.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/check_qualified.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/check_stock.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/measured_seal.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/measured_stats_confidence.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/pg_qi_select_carrier_lab.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/pg_qi_select_site_lab.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/protocol.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_budget.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_capabilities.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_feedback.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_instance_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_portals.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_protocol.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_reuse.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_timings.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/seal_measured_fixture.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/site_fixture_stats.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/site_seal_callback_control.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/witness.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/site_scope_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_beta_evidence.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_ci_gate.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_composite_snapshot.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_confirmation_plan.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_count_certificate.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_decision_snapshot.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_differential_oracle.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_execution_trace.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_generated_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_monitored_qualification.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_pq42_ci.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_provider_canary.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_qib06.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_qib06_attribution.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_qualified_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_select_site_fit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_select_site_sessions.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/test_witness_record.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_benefit_model.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_count_certificate.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_feedback_clock.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_lifecycle.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_noninterference.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_parity.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_plan_features.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_profile.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_profile_parser.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_routing_mode_upgrade.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_routing_modes.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_select_shadow.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_site_scope.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_snapshot.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_spill_evidence.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_stats_confidence.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_unified_shadow.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/witness/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/witness/pg_qi_execution_witness.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/sanitizers/known-findings.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/shadow_evidence/verify.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/wp14/corpus.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/wp14/known-issues.tsv	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tests/wp14/setup.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase5/audited_session_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/canary_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/contract_catalog.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase5/contract_rules.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/control_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/corpus_oracle.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/customer_delta.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/evidence_tool.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/internal_pilot_closeout.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/measurement_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/pilot_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/protocol_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/recovery_rehearsal.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/site_preflight.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/site_preflight_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase5/supervisor.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/count_certificate.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/count_matrix.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/decision_snapshot.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/differential_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/differential_oracle.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/examples/execution-trace-synthetic.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/execution_trace.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/generated_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/profile_generator.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/provider_canary.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/provider_canary_runtime.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/qib06/attribution.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/contract.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/controls.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/freeze.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/prepare.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/report.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qib06/run.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/qualified_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/run_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/run_generated_differential.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/Makefile	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/cache-files.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-gates.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-generated.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-instances.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-lifecycle.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-pgss.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-replacement.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-seal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/check-server-log.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/comparison-heap-proof.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/comparison-heap.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/distributions/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/distributions/fixtures.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/distributions/fixtures.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/distributions/run.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/distributions/sample.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/fit-protocol.txt	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/fit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/fixture-windows.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/gates.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/margin_evidence.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/measure.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/measurement_plan.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/point-reads.json	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/point-reads.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/point-reads.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/prepare.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/qi_measured_site.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/report.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/run-all.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/run.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/seal-catalog.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/seal-identity.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/seal_binding.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/session_load.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/site_affinity.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/site_measurement_seal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/site_scope.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/slow_success/feedback.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/qi_slow_test.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/run.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/stop-sealed.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/wait-seal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/witness_record.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/provider_pins.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected

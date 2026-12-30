@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Link the actual feedback, clock, budget and calibration code. Only the
  * external clock reads and fixed PostgreSQL timing/timeout state are

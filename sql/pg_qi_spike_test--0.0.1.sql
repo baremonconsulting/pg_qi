@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Baremon s.r.o.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 /* Test-only SQL surface. Never installed by the default production build. */
 
 CREATE FUNCTION test_force_meta(OUT preflight_passed boolean, OUT handle_present boolean, OUT flags integer, OUT is_placeholder boolean, OUT no_reset boolean, OUT provider_name text)
