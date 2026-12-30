@@ -55,11 +55,20 @@ claims remain subject to a passing exact-candidate qualification. The
 separate diagnostic results describe the observed stock variability and
 loaded-layer costs within their recorded conditions.
 
+The [PQ-105 measured result](qualification-results/fe38c6a4.md) records the
+exact 49-patch provider tree and unmonitored qualification of source
+`fe38c6a49d7ffe42b7ffff529e835ce76857e3ac`. It includes a bounded private-attempt
+and native-fallback cost experiment, all six independently confirmed reference
+windows, the incremental loaded-stack point-read gate and generated qualified
+SELECT differential. Attempt-budget policy version 1 applies even with
+PostgreSQL timeouts disabled. The prior monitored and QIB-06 measurements
+retain their recorded source and profile identities.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
 |---|---|---|
-| Stack | Linux x86_64, PostgreSQL 18.7 with assertions, pg_duckdb 1.2.3 with the pinned 49-patch series, and official DuckDB 2.0.1. The reference environment is Ubuntu 24.04 with GCC 13 and Clang 18. Match the exact build manifest. | [Supported stack](qualified-routing-candidate.md#supported-stack), [dependency pins](../deps/pg_duckdb.env) |
+| Stack | Linux x86_64, PostgreSQL 18.7 with assertions, pg_duckdb 1.2.3 with the historical pinned 48-patch series, and official DuckDB 2.0.1. The reference environment is Ubuntu 24.04 with GCC 13 and Clang 18. Match the exact build manifest. | [Historical dependency pins](https://github.com/baremonconsulting/pg_qi/blob/90a554514db519421b4666414054b657de384cb7/deps/pg_duckdb.env), [current supported stack](qualified-routing-candidate.md#supported-stack) |
 | Calibration | The measured site uses schema `pg_qi.select_site.v4` and calibration version 11, bound to the exact binaries, provider attestation, settings and CPU affinity. It expires after 12 hours. Fit, validate and confirm on separate pairs. | [Measured site](../tools/phase7/select_site/README.md), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Monitored hook chain | Stock PostgreSQL 18.7 `pg_stat_statements` outermost, with the exact loaded provider, measured site and pg_qi; a separate calibration for each tested `track` and `track_planning` profile. The previous unmonitored evidence remains bound to its revisions and settings. | [Monitoring contract](production-decision-contract.md#monitored-hook-chain) |
 | Workload and plan | The synthetic comparison heap and its seven `count(DISTINCT ...)` aggregates, with a matching native and provider plan shape and all measured axes inside one confirmed window. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
@@ -96,6 +105,9 @@ defines the complete versioned reason codes and the form of each record.
 | Unproven data/statistics applicability, including cached, delayed, zero or low modification counts | `stats_unconfident` with `engine=postgresql` and zero provider scans when the benefit gate is reached. | [Production decision contract](production-decision-contract.md), [statistics confidence](phase7/PQ7-9-statistics-confidence.md) |
 | Two or three connected sessions with spare CPUs, or the cooler cache control | Historically `profile_unknown` after the statistics-confidence gate passes. | [Measured site](../tools/phase7/select_site/README.md) |
 | Missing, expired or incompatible build-bound calibration | `calibration` when the calibration gate is reached. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
+| Missing, ambiguous or incompatible budget registration for the provider's loaded image | `budget_contract`, before a provider attempt. | [Budget policy](production-decision-contract.md#provider-attempt-budget-policy-version-1) |
+| Spent preparation allowance or a private-attempt allowance that cannot satisfy policy version 1 | `provider_budget` before any provider scan. | [Budget policy](production-decision-contract.md#provider-attempt-budget-policy-version-1) |
+| Exhaustion of the approved private materialisation's cooperative time budget | `time_completion` with native execution after the verified private cleanup. Actual PostgreSQL interrupts and independent cleanup errors follow the error contract. | [Fallback contract](production-decision-contract.md#fallback-contract), [PQ-105 measured result](qualification-results/fe38c6a4.md) |
 | Unmeasurable source relation or missing value transport proof | `site_storage` or `transport`, respectively. | [Measured site](../tools/phase7/select_site/README.md), [qualification contract](production-decision-contract.md#qualification-of-general-select-routing) |
 | Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or, after the statistics-confidence gate passes, a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 
