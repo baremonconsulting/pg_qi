@@ -186,10 +186,11 @@ PY
         stop_active
         # Now independently verify the new genuine seal, while retaining the
         # old fitted header byte for byte. It must still refuse old windows.
-        cp "$base/windows.h" "$variant/windows.h"
+        cp "$base/windows.h" "$variant/old-fit-windows.h"
+        cp "$variant/old-fit-windows.h" "$variant/windows.h"
         make -C "$variant" PG_CONFIG="$pg_config" -B all >"$variant/old-fit-build.log" 2>&1
         cp "$variant/qi_measured_site.so" "$variant/old-fit.so"
-        sha256sum "$variant/old-fit.so" "$variant/windows.h" "$variant/site-binding.h" >"$variant/old-fit.sha256"
+        sha256sum "$variant/old-fit.so" "$variant/old-fit-windows.h" "$variant/site-binding.h" >"$variant/old-fit.sha256"
         start_cluster "$data" old-fit-new-seal "$variant/old-fit" ready
         run_phase old-fit-new-seal "$output/old-fit-new-seal.log" sample "$data" "$base/calibration.json" \
             "$output/old-fit-new-seal" old-fit-new-seal "$new_seal" low || negative_rc=1
@@ -201,8 +202,11 @@ PY
             PGQI_MEASURE_SEED=16497913 PGQI_MEASURE_REPEATS=4 bash "$variant/run.sh" training &&
        run_phase "$distribution-validation" "$variant/validation.log" env PGQI_MEASURE_VALUES=190001,580001,840001 \
             PGQI_MEASURE_SEED=82401151 PGQI_MEASURE_REPEATS=6 bash "$variant/run.sh" validation; then
+        cp "$variant/qi_measured_site.so" "$variant/collecting-site.so"
+        sha256sum "$variant/collecting-site.so" "$variant/fixture-windows.h" >"$variant/collecting-site.sha256"
         if run_phase "$distribution-fit" "$variant/fit.log" python3 "$variant/fit.py" "$variant"; then
             fit=PASS
+            cp "$variant/windows.h" "$variant/fitted-windows.h"
             if run_phase "$distribution-confirmation" "$variant/confirmation.log" bash "$variant/run.sh" confirmation &&
                run_phase "$distribution-report" "$variant/report.log" python3 "$variant/report.py" "$variant"; then
                 confirmation=PASS
@@ -213,6 +217,11 @@ PY
                     confirmation=INCOMPLETE
                 fi
             fi
+            if [[ -f "$variant/confirmation-binaries.sha256" ]]; then
+                sha256sum --strict -c "$variant/confirmation-binaries.sha256" >"$variant/fitted-binaries-verified.txt"
+                cp "$variant/qi_measured_site.so" "$variant/fitted-site.so"
+                sha256sum "$variant/fitted-site.so" "$variant/fitted-windows.h" >"$variant/fitted-site.sha256"
+            fi
         else
             if [[ -f "$variant/fit-outcome.json" ]]; then
                 fit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$variant/fit-outcome.json")
@@ -222,6 +231,10 @@ PY
         fi
     else
         fit=COLLECTION_FAIL
+        if [[ -f "$variant/qi_measured_site.so" ]]; then
+            cp "$variant/qi_measured_site.so" "$variant/collecting-site.so"
+            sha256sum "$variant/collecting-site.so" "$variant/fixture-windows.h" >"$variant/collecting-site.sha256"
+        fi
     fi
     if [[ $confirmation == PASS ]]; then
         if run_phase "$distribution-gates" "$variant/gates.log" bash "$variant/check-gates.sh"; then gates=PASS; else gates=FAIL; fi
