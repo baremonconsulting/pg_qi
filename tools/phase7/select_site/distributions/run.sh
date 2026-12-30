@@ -54,8 +54,14 @@ active_log=
 stop_active() {
     if [[ -n "$active_data" ]]; then
         local data=$active_data log=$active_log
+        local rc=0
+        bash "$base/stop-sealed.sh" "$pgbin/pg_ctl" "$data" "$log" "$output/cleanup.log" || rc=$?
+        if "$pgbin/pg_ctl" -D "$data" status >/dev/null 2>&1; then
+            printf 'Measurement cluster still running at %s\n' "$data" >&2
+            return 1
+        fi
         active_data=
-        bash "$base/stop-sealed.sh" "$pgbin/pg_ctl" "$data" "$log" "$output/cleanup.log"
+        return "$rc"
     fi
 }
 cleanup() {
@@ -132,6 +138,7 @@ stop_active
 # reference loader, original proof, fitted windows or production site source.
 printf 'distribution\tfit\tconfirmation\tgates\tpoints\tresource_sample\n' >"$output/variant-outcomes.tsv"
 negative_rc=0
+variant_rc=0
 for distribution in low skew null; do
     variant="$output/v-$distribution"
     mkdir -m 700 "$variant" "$variant/socket"
@@ -200,10 +207,18 @@ PY
                run_phase "$distribution-report" "$variant/report.log" python3 "$variant/report.py" "$variant"; then
                 confirmation=PASS
             else
-                confirmation=FAIL
+                if [[ -f "$variant/confirmation-outcome.json" ]]; then
+                    confirmation=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$variant/confirmation-outcome.json")
+                else
+                    confirmation=INCOMPLETE
+                fi
             fi
         else
-            fit=FAIL
+            if [[ -f "$variant/fit-outcome.json" ]]; then
+                fit=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$variant/fit-outcome.json")
+            else
+                fit=INVALID
+            fi
         fi
     else
         fit=COLLECTION_FAIL
@@ -224,8 +239,22 @@ PY
     sha256sum "$variant/qi_measured_site.so" "$variant/windows.h" "$variant/site-binding.h" >"$variant/resource-sample.sha256"
     start_cluster "$data" "$distribution-resource" "$variant/qi_measured_site" ready
     if run_phase "$distribution-resource" "$variant/resource.log" sample "$data" "$calibration" "$variant/resource" \
-            "$mode" "$new_seal" "$distribution"; then resource=PASS; else resource=FAIL; fi
+            "$mode" "$new_seal" "$distribution"; then
+        resource=PASS
+    elif [[ -f "$variant/resource/report.json" ]]; then
+        resource=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$variant/resource/report.json")
+    else
+        resource=INCOMPLETE
+    fi
     stop_active
+    # A complete performance failure is a valid result of this experiment.
+    # Missing/invalid samples and failed gates must remain visible as failures.
+    case "$fit/$confirmation" in
+        PASS/PASS) [[ $gates == PASS && $points == PASS && $resource == PASS ]] || variant_rc=1 ;;
+        PERFORMANCE_FAIL/NOT_RUN|PASS/PERFORMANCE_FAIL)
+            [[ $resource == PASS || $resource == COLLECTION_REFUSAL ]] || variant_rc=1 ;;
+        *) variant_rc=1 ;;
+    esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$distribution" "$fit" "$confirmation" "$gates" "$points" "$resource" >>"$output/variant-outcomes.tsv"
 done
 
@@ -237,5 +266,5 @@ run_phase anchor "$output/anchor.log" sample "$paired" "$base/calibration.json" 
 stop_active
 sha256sum --strict -c "$output/original-heap.sha256" >"$output/original-heap-after.txt"
 [[ $(sha256sum "$paired/$heap" | cut -d' ' -f1) == $(cut -d' ' -f1 "$output/original-heap.sha256") ]]
-printf 'paired=%s\nnegatives=%s\nanchor=%s\n' "$paired_rc" "$negative_rc" "$anchor_rc" >"$output/control-exits.txt"
-[[ $paired_rc == 0 && $negative_rc == 0 && $anchor_rc == 0 ]]
+printf 'paired=%s\nnegatives=%s\nanchor=%s\nvariants=%s\n' "$paired_rc" "$negative_rc" "$anchor_rc" "$variant_rc" >"$output/control-exits.txt"
+[[ $paired_rc == 0 && $negative_rc == 0 && $anchor_rc == 0 && $variant_rc == 0 ]]

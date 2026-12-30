@@ -30,6 +30,11 @@ REPEATS = 8
 SEED = 10620261230
 MAX_ADDRESS_SPACE = 3 * 1024**3
 MAX_SPILL = 512 * 1024**2
+AXES = ("native_startup_cost", "native_total_cost", "native_rows", "provider_rows", "source_rows", "source_bytes",
+        "result_bytes", "physical_operators", "cache_resident_ppm", "concurrent_queries", "memory_bytes", "spill_bytes",
+        "provider_workers", "fetch_rows", "delivery", "invocation", "proposal_ns", "native_structure",
+        "provider_structure", "runtime_identity", "output_formats", "provider_execution_class")
+CATEGORICAL = (14, 15, 17, 18, 19, 20, 21)
 
 
 def subject(table, value, bind=False):
@@ -156,7 +161,8 @@ def measure(socket, data, table, filename, form, value, lane, affinity):
             amount = AMOUNT.encode()
             inputs = (b"\0distribution\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, value, len(amount))
                       + amount + struct.pack("!H", 0))
-            request = message(b"B", inputs) + message(b"E", b"\0" + struct.pack("!I", 0)) + message(b"S")
+            request = (message(b"B", inputs) + message(b"D", b"P\0") +
+                       message(b"E", b"\0" + struct.pack("!I", 0)) + message(b"S"))
         else:
             request = sql(subject(table, value))
         before = process_status(pid)
@@ -169,8 +175,7 @@ def measure(socket, data, table, filename, form, value, lane, affinity):
         cache = int(one_value(wire, "SHOW qi_select_test.cache_ppm"))
         capacity = one_value(wire, "SHOW qi_select_test.capacity").decode()
         actual_types = [body for kind, body in replies if kind == b"T"]
-        if form == "literal" and actual_types:
-            declared_types, = actual_types
+        actual_description = actual_types[0] if len(actual_types) == 1 else None
         errors = [body for kind, body in replies if kind == b"E"]
         sqlstate = "00000"
         if errors:
@@ -181,8 +186,10 @@ def measure(socket, data, table, filename, form, value, lane, affinity):
             "sqlstate": sqlstate, "errors": [body.hex() for body in errors],
             "commands": [body.rstrip(b"\0").decode() for kind, body in replies if kind == b"C"],
             "ready": replies[-1][1].decode(),
-            "types": describe(declared_types) if declared_types else None,
-            "row_description_hex": declared_types.hex() if declared_types else None,
+            "types": describe(actual_description) if actual_description else None,
+            "row_description_hex": actual_description.hex() if actual_description else None,
+            "statement_types": describe(declared_types) if declared_types else None,
+            "statement_description_hex": declared_types.hex() if declared_types else None,
             "rows": [[None if column is None else column.decode() for column in row] for row in data_rows(replies)],
             "data_row_payload_bytes": sum(len(body) for kind, body in replies if kind == b"D"),
             "data_row_wire_bytes": sum(len(body) + 5 for kind, body in replies if kind == b"D"),
@@ -199,9 +206,11 @@ def applicable(sample, calibration):
         return None
     axes = calibration["axes"]
     observed = list(map(int, receipt["workload"].split(",")))
-    assert len(observed) == len(axes)
+    assert tuple(axes) == AXES and len(observed) == len(AXES)
     (profile_name, profile), = [(name, window) for name, window in calibration["windows"].items()
                                 if (window["form"], window["instance"], window["sessions"]) == (sample["form"], "fresh", 1)]
+    assert len(profile["lower"]) == len(profile["upper"]) == len(AXES)
+    assert all(profile["lower"][i] == profile["upper"][i] for i in CATEGORICAL)
     outside = {axis: {"value": val, "lower": lo, "upper": hi}
                for axis, val, lo, hi in zip(axes, observed, profile["lower"], profile["upper"])
                if not lo <= val <= hi}
@@ -211,11 +220,14 @@ def applicable(sample, calibration):
 
 def violations(pair, expected, seal, mode):
     errors = []
+    outcomes = []
     native, routed = pair["native"], pair["routed"]
     for lane in (native, routed):
         if (lane["sqlstate"], lane["ready"], lane["commands"], lane["rows"], lane["capacity"]) != (
                 "00000", "I", ["SELECT 1"], [expected], "free"):
             errors.append(f"{lane['lane']}: result, command, capacity or SQLSTATE differs")
+        if lane["form"] == "bind" and lane["statement_types"] != lane["types"]:
+            errors.append(f"{lane['lane']}: actual Bind portal metadata differs from statement metadata")
         if lane["data_seal"] != seal:
             errors.append(f"{lane['lane']}: unexpected data seal")
     expected_types = [20] * len(KEYS) + [1700]
@@ -229,19 +241,33 @@ def violations(pair, expected, seal, mode):
     axes = routed["applicability"]
     selected = receipt.get("engine") == "duckdb"
     if mode in ("fitted", "collecting"):
-        if not (selected and receipt.get("reason") == "selected" and receipt.get("provider_scans") == "1"
-                and all(receipt.get(gate) == "pass" for gate in ("eligible", "safe", "beneficial"))
-                and receipt.get("delivery") == "materialized"):
-            errors.append("expected actual materialized DuckDB execution")
+        if not selected:
+            if receipt.get("engine") != "postgresql" or not receipt.get("reason"):
+                errors.append("missing or unknown engine after a requested delegation")
+            else:
+                # A cooperative budget/resource refusal can be a genuine
+                # collection outcome. It is not a successful provider timing.
+                outcomes.append("native_refusal")
+        elif not (axes and receipt.get("reason") == "selected" and receipt.get("provider_scans") == "1"
+                  and all(receipt.get(gate) == "pass" for gate in ("eligible", "safe", "beneficial"))
+                  and receipt.get("delivery") == "materialized"):
+            errors.append("selected receipt lacks the actual materialized workload or gates")
         elif mode == "collecting" and receipt.get("profile") != "measurement-fixture":
             errors.append("collecting execution used the wrong profile")
-        elif mode == "fitted" and (not axes or not axes["matches_window"] or receipt.get("profile") != axes["profile"]):
+        elif mode == "fitted" and (not axes["matches_window"] or receipt.get("profile") != axes["profile"]):
             errors.append("fitted execution is outside the frozen profile")
     else:
-        if receipt.get("engine") != "postgresql" or receipt.get("provider_scans", "0") != "0":
-            errors.append("unbound data executed a provider scan")
-        if axes and axes["matches_except_runtime_identity"] and receipt.get("reason") != "stats_unconfident":
-            errors.append("nominally matching unbound data lacked the confidence refusal")
+        no_carrier = routed["witness"].startswith("not_observed;") and not axes and "sequence" not in receipt
+        if (receipt.get("engine") != "postgresql" or not receipt.get("reason")
+                or (not no_carrier and receipt.get("provider_scans") != "0")):
+            errors.append("unbound data executed a provider scan or lacks an explicit native refusal")
+        if mode == "old-fit-new-seal" and axes and "runtime_identity" not in axes["outside"]:
+            errors.append("the new seal did not change the runtime identity")
+        if axes and axes["matches_except_runtime_identity"]:
+            if (receipt.get("reason"), receipt.get("provider_scans"), receipt.get("eligible"), receipt.get("safe"),
+                    receipt.get("beneficial"), receipt.get("profile")) != (
+                    "stats_unconfident", "0", "pass", "pass", "unknown", "none") or "sequence" not in receipt:
+                errors.append("nominally matching unbound data lacked the confidence refusal")
     if selected and axes:
         resource = axes["axes"]
         if (resource["memory_bytes"] > MAX_ADDRESS_SPACE or resource["spill_bytes"] > MAX_SPILL
@@ -258,7 +284,7 @@ def violations(pair, expected, seal, mode):
                 stage_times({**lane, "lane": "native" if lane is native else "adopt"})
         except (ValueError, KeyError) as error:
             errors.append(f"{lane['lane']}: {error}")
-    return errors
+    return errors, outcomes
 
 
 def summary(values):
@@ -278,7 +304,11 @@ def summarize(pairs):
     for key, group in results.items():
         routed = [pair["routed"] for pair in group]
         native = [pair["native"] for pair in group]
-        selected = [pair for pair in group if pair["routed"]["receipt"].get("engine") == "duckdb"]
+        selected = [pair for pair in group if (pair["routed"]["receipt"].get("engine"),
+                                              pair["routed"]["receipt"].get("reason"),
+                                              pair["routed"]["receipt"].get("provider_scans")) == ("duckdb", "selected", "1")]
+        engine_lanes = {"selected": [pair["routed"] for pair in selected],
+                        "refused": [row for row in routed if row["receipt"].get("engine") == "postgresql"]}
         observed = [row for row in routed if row["applicability"]]
         report[key] = {
             "pairs": len(group), "actual_selected": len(selected),
@@ -286,9 +316,16 @@ def summarize(pairs):
             "candidate_workloads": len(observed),
             "all_axes_matching": sum(row["applicability"]["matches_window"] for row in observed),
             "matching_except_runtime_identity": sum(row["applicability"]["matches_except_runtime_identity"] for row in observed),
+            "matching_confidence_refusals": sum(row["applicability"]["matches_window"]
+                                               and row["receipt"].get("reason") == "stats_unconfident"
+                                               and row["receipt"].get("provider_scans") == "0" for row in observed),
+            "matching_new_identity_confidence_refusals": sum(row["applicability"]["matches_except_runtime_identity"]
+                                                            and "runtime_identity" in row["applicability"]["outside"]
+                                                            and row["receipt"].get("reason") == "stats_unconfident"
+                                                            and row["receipt"].get("provider_scans") == "0" for row in observed),
             "out_of_range_axes": dict(Counter(axis for row in observed for axis in row["applicability"]["outside"])),
             "selected_margin_wins": {metric: sum(saving_met(pair["native"][metric], pair["routed"][metric], 30_000_000, 50_000)
-                                                  for pair in selected if pair["routed"][metric] is not None)
+                                                  for pair in selected if pair["routed"][metric] is not None and pair["native"][metric] is not None)
                                       for metric in ("first_row_ms", "completion_ms")},
             "latency_ms": {name: {metric: summary([row[metric] for row in samples if row[metric] is not None])
                                   for metric in ("first_row_ms", "completion_ms", "parse_ms")}
@@ -300,6 +337,11 @@ def summarize(pairs):
                                     for name, samples in (("native", native), ("routed", routed))},
             "written_bytes": {name: summary([row["io_delta"]["wchar"] for row in samples])
                               for name, samples in (("native", native), ("routed", routed))},
+            "actual_engine_lanes": {name: {"latency_ms": {metric: summary([row[metric] for row in samples if row[metric] is not None])
+                                                         for metric in ("first_row_ms", "completion_ms")},
+                                          "peak_resident_bytes": summary([row["after"]["VmHWM"] for row in samples]),
+                                          "written_bytes": summary([row["io_delta"]["wchar"] for row in samples])}
+                                    for name, samples in engine_lanes.items()},
             "routed_minus_native_completion_ms": summary([pair["routed"]["completion_ms"] - pair["native"]["completion_ms"]
                                                          for pair in group]),
         }
@@ -329,6 +371,7 @@ def main():
     rng.shuffle(plan)
     pairs = []
     all_violations = []
+    native_refusals = []
     with ((args.output / "samples.jsonl").open("x") as progress,
           (args.output / "requests.jsonl").open("x") as requests):
         for block, (name, form, value) in enumerate(plan):
@@ -345,18 +388,45 @@ def main():
                 requests.flush()
                 pair[lane] = record
             mode = ("fitted" if name == "reference" else "refuse") if args.mode == "paired" else args.mode
-            errors = violations(pair, expected, args.seal, mode)
+            errors, outcomes = violations(pair, expected, args.seal, mode)
             pair["violations"] = errors
+            pair["outcomes"] = outcomes
+            if outcomes:
+                native_refusals.append({"block": block, "reason": pair["routed"]["receipt"].get("reason"), "outcomes": outcomes})
             if errors:
                 all_violations.append({"block": block, "errors": errors})
             pairs.append(pair)
             progress.write(json.dumps(pair) + "\n")
             progress.flush()
-    report = {"status": "FAIL" if all_violations else "PASS", "mode": args.mode, "seal": args.seal,
-              "pairs": len(pairs), "violations": all_violations, "cells": summarize(pairs)}
+    cells = summarize(pairs)
+    # Absence of a candidate with matching axes cannot substantiate the
+    # negative hypothesis. Keep the unsupported variants explicit.
+    coverage = {}
+    for name in tables:
+        key = ("matching_new_identity_confidence_refusals" if args.mode == "old-fit-new-seal"
+               else "matching_confidence_refusals")
+        coverage[name] = {form: sum(cell[key] for tag, cell in cells.items() if tag.startswith(f"{name}/{form}/"))
+                          for form in ("literal", "bind")}
+    inconclusive = False
+    if args.mode == "paired" and "equal" in tables:
+        inconclusive = (not all(coverage["equal"].values()) or
+                        not any(all(coverage[name].values()) for name in ("low", "skew", "null") if name in coverage))
+    elif args.mode in ("drift", "old-fit-new-seal"):
+        inconclusive = not all(value for by_form in coverage.values() for value in by_form.values())
+    if all_violations:
+        status = "FAIL"
+    elif native_refusals:
+        status = "COLLECTION_REFUSAL" if args.mode == "collecting" else "CONTROL_FAIL"
+    elif inconclusive:
+        status = "INCONCLUSIVE"
+    else:
+        status = "PASS"
+    report = {"status": status, "mode": args.mode, "seal": args.seal, "pairs": len(pairs),
+              "violations": all_violations, "native_refusals": native_refusals,
+              "matching_refusals_by_form": coverage, "cells": cells}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({key: report[key] for key in ("status", "mode", "pairs", "violations")}))
-    raise SystemExit(bool(all_violations))
+    print(json.dumps({key: report[key] for key in ("status", "mode", "pairs", "violations", "matching_refusals_by_form")}))
+    raise SystemExit(0 if status == "PASS" else 3 if status == "COLLECTION_REFUSAL" else 1)
 
 
 if __name__ == "__main__":
