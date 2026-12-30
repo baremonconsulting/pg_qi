@@ -1,5 +1,7 @@
 #include "postgres.h"
 
+#include <time.h>
+
 #include "fmgr.h"
 #include "portability/instr_time.h"
 #include "tcop/tcopprot.h"
@@ -8,6 +10,12 @@
 
 #include "pg_qi/qi_select_route.h"
 #include "pg_qi/qi_stage_timing.h"
+
+#if defined(PG_INSTR_SYSTEM_CLOCK)
+#define QI_STAGE_SYSTEM_CLOCK PG_INSTR_SYSTEM_CLOCK
+#elif defined(PG_INSTR_CLOCK)
+#define QI_STAGE_SYSTEM_CLOCK PG_INSTR_CLOCK
+#endif
 
 typedef struct QiStagePlan
 {
@@ -65,36 +73,36 @@ qi_stage_clock_ns(void)
 }
 
 /*
- * The qualified routing clock uses the same monotonic timebase as
- * PostgreSQL's instrumentation, with a checked read and conversion.
+ * Use PostgreSQL's POSIX system-clock source, even when instrumentation can
+ * select TSC (PostgreSQL 19). Check the monotonic read and conversion.
  */
 bool
 qi_stage_clock_try_ns(uint64 *stamp)
 {
-#if defined(PG_INSTR_CLOCK) && defined(CLOCK_MONOTONIC)
-    struct timespec now;
-    uint64 seconds;
-    uint64 nanos;
+#if defined(QI_STAGE_SYSTEM_CLOCK) && defined(CLOCK_MONOTONIC)
+	struct timespec now;
+	uint64		seconds;
+	uint64		nanos;
 
-    *stamp = 0;
-    if (PG_INSTR_CLOCK != CLOCK_MONOTONIC
+	*stamp = 0;
+	if (QI_STAGE_SYSTEM_CLOCK != CLOCK_MONOTONIC
 #ifdef CLOCK_MONOTONIC_RAW
-        && PG_INSTR_CLOCK != CLOCK_MONOTONIC_RAW
+		&& QI_STAGE_SYSTEM_CLOCK != CLOCK_MONOTONIC_RAW
 #endif
-        )
-        return false;
-    if (clock_gettime(PG_INSTR_CLOCK, &now) != 0 || now.tv_sec < 0 ||
-        now.tv_nsec < 0 || now.tv_nsec >= 1000000000L)
-        return false;
-    seconds = (uint64) now.tv_sec;
-    nanos = (uint64) now.tv_nsec;
-    if (seconds > (PG_INT64_MAX - nanos) / UINT64CONST(1000000000))
-        return false;
-    *stamp = seconds * UINT64CONST(1000000000) + nanos;
-    return *stamp != 0;
+		)
+		return false;
+	if (clock_gettime(QI_STAGE_SYSTEM_CLOCK, &now) != 0 || now.tv_sec < 0 ||
+		now.tv_nsec < 0 || now.tv_nsec >= 1000000000L)
+		return false;
+	seconds = (uint64) now.tv_sec;
+	nanos = (uint64) now.tv_nsec;
+	if (seconds > (PG_INT64_MAX - nanos) / UINT64CONST(1000000000))
+		return false;
+	*stamp = seconds * UINT64CONST(1000000000) + nanos;
+	return *stamp != 0;
 #else
-    *stamp = 0;
-    return false;
+	*stamp = 0;
+	return false;
 #endif
 }
 

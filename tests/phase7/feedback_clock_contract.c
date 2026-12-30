@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Link the actual feedback, clock, budget and calibration code. Only the
- * external clock reads and inactive PostgreSQL timeout state are substituted.
+ * external clock reads and fixed PostgreSQL timing/timeout state are
+ * substituted.
  */
 #include "postgres.h"
 
@@ -11,6 +12,7 @@
 #include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "pg_qi/qi_stage_timing.h"
+#include "portability/instr_time.h"
 #include "utils/timeout.h"
 #include "utils/timestamp.h"
 
@@ -19,8 +21,17 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define SECOND UINT64CONST(1000000000)
+
+#ifdef PG_INSTR_SYSTEM_CLOCK
+/* Standalone PostgreSQL 19 instrumentation state for linked stage code. */
+uint64		ticks_per_ns_scaled = 0;
+uint64		max_ticks_no_overflow = 0;
+bool		timing_initialized = true;
+bool		timing_tsc_enabled = false;
+#endif
 
 static struct timespec clock_value;
 static bool clock_missing;
@@ -244,6 +255,16 @@ check_clock_source(void)
 	set_clock(10 * SECOND + 99);
 	require(qi_stage_clock_try_ns(&actual) && actual == 10 * SECOND + 99,
 			"valid sample has exact nanosecond value");
+#ifdef PG_INSTR_SYSTEM_CLOCK
+#if PG_INSTR_TSC_CLOCK
+	/* The checked system clock must be independent of optional TSC use. */
+	timing_tsc_enabled = true;
+	require(qi_stage_clock_try_ns(&actual) && actual == 10 * SECOND + 99,
+			"checked clock stays on system time when TSC is selected");
+	timing_tsc_enabled = false;
+	puts("PG19 checked clock independent of TSC PASS");
+#endif
+#endif
 	clock_missing = true;
 	require(!qi_stage_clock_try_ns(&actual) && actual == 0, "missing clock read");
 	set_clock(0);

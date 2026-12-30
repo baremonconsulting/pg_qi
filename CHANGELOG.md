@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Preserve completion-feedback history across reversible calibration expiry
   and refuse after invalid monotonic evidence. Verify checked clock reads,
   cooldown boundaries, budget regressions and reset with injected clocks.
+- Use PostgreSQL 19's renamed system-clock selector for checked routing
+  intervals and exercise its independence from optional TSC instrumentation.
 
 ## [0.1.0-beta.1] - 2026-12-03
 

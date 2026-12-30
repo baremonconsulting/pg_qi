@@ -807,7 +807,11 @@ vetoes an untracked eligible context, including when old suppressed entries
 occupy every slot.
 
 The routing budget and completion feedback use checked samples from the
-local PostgreSQL monotonic timebase. An invalid or regressed budget sample
+local monotonic POSIX system-clock source selected by PostgreSQL. PostgreSQL
+19 exposes that source separately from the optional TSC instrumentation
+clock. The checked sampler uses the system clock regardless of that
+instrumentation setting. The two sources' absolute timestamps are never
+combined. An invalid or regressed budget sample
 exhausts the affected attempt's allowance. Feedback compares its samples with the
 budget and previous valid feedback samples. An unavailable or inconsistent
 feedback time latches a backend-local `slow_clock_invalid` veto until an
