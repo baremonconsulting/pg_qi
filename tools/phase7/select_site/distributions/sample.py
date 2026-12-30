@@ -35,6 +35,8 @@ AXES = ("native_startup_cost", "native_total_cost", "native_rows", "provider_row
         "provider_workers", "fetch_rows", "delivery", "invocation", "proposal_ns", "native_structure",
         "provider_structure", "runtime_identity", "output_formats", "provider_execution_class")
 CATEGORICAL = (14, 15, 17, 18, 19, 20, 21)
+COLLECTION_PRE_SCAN = {"binding", "transport", "semantics", "plan", "resource", "resource_recent", "provider_budget", "deadline"}
+COLLECTION_COMPLETION = {"resource_completion", "time_completion"}
 
 
 def subject(table, value, bind=False):
@@ -218,6 +220,27 @@ def applicable(sample, calibration):
             "matches_window": not outside, "matches_except_runtime_identity": not (outside.keys() - {"runtime_identity"})}
 
 
+def collection_refusal(sample):
+    """Classify a documented native outcome without accepting a broken receipt."""
+    receipt, applicability = sample["receipt"], sample["applicability"]
+    if receipt.get("engine") != "postgresql":
+        return None
+    if sample["witness"].startswith("not_observed;"):
+        if receipt.get("reason") == "uncalibrated" and not applicability and "sequence" not in receipt:
+            return "no_carrier"
+        return None
+    if not receipt.get("sequence", "").isdigit() or int(receipt["sequence"]) < 1:
+        return None
+    reason, scans = receipt.get("reason"), receipt.get("provider_scans")
+    if reason in COLLECTION_PRE_SCAN and scans == "0":
+        return "pre_scan_refusal"
+    if (reason in COLLECTION_COMPLETION and scans in ("0", "1") and applicability
+            and all(receipt.get(gate) == "pass" for gate in ("eligible", "safe", "beneficial"))
+            and receipt.get("profile") == "measurement-fixture"):
+        return "completion_refusal"
+    return None
+
+
 def violations(pair, expected, seal, mode):
     errors = []
     outcomes = []
@@ -242,12 +265,16 @@ def violations(pair, expected, seal, mode):
     selected = receipt.get("engine") == "duckdb"
     if mode in ("fitted", "collecting"):
         if not selected:
-            if receipt.get("engine") != "postgresql" or not receipt.get("reason"):
-                errors.append("missing or unknown engine after a requested delegation")
-            else:
-                # A cooperative budget/resource refusal can be a genuine
-                # collection outcome. It is not a successful provider timing.
+            if mode == "collecting":
+                refusal = collection_refusal(routed)
+                if refusal:
+                    outcomes.append(refusal)
+                else:
+                    errors.append("missing or unexpected collecting refusal receipt")
+            elif receipt.get("engine") == "postgresql" and receipt.get("reason"):
                 outcomes.append("native_refusal")
+            else:
+                errors.append("missing or unknown engine after a requested delegation")
         elif not (axes and receipt.get("reason") == "selected" and receipt.get("provider_scans") == "1"
                   and all(receipt.get(gate) == "pass" for gate in ("eligible", "safe", "beneficial"))
                   and receipt.get("delivery") == "materialized"):
@@ -268,10 +295,11 @@ def violations(pair, expected, seal, mode):
                     receipt.get("beneficial"), receipt.get("profile")) != (
                     "stats_unconfident", "0", "pass", "pass", "unknown", "none") or "sequence" not in receipt:
                 errors.append("nominally matching unbound data lacked the confidence refusal")
-    if selected and axes:
+    if (selected or receipt.get("provider_scans") == "1") and axes:
         resource = axes["axes"]
         if (resource["memory_bytes"] > MAX_ADDRESS_SPACE or resource["spill_bytes"] > MAX_SPILL
-                or routed["after"]["VmPeak"] > MAX_ADDRESS_SPACE or routed["io_delta"]["wchar"] > MAX_SPILL):
+                or routed["after"]["VmPeak"] > MAX_ADDRESS_SPACE
+                or (selected and routed["io_delta"]["wchar"] > MAX_SPILL)):
             errors.append("observed or declared resource bound exceeded")
     for lane in (native, routed):
         try:
