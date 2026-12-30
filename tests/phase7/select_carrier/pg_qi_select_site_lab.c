@@ -85,6 +85,11 @@ static bool double_fault;
 static bool fail_release;
 static bool release_fault_seen;
 static bool fail_candidate_cleanup;
+static int budget_delay_ms;
+static int budget_pre_vote_ms;
+static bool budget_delay_seen;
+static char *budget_delay_seen_guc;
+static bool short_budget_window;
 static bool cleanup_fault_pending;
 static bool cleanup_fault_seen;
 static bool require_pushdown;
@@ -107,6 +112,7 @@ static bool stale_operation;
 static bool stale_function;
 static bool function_enabled;
 static bool alternate_provider_enabled;
+static bool alternate_budget_unavailable;
 static bool alternate_values_enabled;
 static bool alternate_no_result_binary;
 static bool alternate_stream_without_resume;
@@ -263,6 +269,13 @@ check_start(QueryDesc *desc, int flags)
         previous_start(desc, flags);
     else
         standard_ExecutorStart(desc, flags);
+    if (reserved && predicted && desc->dest == None_Receiver &&
+        budget_delay_ms > 0 && !budget_delay_seen)
+    {
+        /* Slow the real provider's first initialized scan, never the native rerun. */
+        budget_delay_seen = true;
+        pg_usleep((long) budget_delay_ms * 1000L);
+    }
 }
 
 static void
@@ -385,6 +398,7 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     }
     reserved = true;
     predicted = false;
+    budget_delay_seen = false;
     active_lease = lease;
     active_lease->cleanup.func = check_lease_context;
     active_lease->cleanup.arg = active_lease;
@@ -427,6 +441,8 @@ observe(void *lease, const QiSelectCandidate *candidate, const QiBenefitWorkload
             QI_STATS_CONFIDENCE_UNKNOWN : QI_STATS_CONFIDENCE_PROVEN),
         .runtime_identity = runtime_changed ? 2 : 1,
     };
+    if (budget_pre_vote_ms > 0)
+        pg_usleep((long) budget_pre_vote_ms * 1000L);
     return true;
 }
 
@@ -563,8 +579,9 @@ alternate_ordered_values(const Plan *plan, AlternateCursor *data)
 static QiSelectProvider alternate_provider;
 
 static void *
-alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
-                QiSelectVote vote, void *argument, QiSelectProviderReceipt *receipt)
+alternate_adopt_budget(const QiSelectRequest *request, const QiSelectResources *grant,
+                       const QiSelectBudget *budget, QiSelectVote vote, void *argument,
+                       QiSelectProviderReceipt *receipt)
 {
     const Plan *plan = request->executor->plannedstmt->planTree;
     const QiSelectColumn column = {INT4OID, -1, InvalidOid};
@@ -586,6 +603,11 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     if (request->query == NULL && (request->context & QI_SELECT_NESTED))
         nested_native_plan_seen = true;
     receipt->refusal = QI_SELECT_REFUSAL_PLAN;
+    if (budget != NULL && budget->expired(budget->argument))
+    {
+        receipt->refusal = QI_SELECT_REFUSAL_TIME;
+        return NULL;
+    }
     if (!alternate_values_enabled || request->executor->tupDesc->natts != 1 ||
         TupleDescAttr(request->executor->tupDesc, 0)->atttypid != INT4OID)
         return NULL;
@@ -672,6 +694,12 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     }
     if (alternate_vote_fault != ALTERNATE_VOTE_UNAPPROVED && !vote(offered, argument))
         return NULL;
+    if (budget != NULL && budget->expired(budget->argument))
+    {
+        receipt->plan_token = plan;
+        receipt->refusal = QI_SELECT_REFUSAL_TIME_COMPLETION;
+        return NULL;
+    }
     cursor = palloc(sizeof(*cursor));
     *cursor = data;
     receipt->plan_token = plan;
@@ -680,6 +708,13 @@ alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
     if (request->query == NULL && (request->context & QI_SELECT_NESTED))
         nested_native_selected = true;
     return cursor;
+}
+
+static void *
+alternate_adopt(const QiSelectRequest *request, const QiSelectResources *grant,
+                QiSelectVote vote, void *argument, QiSelectProviderReceipt *receipt)
+{
+    return alternate_adopt_budget(request, grant, NULL, vote, argument, receipt);
 }
 
 static bool
@@ -830,6 +865,19 @@ assign_uncalibrated_cost(bool value, void *extra)
 }
 
 static void
+assign_short_budget_window(bool value, void *extra)
+{
+    /* A synthetic, independently controlled window for real PG timeout tests. */
+    QiBenefitLatencyBounds bounds = value ?
+        (QiBenefitLatencyBounds) {500000000ULL, 700000000ULL, 0, 200000000ULL} :
+        (QiBenefitLatencyBounds) {2100000000ULL, 6500000000ULL, 0, 1600000000ULL};
+
+    fixture_windows[0].intervals.first_row = bounds;
+    fixture_windows[0].intervals.completion = bounds;
+    fixture_windows[0].intervals.partial = bounds;
+}
+
+static void
 assign_stale_build(bool value, void *extra)
 {
     calibration.provider_build = value ? "unmatched-build-for-test" : LAB_PROVIDER_BUILD;
@@ -882,6 +930,25 @@ static QiSelectProvider alternate_provider = {
         .attests_native_plan = true,
         .rewind = alternate_rewind,
 };
+
+static QiSelectBudgetProvider alternate_budget_provider = {
+    .version = QI_SELECT_BUDGET_PROVIDER_VERSION,
+    .size = sizeof(QiSelectBudgetProvider),
+    .provider = &alternate_provider,
+    .adopt = alternate_adopt_budget,
+};
+
+static void
+assign_alternate_budget_unavailable(bool unavailable, void *extra)
+{
+    alternate_budget_provider.adopt = unavailable ? NULL : alternate_adopt_budget;
+}
+
+static const char *
+show_budget_delay_seen(void)
+{
+    return budget_delay_seen ? "on" : "off";
+}
 
 static QiBenefitWindow
 fixture_window(const char *name, unsigned int load, QiBenefitLatencyBounds bounds)
@@ -946,6 +1013,7 @@ _PG_init(void)
     };
     TimestampTz now = GetCurrentTimestamp();
     void **providers = find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);
+    void **budget_providers = find_rendezvous_variable(QI_SELECT_BUDGET_PROVIDERS_SLOT);
     void **operations = find_rendezvous_variable(PGDUCKDB_LOCAL_OPERATOR_SLOT);
 
     fixture_windows[0] = fixture_window("fixture-idle", 1,
@@ -981,6 +1049,8 @@ _PG_init(void)
     alternate_provider.next_provider = duckdb_provider;
     future_provider.next_provider = &alternate_provider;
     *providers = &future_provider;
+    alternate_budget_provider.next_provider = *budget_providers;
+    *budget_providers = &alternate_budget_provider;
     DefineCustomBoolVariable("qi_select_test.fail_scan", NULL, NULL, &fail_scan,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.cancel_scan", NULL, NULL, &cancel_scan,
@@ -1001,6 +1071,18 @@ _PG_init(void)
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.fail_candidate_cleanup", NULL, NULL, &fail_candidate_cleanup,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.budget_delay_ms", NULL, NULL, &budget_delay_ms,
+                            0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.budget_pre_vote_ms", NULL, NULL, &budget_pre_vote_ms,
+                            0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomBoolVariable("qi_select_test.short_budget_window", NULL, NULL,
+                             &short_budget_window, false, PGC_SUSET, 0, NULL,
+                             assign_short_budget_window, NULL);
+    DefineCustomStringVariable("qi_select_test.budget_delay_seen", NULL, NULL, &budget_delay_seen_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_budget_delay_seen);
+    DefineCustomBoolVariable("qi_select_test.alternate_budget_unavailable", NULL, NULL,
+                             &alternate_budget_unavailable, false, PGC_SUSET, 0, NULL,
+                             assign_alternate_budget_unavailable, NULL);
     DefineCustomBoolVariable("qi_select_test.fail_run", NULL, NULL, &fail_run,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.double_fault", NULL, NULL, &double_fault,

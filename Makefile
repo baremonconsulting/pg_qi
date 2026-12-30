@@ -18,7 +18,7 @@ OBJS = src/pg_qi.o src/qi_context.o src/qi_decision.o \
 
 QI_SELECT_ROUTE_OBJS = src/qi_select_route.o src/qi_select_route_decision.o \
                        src/qi_select_route_provider.o src/qi_select_route_site.o \
-                       src/qi_select_route_receipt.o src/qi_pgss_context.o
+                       src/qi_select_route_budget.o src/qi_select_route_receipt.o src/qi_pgss_context.o
 
 DATA = sql/pg_qi--0.0.1.sql
 

@@ -7,6 +7,7 @@
 
 #include "fmgr.h"
 #include "pg_qi/qi_pgss_context.h"
+#include "pg_qi/qi_select_route_budget_internal.h"
 #include "utils/guc.h"
 #include "utils/varlena.h"
 
@@ -60,6 +61,8 @@ static shmem_startup_hook_type previous_startup;
 static ExplainOneQuery_hook_type provider_explain;
 static emit_log_hook_type provider_log;
 static const QiSelectProvider *reference_provider;
+static const QiSelectBudgetProvider *reference_budget;
+static const void *reference_budget_adopt;
 static const QiSelectCalibration *reference_site;
 
 static const char *
@@ -97,6 +100,7 @@ capture_inner_hooks(bool has_site)
 	Dl_info		provider_image;
 	const void *base;
 	const QiSelectProvider *provider = *find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);
+	const QiSelectBudgetProvider *budget;
 
 	/*
 	 * The pinned provider also owns ProcessUtility through its DDL
@@ -136,6 +140,12 @@ capture_inner_hooks(bool has_site)
 		elog(DEBUG1, "pg_qi monitor refused: provider registry identity");
 		return false;
 	}
+	budget = qi_select_budget_provider(provider);
+	if (budget == NULL || !same_image((const void *) budget->adopt, base))
+	{
+		elog(DEBUG1, "pg_qi monitor refused: provider budget identity");
+		return false;
+	}
 	if (has_site)
 	{
 		Dl_info		site_image;
@@ -159,6 +169,8 @@ capture_inner_hooks(bool has_site)
 		return false;
 
 	reference_provider = provider;
+	reference_budget = budget;
+	reference_budget_adopt = (const void *) budget->adopt;
 	provider_explain = ExplainOneQuery_hook;
 	provider_log = emit_log_hook;
 	return true;
@@ -363,10 +375,18 @@ qi_pgss_profile(void)
 bool
 qi_pgss_provider_matches(const QiSelectProvider *provider)
 {
+#if defined(__linux__) && defined(__ELF__) && !defined(EXEC_BACKEND) && PG_VERSION_NUM == 180007
+	const QiSelectBudgetProvider *budget;
+#endif
+
 	if (!pgss_requested)
 		return true;
 #if defined(__linux__) && defined(__ELF__) && !defined(EXEC_BACKEND) && PG_VERSION_NUM == 180007
-	return qi_pgss_verified(qi_pgss_profile()) && provider == reference_provider;
+	budget = qi_select_budget_registration(provider);
+
+	return qi_pgss_verified(qi_pgss_profile()) && provider == reference_provider &&
+		budget != NULL && budget == reference_budget &&
+		(const void *) budget->adopt == reference_budget_adopt;
 #else
 	return false;
 #endif

@@ -22,6 +22,5 @@ extern bool qi_select_measure_workload(QiSelectProposal *proposal,
 extern bool qi_select_recent_capacity_failure(const QiSelectExecution *execution,
                                               const QiSelectCandidate *candidate) QI_SELECT_ROUTE_PRIVATE;
 extern void qi_select_note_capacity_failure(const QiSelectExecution *execution) QI_SELECT_ROUTE_PRIVATE;
-extern bool qi_select_materialization_has_time(const QiBenefitWindow *profile) QI_SELECT_ROUTE_PRIVATE;
 
 #endif /* PG_QI_QI_SELECT_ROUTE_SITE_INTERNAL_H */

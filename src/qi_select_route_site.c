@@ -15,7 +15,6 @@
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "portability/instr_time.h"
 #include "utils/lsyscache.h"
-#include "utils/timeout.h"
 #include "utils/timestamp.h"
 
 typedef struct QiSelectCapacityFailure
@@ -406,31 +405,6 @@ qi_select_measure_workload(QiSelectProposal *proposal, const QiSelectCandidate *
     workload->limits_verified = true;
     execution->workload_measured = true;
     return true;
-}
-
-bool
-qi_select_materialization_has_time(const QiBenefitWindow *profile)
-{
-    TimestampTz deadline = get_timeout_active(STATEMENT_TIMEOUT) ?
-        get_timeout_finish_time(STATEMENT_TIMEOUT) : DT_NOEND;
-    TimestampTz now;
-    uint64 available_ns;
-    const QiBenefitLatencyBounds *bounds = &profile->intervals.completion;
-
-#if PG_VERSION_NUM >= 170000
-    if (get_timeout_active(TRANSACTION_TIMEOUT))
-        deadline = Min(deadline, get_timeout_finish_time(TRANSACTION_TIMEOUT));
-#endif
-    if (TIMESTAMP_IS_NOEND(deadline))
-        return true;
-    now = GetCurrentTimestamp();
-    if (deadline <= now)
-        return false;
-
-    /* Hold time for a provider attempt and the native run on refusal. */
-    available_ns = (uint64) (deadline - now) * 1000;
-    return bounds->duckdb_high_ns <= available_ns &&
-        bounds->postgres_high_ns <= available_ns - bounds->duckdb_high_ns;
 }
 
 bool
