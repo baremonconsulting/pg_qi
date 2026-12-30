@@ -869,7 +869,7 @@ assign_short_budget_window(bool value, void *extra)
 {
     /* A synthetic, independently controlled window for real PG timeout tests. */
     QiBenefitLatencyBounds bounds = value ?
-        (QiBenefitLatencyBounds) {500000000ULL, 700000000ULL, 0, 200000000ULL} :
+        (QiBenefitLatencyBounds) {1800000000ULL, 2400000000ULL, 0, 1000000000ULL} :
         (QiBenefitLatencyBounds) {2100000000ULL, 6500000000ULL, 0, 1600000000ULL};
 
     fixture_windows[0].intervals.first_row = bounds;

@@ -24,13 +24,14 @@ DECISION_REASONS = set("""
     transport binding semantics plan resource resource_recent benefit
     profile_unknown profile_ambiguous stats_unconfident unfavourable
     within_margin margin_unvalidated limits_unverified input_invalid
-    arithmetic_overflow deadline resource_completion source_data
+    arithmetic_overflow deadline provider_budget budget_contract
+    resource_completion source_data time_completion
     provider_contract not_observed plan_unknown spill_estimate_unknown
     spill_resources_unverified
 """.split())
 UNOBSERVED_REASONS = {"explain", "executor", "side_effects", "downstream",
                       "uncalibrated", "capture", "provider"}
-FALLBACK_REASONS = {"resource_completion", "source_data"}
+FALLBACK_REASONS = {"resource_completion", "source_data", "time_completion"}
 RECEIPT_FIELDS = set("""
     sequence engine eligible safe beneficial provider_scans reason delivery
     proposals invocation protocol provider plan profile

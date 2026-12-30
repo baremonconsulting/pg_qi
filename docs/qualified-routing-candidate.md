@@ -14,7 +14,7 @@ candidate-level qualification gates.
 ## Supported stack
 
 The target stack for qualification uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,
-pg_duckdb 1.2.3 with the pinned 48-patch provider series and the official DuckDB 2.0.1 library. The earlier
+pg_duckdb 1.2.3 with the pinned 49-patch provider series and the official DuckDB 2.0.1 library. The earlier
 qualification results apply to the build with pg_duckdb 1.2.2. The integration candidate requires its own
 qualification evidence and build-bound calibration. The reference environment is Ubuntu 24.04 with GCC 13
 and Clang 18. The build manifest records the exact revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
