@@ -1,0 +1,68 @@
+name: Provider compatibility canary
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-compatibility-canary
+  cancel-in-progress: false
+
+jobs:
+  compatibility:
+    name: Upstream ${{ matrix.channel }} provider compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [release, main]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            bison flex ccache clang-18 cmake ninja-build libcurl4-openssl-dev libicu-dev liblz4-dev \
+            libreadline-dev libssl-dev libzstd-dev pkg-config ripgrep zlib1g-dev
+      - name: Exercise upstream stock and downstream compatibility
+        timeout-minutes: 100
+        run: |
+          python3 -m tools.phase7.provider_canary \
+            --channel "${{ matrix.channel }}" --output "$RUNNER_TEMP/provider-canary"
+      - name: Summarise compatibility evidence
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ['RUNNER_TEMP']) / 'provider-canary/evidence/report.json'
+          if not path.is_file():
+              print('## Provider compatibility: INCOMPLETE\n\nNo canary stage report was produced.')
+              raise SystemExit(1)
+          report = json.loads(path.read_text())
+          target = report.get('upstream', {})
+          print(f"## {report['channel']} compatibility: {report.get('status', 'INCOMPLETE')}")
+          print(f"Ref: `{target.get('ref', 'unavailable')}`, source: `{target.get('sha', 'unavailable')}`\n")
+          print('| Stage | Outcome |\n| --- | --- |')
+          for name, result in report['stages'].items():
+              status = 'INCOMPLETE' if result['status'] == 'RUNNING' else result['status']
+              print(f"| {name} | {status} |")
+          conflict = report['stages']['patch_application'].get('first_failed_patch')
+          if conflict:
+              print(f"\nFirst failed patch: `{conflict['name']}`")
+          print('\nThis is stock and synthetic functional compatibility evidence. Measured qualification is separate.')
+          PY
+      - name: Retain compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: provider-canary-${{ matrix.channel }}-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/provider-canary/evidence/

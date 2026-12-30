@@ -66,6 +66,54 @@ run for public timing claims. The stock-provider negative control remains
 part of ordinary compatibility CI.
 [Qualified beta workflow](../.github/workflows/qualified-beta.yml) · [Gate verifier](../scripts/beta/evidence.py) · [Reproduce the qualification](public-beta.md)
 
+## Upstream provider compatibility canary
+
+The [Provider compatibility canary](../.github/workflows/provider-compatibility-canary.yml)
+runs every Monday at 03:17 UTC and by manual dispatch, with independent release
+and main jobs bounded to 120 minutes each. The 100-minute probe step leaves
+time to retain the stage report and diagnostics after an interruption. It resolves a stable release tag
+(numeric major/minor/patch, peeling an annotated tag) or the current main SHA,
+then freezes that reference and the DuckDB submodule commit. The
+[patch inventory](../providers/pg_duckdb/patch-inventory.md) explains the
+current downstream series and the first general-purpose patch.
+
+Each job uses a new, private PostgreSQL 18.7 installation and a production
+pg_qi build. PostgreSQL and the provider use Clang 18. Stock and patched provider
+builds have separate installation prefixes. The canary records installed and running binary hashes, verifies
+stock native fallback, applies the downstream patches in order and checks
+the copied provider interface. Successfully patched builds also exercise the
+SELECT carrier, provider, qualified synthetic fixtures and PGSS hook suites.
+The first failed patch, its diagnostic log and the successfully applied prefix
+are retained. Stock testing continues after a patch conflict, and the overall
+job fails. Patched build and functional stages require successful application.
+
+From a clean committed source checkout on Linux x86_64, with the build
+dependencies and Clang 18 installed, use new short private output directories:
+
+```sh
+python3 -m tools.phase7.provider_canary --channel release --output /tmp/qi-canary-release-new
+python3 -m tools.phase7.provider_canary --channel main --output /tmp/qi-canary-main-new
+```
+
+Add `--expected-upstream-sha` with the full audited commit to detect movement
+of a reference between review and execution. For an explicit comparison of
+the separate general-purpose patch, add `--verify-upstream-ready`. This runs
+the same upstream error regression on both stock variants and compares its
+output. Optional `--sanitizer address` instruments PostgreSQL, pg_qi,
+the provider and DuckDB; `--sanitizer undefined` instruments PostgreSQL,
+pg_qi and the provider, with the engine's uninstrumented binary scope recorded.
+Use separate new output directories for instrumented runs. Sanitizer runs may
+require a longer build window and additional disk space. The address-sanitized
+PGSS probe exercises native no-site accounting; the separate qualified suite
+retains its synthetic positive and negative controls.
+
+The `evidence/report.json` report lists source and tree identities, every patch
+checksum and application outcome, per-stage status, installed hashes,
+instrumentation scope and checksums of the retained evidence. Scheduled job
+artefacts also include the raw diagnostics. The canary records
+`measured_qualification=NOT_RUN`. The existing required compatibility and
+measured qualification checks govern merging and accepting a new pin.
+
 ## Non-interference gates
 
 Identical, isolated `off` and `shadow` sessions exercise ordered rows,

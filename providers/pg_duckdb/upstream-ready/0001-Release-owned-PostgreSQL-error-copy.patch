@@ -1,0 +1,64 @@
+From 9f845bd0cc24fbd12a85ac5bffdc26f2d08d5c7f Mon Sep 17 00:00:00 2001
+From: "Baremon s.r.o" <baremonconsulting@gmail.com>
+Date: Wed, 30 Dec 2026 05:40:31 +0000
+Subject: [PATCH] Release owned PostgreSQL error copies in the DuckDB bridge
+
+The guards pass a CopyErrorData result after restoring the PostgreSQL error state and before throwing the copied DuckDB exception. Own the copy while constructing the exception so the fields are released during both normal and exceptional C++ unwinding. Preserve the existing SQLSTATE, message, detail and hint transport.
+---
+ include/pgduckdb/pg/error_data.hpp |  3 ++-
+ src/pg/error_data.cpp              | 15 +++++++++------
+ 2 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/include/pgduckdb/pg/error_data.hpp b/include/pgduckdb/pg/error_data.hpp
+index 96811b1..99dbf28 100644
+--- a/include/pgduckdb/pg/error_data.hpp
++++ b/include/pgduckdb/pg/error_data.hpp
+@@ -22,7 +22,8 @@ struct ErrorFields {
+ };
+ 
+ /*
+- * Throws a Postgres error as a DuckDB exception. The exception carries the SQLSTATE, detail and hint of the error,
++ * Consumes an owned, non-NULL CopyErrorData result on the Postgres main thread and throws it as a DuckDB exception.
++ * The exception carries the SQLSTATE, detail and hint of the error,
+  * so that they can be reported again when the exception is turned back into a Postgres error (see GetErrorFields).
+  * The detail that only goes to the server log (errdetail_log) is not kept, so that it can't end up at the client.
+  */
+diff --git a/src/pg/error_data.cpp b/src/pg/error_data.cpp
+index cd23670..b6fd341 100644
+--- a/src/pg/error_data.cpp
++++ b/src/pg/error_data.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "pgduckdb/pg/error_data.hpp"
+ 
++#include <memory>
++
+ extern "C" {
+ #include "postgres.h"
+ }
+@@ -20,15 +22,16 @@ static const char *const HINT_INFO_KEY = "pg_hint";
+ 
+ void
+ ThrowAsDuckdbException(const char *source_name, ErrorData *error_data) {
++	std::unique_ptr<ErrorData, decltype(&FreeErrorData)> owned_error(error_data, &FreeErrorData);
+ 	duckdb::unordered_map<duckdb::string, duckdb::string> extra_info;
+-	extra_info[SQLSTATE_INFO_KEY] = unpack_sql_state(error_data->sqlerrcode);
+-	if (error_data->detail) {
+-		extra_info[DETAIL_INFO_KEY] = error_data->detail;
++	extra_info[SQLSTATE_INFO_KEY] = unpack_sql_state(owned_error->sqlerrcode);
++	if (owned_error->detail) {
++		extra_info[DETAIL_INFO_KEY] = owned_error->detail;
+ 	}
+-	if (error_data->hint) {
+-		extra_info[HINT_INFO_KEY] = error_data->hint;
++	if (owned_error->hint) {
++		extra_info[HINT_INFO_KEY] = owned_error->hint;
+ 	}
+-	auto message = duckdb::StringUtil::Format("(PGDuckDB/%s) %s", source_name, error_data->message);
++	auto message = duckdb::StringUtil::Format("(PGDuckDB/%s) %s", source_name, owned_error->message);
+ 	throw duckdb::Exception(extra_info, duckdb::ExceptionType::EXECUTOR, message);
+ }
+ 
+-- 
+2.34.1
+
