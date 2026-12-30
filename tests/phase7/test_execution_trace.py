@@ -170,6 +170,17 @@ class ExecutionTraceTest(unittest.TestCase):
                 self.assertEqual(event(trace, "receipt.reason")["args"]["code"], reason)
                 self.assertFalse(event(trace, "provider_ns")["args"]["observed"])
 
+    def test_completion_feedback_refusal_requires_prescan_veto(self):
+        for before, after in (("provider_scans=0", "provider_scans=1"),
+                              ("beneficial=veto", "beneficial=pass"),
+                              ("plan=1234", "plan=0"),
+                              ("profile=synthetic-window", "profile=none"),
+                              ("proposals=1", "proposals=0")):
+            with self.subTest(field=before):
+                document = capture("slow_recent")
+                change_value(document, "qualified_evidence", before, after)
+                self.assert_incomplete(document, "qualified_evidence.invalid")
+
     def test_cancelled_execution_does_not_claim_selection(self):
         trace = build_trace(capture("cancelled"))
         self.assertEqual(trace["otherData"]["status"], "complete")

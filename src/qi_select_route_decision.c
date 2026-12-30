@@ -443,6 +443,8 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     int nest_level = GetCurrentTransactionNestLevel();
     bool completion_refusal;
 
+    /* A prior approved zero-scan refusal may leave a recovery trial pending. */
+    qi_select_feedback_finish(execution, false);
     execution->provider = provider;
     execution->plan_token = NULL;
     execution->plan_fingerprint = 0;
@@ -452,7 +454,6 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     execution->eligible = false;
     execution->safe = false;
     execution->benefit = QI_GATE_NOT_EVALUATED;
-    execution->feedback.active = false;
     execution->feedback_veto = false;
     execution->receipt = (QiSelectProviderReceipt) {0};
     execution->calibration = site;

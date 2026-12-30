@@ -14,11 +14,11 @@
 
 PG_MODULE_MAGIC;
 
-void _PG_init(void);
+void		_PG_init(void);
 
 static ExecutorRun_hook_type previous_run;
-static int routed_delay_ms;
-static int native_delay_ms;
+static int	routed_delay_ms;
+static int	native_delay_ms;
 
 static void
 delay_run(int milliseconds)
@@ -57,7 +57,7 @@ slow_run(QueryDesc *desc, ScanDirection direction, uint64 count, bool once)
 	{
 		bool		routed = desc->planstate != NULL && IsA(desc->planstate, CustomScanState) &&
 			strcmp(((CustomScanState *) desc->planstate)->methods->CustomName, "pg_qi SELECT") == 0;
-		int		milliseconds = routed ? routed_delay_ms : native_delay_ms;
+		int			milliseconds = routed ? routed_delay_ms : native_delay_ms;
 
 		if (milliseconds > 0)
 			delay_run(milliseconds);

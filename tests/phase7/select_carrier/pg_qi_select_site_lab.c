@@ -402,7 +402,7 @@ check_run(QueryDesc *desc, ScanDirection direction, uint64 count, bool once)
     bool client_full = desc->operation == CMD_SELECT && receiver != NULL &&
         (receiver->mydest == DestRemote || receiver->mydest == DestRemoteExecute) &&
         count == 0 && ScanDirectionIsForward(direction);
-    bool routed = reserved && predicted && desc->planstate != NULL && IsA(desc->planstate, CustomScanState) &&
+    bool routed = reserved && desc->planstate != NULL && IsA(desc->planstate, CustomScanState) &&
         strcmp(((CustomScanState *) desc->planstate)->methods->CustomName, "pg_qi SELECT") == 0;
 
     if (fail_native_run && !reserved && desc->operation == CMD_SELECT)

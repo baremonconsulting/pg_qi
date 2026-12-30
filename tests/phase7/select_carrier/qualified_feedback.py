@@ -4,12 +4,13 @@
 import argparse
 import hashlib
 import json
+import struct
 import time
 from pathlib import Path
 
-from protocol import assert_error, connect, one_value, query, send, sql
+from protocol import assert_error, checked, connect, data_rows, message, one_value, query, send, sql
 from qualified_budget import configure, fields, result_messages
-from qualified_protocol import expect_failure, receipt
+from qualified_protocol import SUBJECT as PORTAL_SUBJECT, bind_named, execute_named, expect_failure, receipt
 
 
 SUBJECT = "SELECT count(*) FROM cap_left"
@@ -59,8 +60,8 @@ class Evidence:
         if expected is not None:
             assert replies == expected, (label, replies, expected)
         if engine is not None:
-            assert (row["receipt"]["engine"], row["receipt"]["reason"],
-                    int(row["receipt"]["provider_scans"])) == (engine, reason, scans), row
+            assert (row["receipt"]["engine"], int(row["receipt"]["provider_scans"])) == (engine, scans), row
+            assert reason is None or row["receipt"]["reason"] == reason, row
             if reason in ("selected", "time_completion"):
                 assert all(row["receipt"][gate] == "pass" for gate in ("eligible", "safe", "beneficial")), row
             if reason == "selected":
@@ -128,6 +129,34 @@ def functional(socket, record):
         query(wire, "RESET qi_select_test.native_success_ms")
         query(wire, "SET pg_qi.routing_mode=qualified")
 
+        # A separate partially read portal holds the site's capacity. It has
+        # no completed-run sample, and the full native capacity refusals do not count.
+        with connect(socket, timeout=30) as holder:
+            configure(holder)
+            query(holder, "SET qi_select_test.shared_capacity=on")
+            query(wire, "SET qi_select_test.shared_capacity=on")
+            query(holder, "BEGIN READ ONLY")
+            parse = message(b"P", b"overlap\0" + PORTAL_SUBJECT + b"\0" + struct.pack("!HII", 2, 20, 1700))
+            replies = checked(send(holder, parse, bind_named(b"feedback-held"),
+                                   execute_named(b"feedback-held", 1), message(b"S")), b"T")
+            assert data_rows(replies) and any(kind == b"s" for kind, _ in replies)
+            assert fields(receipt(holder))["engine"] == "duckdb"
+            for i in range(2):
+                record.read(wire, f"capacity-refusal-{i}", SUBJECT, expected,
+                            "postgresql", "capacity", 0)
+            query(holder, "COMMIT")
+        query(wire, "RESET qi_select_test.shared_capacity")
+        selected(record, wire, "after-capacity", expected)
+
+        # Slower private work inside the accepted budget is distinct from a
+        # completed overrun. Both actual provider runs remain selected.
+        query(wire, "SET qi_select_test.budget_delay_ms=300")
+        for i in range(2):
+            row = selected(record, wire, f"sub-budget-slow-provider-{i}", expected)
+            assert int(row["stage"]["provider_ns"]) >= 300_000_000
+            assert int(row["stage"]["run_ns"]) < BOUND_NS
+        query(wire, "RESET qi_select_test.budget_delay_ms")
+
         # A pre-output cooperative budget refusal is not a slow success.
         query(wire, f"SET qi_select_test.budget_delay_ms={DELAY_MS}")
         for i in range(2):
@@ -143,6 +172,10 @@ def functional(socket, record):
             assert_error(send(wire, sql(SUBJECT)), b"XX001")
             expect_failure(wire, b"XX001")
         query(wire, "RESET qi_select_test.fail_run")
+        query(wire, "SET qi_select_test.cancel_scan=on")
+        assert_error(send(wire, sql(SUBJECT)), b"57014")
+        expect_failure(wire, b"57014")
+        query(wire, "RESET qi_select_test.cancel_scan")
         selected(record, wire, "after-failed-runs", expected)
 
         # The second slow success works without the opt-in stage observer.
@@ -160,15 +193,18 @@ def functional(socket, record):
         assert identity(second["receipt"]) == identity(blocked["receipt"])
         delay(wire, 0)
 
-        selected(record, wire, "unrelated-plan", other, subject=OTHER)
+        unrelated = selected(record, wire, "unrelated-plan", other, subject=OTHER)
+        assert identity(unrelated["receipt"]) != identity(second["receipt"])
         query(wire, "SET qi_select_test.short_budget_window=on")
-        selected(record, wire, "unrelated-window-evidence", expected)
+        changed = selected(record, wire, "unrelated-window-evidence", expected)
+        assert identity(changed["receipt"]) == identity(second["receipt"])
         query(wire, "RESET qi_select_test.short_budget_window")
         refused(record, wire, "original-window-still-suppressed", expected)
         with connect(socket, timeout=30) as second_backend:
             configure(second_backend)
             selected(record, second_backend, "other-backend-initial", expected)
-            selected(record, second_backend, "other-backend-reused", expected)
+            reused = selected(record, second_backend, "other-backend-reused", expected)
+            assert identity(reused["receipt"]) == identity(second["receipt"])
         refused(record, wire, "original-backend-still-suppressed", expected)
 
         sleep_until(triggered + COOLDOWN_SECONDS + 0.2)
@@ -176,7 +212,21 @@ def functional(socket, record):
         probe_at = time.monotonic()
         refused(record, wire, "single-probe-does-not-reopen", expected)
         sleep_until(probe_at + COOLDOWN_SECONDS + 0.2)
-        selected(record, wire, "healthy-probe-2", expected)
+        query(wire, f"SET qi_select_test.budget_delay_ms={DELAY_MS}")
+        failed = record.read(wire, "failed-recovery-probe", SUBJECT, expected,
+                             "postgresql", "time_completion", 1)[1]
+        probe_at = time.monotonic()
+        assert identity(failed["receipt"]) == identity(second["receipt"])
+        query(wire, "RESET qi_select_test.budget_delay_ms")
+        # A provider may initialise a new instance after a refused materialization.
+        selected(record, wire, "recovery-other-warm", other, subject=OTHER)
+        refused(record, wire, "failed-probe-still-suppressed", expected)
+        sleep_until(probe_at + COOLDOWN_SECONDS + 0.2)
+        selected(record, wire, "healthy-probe-after-failure-1", expected)
+        probe_at = time.monotonic()
+        refused(record, wire, "failed-probe-cleared-credit", expected)
+        sleep_until(probe_at + COOLDOWN_SECONDS + 0.2)
+        selected(record, wire, "healthy-probe-after-failure-2", expected)
         selected(record, wire, "ordinary-selection-restored", expected)
 
 
@@ -218,6 +268,36 @@ def extended(socket, record):
         refused(record, wire, "table-saturated", expected[16], reason="slow_state_full", subject=subjects[16])
         sleep_until(first_strike + 62)
         selected(record, wire, "expired-strike-reclaimed", expected[16], subject=subjects[16])
+
+    # This separate synthetic provider legitimately declines after an approved
+    # vote without initializing scans. The subsequent provider search must not
+    # discard the recovery trial's terminal cooldown or credit.
+    with connect(socket, timeout=30) as wire:
+        configure(wire, "off")
+        subject = "SELECT 7"
+        expected, _ = record.read(wire, "alternate-native", subject)
+        configure(wire)
+        query(wire, "SET qi_select_test.alternate_provider=on")
+        query(wire, "SET qi_select_test.alternate_values=on")
+        record.read(wire, "alternate-warm", subject, expected, "test_engine", "selected", 0)
+        delay(wire, DELAY_MS)
+        for i in range(2):
+            record.read(wire, f"alternate-slow-{i}", subject, expected, "test_engine", "selected", 0, slow=True)
+        triggered = time.monotonic()
+        refused(record, wire, "alternate-suppressed", expected, subject=subject)
+        delay(wire, 0)
+        sleep_until(triggered + COOLDOWN_SECONDS + 0.2)
+        query(wire, "SET qi_select_test.alternate_post_vote_refusal_ms=800")
+        probe_start = time.monotonic()
+        declined = record.read(wire, "alternate-nonterminal-probe", subject, expected, "postgresql", None, 0)[1]
+        probe_end = time.monotonic()
+        assert one_value(wire, "SHOW qi_select_test.alternate_post_vote_refusal_seen") == b"on"
+        assert int(declined["receipt"]["proposals"]) > 1, declined
+        query(wire, "RESET qi_select_test.alternate_post_vote_refusal_ms")
+        sleep_until(probe_start + COOLDOWN_SECONDS + 0.2)
+        refused(record, wire, "alternate-renews-after-refusal", expected, subject=subject)
+        sleep_until(probe_end + COOLDOWN_SECONDS + 0.2)
+        record.read(wire, "alternate-next-probe", subject, expected, "test_engine", "selected", 0)
 
 
 def main():

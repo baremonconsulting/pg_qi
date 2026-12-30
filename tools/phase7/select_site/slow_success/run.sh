@@ -21,6 +21,19 @@ mkdir -m 700 -- "$output"
 output=$(realpath "$output")
 [[ "$output" != "$base"/* ]]
 export PYTHONPATH="$base:$QI_SRC:$QI_SRC/tests/phase7/select_carrier:$QI_SRC/tools/phase7/select_site/distributions"
+source_root=$(git -C "$lab" rev-parse --show-toplevel)
+revision=$(git -C "$source_root" rev-parse HEAD)
+tree=$(git -C "$source_root" rev-parse 'HEAD^{tree}')
+[[ $(realpath "$QI_SRC") == "$source_root" ]]
+test -z "$(git -C "$source_root" status --porcelain --untracked-files=normal)"
+build=$(dirname "$PREFIX")
+test "$(cat "$build/build.exit")" = 0
+grep -Fx "pg_qi_revision=$revision" "$build/manifest.txt" >"$output/source-identity.txt"
+grep -E "^pg_qi $revision " "$base/revisions.txt" >>"$output/source-identity.txt"
+printf 'tree=%s\n' "$tree" >>"$output/source-identity.txt"
+(cd "$source_root" && sha256sum --strict -c "$build/sources.sha256") >"$output/source-manifest-verified.txt"
+(cd "$build" && sha256sum --strict -c install.sha256) >"$output/install-verified.txt"
+cp "$build/manifest.txt" "$output/build-manifest.txt"
 (cd "$base" && sha256sum --strict -c prepared-seal.sha256) >"$output/base-seal-verified.txt"
 sha256sum --strict -c "$base/prepared-binaries.sha256" "$base/confirmation-binaries.sha256" >"$output/base-binaries-verified.txt"
 python3 - "$base" <<'PY' >"$output/base-confirmation-verified.json"

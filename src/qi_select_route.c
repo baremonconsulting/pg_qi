@@ -452,12 +452,19 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
 
         execution->exhausted = true;
         execution->report_run = false;
-        qi_select_feedback_finish(execution, false);
         /* As on success, the client's receipt also covers a nested run of an executor the client started. */
         qi_select_note_failure(execution->top_level_run || execution->client_started, failure_sqlstate, "run",
                                reason, provider);
         /* The trace can fail, so the provider cursor and the lease are released before it. */
-        qi_select_release(execution);
+        PG_TRY();
+        {
+            qi_select_release(execution);
+        }
+        PG_FINALLY();
+        {
+            qi_select_feedback_finish(execution, false);
+        }
+        PG_END_TRY();
         qi_select_trace_failure(execution->top_level_run, failure_sqlstate, "run", reason, provider, committed);
         return;
     }

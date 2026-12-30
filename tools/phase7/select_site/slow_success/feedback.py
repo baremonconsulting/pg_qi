@@ -73,6 +73,8 @@ class Experiment:
             "affinity": self.affinity, "cooldown_seconds": COOLDOWN,
             "delay_formula": "ceil(max(fitted native high, fitted provider high) in ms)+250",
             "scope": "test-hook perturbation, never a calibration observation",
+            "source_identity": (directory / "source-identity.txt").read_text(),
+            "protocol": "complete simple Query or custom Bind with portal Describe before Execute",
         }, indent=2) + "\n")
         self.stream = (directory / "requests.jsonl").open("x")
         self.rows = []
@@ -93,12 +95,18 @@ class Experiment:
         row = {"cohort": cohort, "lane": lane, "label": label, "form": form,
                "qualified": qualified, "routed_delay_ms": delay if slow else 0,
                "native_delay_ms": delay if native_slow else 0, "first_row_ms": first_ms,
-               "completion_ms": completion_ms, "receipt": receipt, "stages": stages,
+               "completion_ms": completion_ms, "receipt": receipt if qualified else None, "stages": stages,
                "budget": budget, "messages": messages,
                "result_sha256": hashlib.sha256(json.dumps(messages).encode()).hexdigest(),
                "errors": [body.hex() for kind, body in replies if kind == b"E"],
                "seal": one_value(wire, "SHOW qi_select_test.data_seal").decode(),
                "capacity": one_value(wire, "SHOW qi_select_test.capacity").decode()}
+        if not qualified:
+            row["engine"] = "postgresql"
+            row["decision"] = "routing_off"
+            row["previous_receipt_diagnostic"] = witness
+        else:
+            row["engine"] = receipt.get("engine")
         self.rows.append(row)
         self.stream.write(json.dumps(row, sort_keys=True) + "\n")
         self.stream.flush()
@@ -127,7 +135,11 @@ class Experiment:
             else:
                 assert receipt["beneficial"] == "veto", row
         elif qualified:
-            assert receipt.get("engine") == "postgresql" and int(receipt.get("provider_scans", 0)) == 0, row
+            assert receipt.get("engine") == "postgresql", row
+            if witness.startswith("not_observed;"):
+                assert stages["receipt_sequence"] == "0" and "sequence" not in receipt, row
+            else:
+                assert stages["receipt_sequence"] == receipt.get("sequence") and receipt.get("provider_scans") == "0", row
         else:
             assert stages["receipt_sequence"] == "0" and stages["provider_ns"] == "na", row
         if native_slow:
@@ -174,7 +186,9 @@ class Experiment:
                 blocked = read(f"suppressed-{i}", "slow_recent", slow=True)
                 if lane == "routed":
                     assert key(first["receipt"]) == key(second["receipt"]) == key(blocked["receipt"]), blocked
-            read("other-form", other_form="bind" if form == "literal" else "literal")
+            alternate = read("other-form", other_form="bind" if form == "literal" else "literal")
+            if lane == "routed":
+                assert key(alternate["receipt"]) != key(second["receipt"]), alternate
             read("suppressed-after-other", "slow_recent")
             self.mixed_cooldown(wire, form, lane, "first-cooldown", triggered)
             read("healthy-probe-1")
@@ -197,7 +211,8 @@ class Experiment:
                 right = routed[label]
                 assert left["messages"] == right["messages"], (left, right)
                 pairs.append({"label": label, "native_ms": left["completion_ms"],
-                              "routed_ms": right["completion_ms"], "reason": right["receipt"].get("reason")})
+                              "routed_ms": right["completion_ms"], "actual_engine": right["engine"],
+                              "reason": right["receipt"].get("reason") if right["qualified"] else "routing_off"})
             categories = {
                 "slow_success": [pair for pair in pairs if pair["label"].startswith("slow-")],
                 "suppression": [pair for pair in pairs if "suppressed" in pair["label"]],

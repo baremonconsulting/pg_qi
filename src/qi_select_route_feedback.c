@@ -65,15 +65,13 @@ same_profile(const QiBenefitWindow *a, const QiBenefitWindow *b)
 		a->confidence_ppm == b->confidence_ppm &&
 		same_bounds(&x->first_row, &y->first_row) &&
 		same_bounds(&x->completion, &y->completion) &&
-		same_bounds(&x->partial, &y->partial) &&
 		x->absolute_margin_ns == y->absolute_margin_ns &&
-		x->margin_ppm == y->margin_ppm && x->calibrated == y->calibrated &&
-		x->stats_confident == y->stats_confident &&
-		x->limits_verified == y->limits_verified && x->has_partial == y->has_partial &&
+		x->margin_ppm == y->margin_ppm && x->has_partial == y->has_partial &&
 		a->margin_confidence_ppm == b->margin_confidence_ppm &&
 		same_holdout(&a->first_row_margin, &b->first_row_margin) &&
 		same_holdout(&a->completion_margin, &b->completion_margin) &&
-		same_holdout(&a->partial_margin, &b->partial_margin);
+		(!x->has_partial || (same_bounds(&x->partial, &y->partial) &&
+							 same_holdout(&a->partial_margin, &b->partial_margin)));
 }
 
 static bool
@@ -149,6 +147,7 @@ qi_select_feedback_check(QiSelectExecution *execution, const QiSelectRequest *re
 						 const QiSelectCandidate *candidate, const QiBenefitWindow *profile)
 {
 	QiSelectFeedbackObservation *observation = &execution->feedback;
+	QiSelectFeedbackKey *key = &observation->key;
 	const uint64 *axis = execution->workload.axis;
 	QiSelectFeedbackEntry *entry;
 	QiSelectFeedbackEntry *available;
@@ -161,25 +160,23 @@ qi_select_feedback_check(QiSelectExecution *execution, const QiSelectRequest *re
 		return NULL;
 
 	/* The provider and calibration have just passed exact build checks. */
-	observation->key = (QiSelectFeedbackKey) {
-		.provider = execution->provider,
-		.calibration = execution->calibration,
-		.window = profile,
-		.valid_from = execution->calibration->valid_from,
-		.expires_at = execution->calibration->expires_at,
-		.profile = *profile,
-		.plan_fingerprint = candidate->plan_fingerprint,
-		.native_structure = axis[QI_BENEFIT_NATIVE_STRUCTURE],
-		.provider_structure = axis[QI_BENEFIT_PROVIDER_STRUCTURE],
-		.runtime_identity = axis[QI_BENEFIT_RUNTIME_IDENTITY],
-		.execution_class = axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS],
-		.role = request->role,
-		.session_role = request->session_role,
-		.context = request->context,
-		.isolation_level = request->isolation_level,
-		.invocation = request->invocation,
-		.monitor_profile = execution->monitor_profile,
-	};
+	key->provider = execution->provider;
+	key->calibration = execution->calibration;
+	key->window = profile;
+	key->valid_from = execution->calibration->valid_from;
+	key->expires_at = execution->calibration->expires_at;
+	key->profile = *profile;
+	key->plan_fingerprint = candidate->plan_fingerprint;
+	key->native_structure = axis[QI_BENEFIT_NATIVE_STRUCTURE];
+	key->provider_structure = axis[QI_BENEFIT_PROVIDER_STRUCTURE];
+	key->runtime_identity = axis[QI_BENEFIT_RUNTIME_IDENTITY];
+	key->execution_class = axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS];
+	key->role = request->role;
+	key->session_role = request->session_role;
+	key->context = request->context;
+	key->isolation_level = request->isolation_level;
+	key->invocation = request->invocation;
+	key->monitor_profile = execution->monitor_profile;
 	observation->generation = feedback_generation;
 	now = qi_stage_clock_ns();
 	entry = find_entry(&observation->key, now, &available);
@@ -218,7 +215,11 @@ qi_select_feedback_admitted(QiSelectExecution *execution)
 			Assert(entry->suppressed && entry->probes < QI_FEEDBACK_MAX_PROBES);
 			entry->probes++;
 			entry->retry_from_ns = now;
-			/* A refusal, error or incomplete execution must not provide credit. */
+
+			/*
+			 * A refusal, error or incomplete execution must not provide
+			 * credit.
+			 */
 			observation->prior_healthy = entry->healthy;
 			entry->healthy = 0;
 		}
@@ -251,13 +252,19 @@ qi_select_feedback_finish(QiSelectExecution *execution, bool complete)
 		return;
 	elapsed = now - execution->budget_started_ns;
 	high = observation->key.profile.intervals.completion.duckdb_high_ns;
+	if (!observation->probe && (!complete || elapsed <= high))
+		return;
 	entry = find_entry(&observation->key, now, &available);
 	if (observation->probe)
 	{
 		if (entry != NULL && entry->suppressed)
 		{
 			entry->retry_from_ns = now;
-			/* Require headroom and two consecutive healthy, fully checked probes. */
+
+			/*
+			 * Require headroom and two consecutive healthy, fully checked
+			 * probes.
+			 */
 			if (complete && elapsed <= high - high / 10)
 			{
 				entry->healthy = observation->prior_healthy + 1;
@@ -267,16 +274,15 @@ qi_select_feedback_finish(QiSelectExecution *execution, bool complete)
 		}
 		return;
 	}
-	if (!complete || elapsed <= high)
-		return;
 	if (entry == NULL)
 	{
 		if (available != NULL)
-			*available = (QiSelectFeedbackEntry) {
-				.key = observation->key,
-				.first_slow_ns = now,
-				.used = true,
-			};
+		{
+			MemSet(available, 0, sizeof(*available));
+			available->key = observation->key;
+			available->first_slow_ns = now;
+			available->used = true;
+		}
 	}
 	else if (!entry->suppressed)
 	{

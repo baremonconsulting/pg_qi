@@ -778,7 +778,7 @@ the exact checked provider, calibration and matched window evidence, runtime
 and plan identities, execution class, roles, monitor and request context.
 Two completed overruns within sixty seconds suppress that key for thirty
 seconds. A single healthy observation does not erase the first strike.
-The expiry permits a single trial subject to the same independently validated
+After the cooldown, a single trial remains subject to the same independently validated
 region and all ordinary eligibility, resource and budget checks. Two
 consecutive completed trials within ninety percent of the fitted upper bound
 restore ordinary eligibility for that context. Each trial consumes one of

@@ -33,6 +33,7 @@ DECISION_REASONS = set("""
 UNOBSERVED_REASONS = {"explain", "executor", "side_effects", "downstream",
                       "uncalibrated", "capture", "provider"}
 FALLBACK_REASONS = {"resource_completion", "source_data", "time_completion"}
+FEEDBACK_REASONS = {"slow_recent", "slow_requalification", "slow_state_full"}
 RECEIPT_FIELDS = set("""
     sequence engine eligible safe beneficial provider_scans reason delivery
     proposals invocation protocol provider plan profile
@@ -164,9 +165,9 @@ def read_receipt(raw):
     if set(values) - {"workload"} != RECEIPT_FIELDS:
         raise ValueError("invalid decision receipt")
     uint(values["sequence"], 1)
-    uint(values["plan"])
+    plan = uint(values["plan"])
     proposals = uint(values["proposals"])
-    uint(values["provider_scans"])
+    scans = uint(values["provider_scans"])
     if "workload" in values:
         for axis in values["workload"].split(","):
             uint(axis)
@@ -177,6 +178,11 @@ def read_receipt(raw):
     known(values["protocol"], {"text", "binary", "mixed"})
     reason = known(values["reason"], DECISION_REASONS)
     delivery = known(values["delivery"], {"native", "streaming", "materialized"})
+    if reason in FEEDBACK_REASONS and (scans != 0 or not proposals or not plan or
+            values["provider"] == "none" or values["profile"] == "none" or
+            (values["eligible"], values["safe"], values["beneficial"], delivery) !=
+            ("pass", "pass", "veto", "native")):
+        raise ValueError("completion feedback veto lacks a pre-scan decision")
     if reason == "selected" or reason in FALLBACK_REASONS:
         if not proposals or values["provider"] == "none" or any(values[gate] != "pass" for gate in GATES):
             raise ValueError("provider execution lacks an approved decision")
