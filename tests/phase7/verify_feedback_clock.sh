@@ -19,6 +19,7 @@ ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -Wno-unused-parameter -
 printf 'postgres_version=%s\n' "$("$config" --version)"
 sha256sum "$repo/src/qi_stage_timing.c" "$repo/src/qi_select_route_budget.c" \
     "$repo/src/qi_select_route_feedback.c" "$repo/src/qi_select_route_site.c" \
-    "$repo/tests/phase7/feedback_clock_contract.c" "$work/feedback-clock-contract"
+    "$repo/tests/phase7/feedback_clock_contract.c" "$repo/tests/phase7/verify_feedback_clock.sh" \
+    "$work/feedback-clock-contract"
 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1 "$work/feedback-clock-contract"

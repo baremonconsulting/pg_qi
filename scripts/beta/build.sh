@@ -56,7 +56,8 @@ esac
     find .github/scripts deps providers scripts/beta src sql tests/phase7/select_carrier tests/phase7/pgss_probe tools/phase7/select_site \
         -type f ! -name '*.o' ! -name '*.bc' ! -name '*.so' ! -path '*/__pycache__/*' -print0 |
         LC_ALL=C sort -z | xargs -0 sha256sum
-    sha256sum Makefile pg_qi.control
+    sha256sum Makefile pg_qi.control tests/phase7/feedback_clock_contract.c \
+        tests/phase7/verify_feedback_clock.sh
 ) >"$output/sources.sha256"
 
 bash "$root/.github/scripts/ci-build-postgresql-source.sh" 18 "$sanitizer" >"$output/logs/postgres.log" 2>&1
