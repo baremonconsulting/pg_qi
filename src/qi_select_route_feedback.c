@@ -7,7 +7,6 @@
 
 #include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_stage_timing.h"
-#include "utils/timestamp.h"
 
 #define QI_FEEDBACK_SLOTS 16
 #define QI_FEEDBACK_STRIKE_NS UINT64CONST(60000000000)
@@ -28,6 +27,8 @@ typedef struct QiSelectFeedbackEntry
 
 static QiSelectFeedbackEntry feedback_entries[QI_FEEDBACK_SLOTS];
 static uint64 feedback_generation;
+static uint64 feedback_last_ns;
+static bool feedback_clock_invalid;
 
 static bool
 same_bounds(const QiBenefitLatencyBounds *a, const QiBenefitLatencyBounds *b)
@@ -97,22 +98,22 @@ elapsed_at_least(uint64 now, uint64 from, uint64 interval)
 	return now >= from && now - from >= interval;
 }
 
-/* Reclaim aged strikes and expired calibrations, never a live suppression. */
+/*
+ * A reversible wall-clock expiry must not erase a strike or suppression.
+ * Only monotonic strike age, completed recovery or a deliberate reset may
+ * retire feedback history. Calibration validity is a separate routing gate.
+ */
 static QiSelectFeedbackEntry *
 find_entry(const QiSelectFeedbackKey *key, uint64 now,
 		   QiSelectFeedbackEntry **available)
 {
-	TimestampTz wall = GetCurrentTimestamp();
-
 	*available = NULL;
 	for (unsigned int i = 0; i < lengthof(feedback_entries); i++)
 	{
 		QiSelectFeedbackEntry *entry = &feedback_entries[i];
 
-		if (entry->used && (wall >= entry->key.expires_at ||
-							(!entry->suppressed &&
-							 elapsed_at_least(now, entry->first_slow_ns,
-											  QI_FEEDBACK_STRIKE_NS))))
+		if (entry->used && !entry->suppressed &&
+			elapsed_at_least(now, entry->first_slow_ns, QI_FEEDBACK_STRIKE_NS))
 			entry->used = false;
 		if (!entry->used)
 		{
@@ -139,6 +140,28 @@ in_scope(const QiSelectRequest *request, const QiSelectCandidate *candidate)
 		(request->invocation == QI_SELECT_INVOKE_SIMPLE ||
 		 request->invocation == QI_SELECT_INVOKE_CUSTOM_BIND) &&
 		dest != NULL && (dest->mydest == DestRemote || dest->mydest == DestRemoteExecute);
+}
+
+/*
+ * The monotonic timebase is shared by every feedback key in this backend.
+ * Once a sample cannot be trusted, suppress in-scope delegation until an
+ * explicit identity reset rather than deriving recovery from broken time.
+ */
+static bool
+feedback_sample(QiSelectExecution *execution, uint64 *now)
+{
+	if (feedback_clock_invalid)
+		return false;
+	if (!execution->budget_started || execution->budget_started_ns == 0 ||
+		!qi_stage_clock_try_ns(now) || *now < feedback_last_ns ||
+		*now < execution->budget_started_ns ||
+		*now - execution->budget_started_ns < execution->budget_elapsed_ns)
+	{
+		feedback_clock_invalid = true;
+		return false;
+	}
+	feedback_last_ns = *now;
+	return true;
 }
 
 /* Called only after the existing model, semantic and runtime proofs pass. */
@@ -178,7 +201,10 @@ qi_select_feedback_check(QiSelectExecution *execution, const QiSelectRequest *re
 	key->invocation = request->invocation;
 	key->monitor_profile = execution->monitor_profile;
 	observation->generation = feedback_generation;
-	now = qi_stage_clock_ns();
+	if (!feedback_sample(execution, &now))
+		return "slow_clock_invalid";
+	/* Preserve this pre-vote sample in the shared preparation budget. */
+	execution->budget_elapsed_ns = now - execution->budget_started_ns;
 	entry = find_entry(&observation->key, now, &available);
 	if (entry == NULL && available == NULL)
 		return "slow_state_full";
@@ -195,36 +221,48 @@ qi_select_feedback_check(QiSelectExecution *execution, const QiSelectRequest *re
 }
 
 /* An attempted recovery needs the existing budget as well as all other gates. */
-void
+const char *
 qi_select_feedback_admitted(QiSelectExecution *execution)
 {
 	QiSelectFeedbackObservation *observation = &execution->feedback;
+	uint64		now;
 
-	if (!observation->candidate || observation->generation != feedback_generation)
-		return;
+	if (!observation->candidate)
+		return NULL;
+	if (observation->generation != feedback_generation ||
+		!feedback_sample(execution, &now))
+		return "slow_clock_invalid";
+	/* The final sample cannot extend the already admitted allowance. */
+	execution->budget_elapsed_ns = now - execution->budget_started_ns;
+	if (execution->budget_elapsed_ns >= execution->budget_limit_ns)
+	{
+		execution->budget_expired = true;
+		execution->budget_terminal = true;
+		return "provider_budget";
+	}
 	if (observation->probe)
 	{
-		uint64		now = qi_stage_clock_ns();
 		QiSelectFeedbackEntry *available;
 		QiSelectFeedbackEntry *entry = find_entry(&observation->key, now, &available);
 
-		if (entry == NULL)
-			observation->probe = false;
-		else
+		if (entry == NULL || !entry->suppressed)
 		{
-			Assert(entry->suppressed && entry->probes < QI_FEEDBACK_MAX_PROBES);
-			entry->probes++;
-			entry->retry_from_ns = now;
-
-			/*
-			 * A refusal, error or incomplete execution must not provide
-			 * credit.
-			 */
-			observation->prior_healthy = entry->healthy;
-			entry->healthy = 0;
+			feedback_clock_invalid = true;
+			return "slow_clock_invalid";
 		}
+		if (entry->probes >= QI_FEEDBACK_MAX_PROBES)
+			return "slow_requalification";
+		if (!elapsed_at_least(now, entry->retry_from_ns, QI_FEEDBACK_COOLDOWN_NS))
+			return "slow_recent";
+		entry->probes++;
+		entry->retry_from_ns = now;
+
+		/* A refusal, error or incomplete execution supplies no credit. */
+		observation->prior_healthy = entry->healthy;
+		entry->healthy = 0;
 	}
 	observation->active = true;
+	return NULL;
 }
 
 /*
@@ -245,10 +283,8 @@ qi_select_feedback_finish(QiSelectExecution *execution, bool complete)
 	if (!observation->active)
 		return;
 	observation->active = false;
-	if (observation->generation != feedback_generation || !execution->budget_started)
-		return;
-	now = qi_stage_clock_ns();
-	if (now < execution->budget_started_ns)
+	if (observation->generation != feedback_generation ||
+		!feedback_sample(execution, &now))
 		return;
 	elapsed = now - execution->budget_started_ns;
 	high = observation->key.profile.intervals.completion.duckdb_high_ns;
@@ -295,5 +331,7 @@ void
 qi_select_feedback_reset(void)
 {
 	MemSet(feedback_entries, 0, sizeof(feedback_entries));
+	feedback_last_ns = 0;
+	feedback_clock_invalid = false;
 	feedback_generation++;
 }

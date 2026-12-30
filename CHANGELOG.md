@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   calibrated backend-local context, with bounded cooldown and recovery
   attempts, pre-scan native refusal and independent fitted-site evidence.
   [Completion feedback](docs/production-decision-contract.md#completion-feedback)
+- Preserve completion-feedback history across reversible calibration expiry
+  and refuse after invalid monotonic evidence. Verify checked clock reads,
+  cooldown boundaries, budget regressions and reset with injected clocks.
 
 ## [0.1.0-beta.1] - 2026-12-03
 

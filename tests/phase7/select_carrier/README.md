@@ -113,3 +113,11 @@ diagnostics disabled as well. Set `QI_SELECT_FEEDBACK_EXTENDED=1` when running
 `check_qualified.sh` to exercise persistent slowness, bounded recovery trials
 and history saturation. The synthetic timing windows exercise the policy.
 Actual fitted-site latencies require independent measurement.
+
+`verify_feedback_clock.sh` links the production feedback, calibration, budget
+and monotonic sampler in a standalone sanitizer-checked executable. Injected
+clock reads exercise reversible wall-clock expiry, monotonic cooldown and
+strike boundaries, invalid readings at check/admission/completion, sticky
+budget exhaustion, exact identity changes and reset. The host clock stays
+untouched. Production routing CI and the installed-stack qualification both
+run this contract.

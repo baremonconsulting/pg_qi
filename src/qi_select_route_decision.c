@@ -391,6 +391,15 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
     {
         const char *feedback = qi_select_feedback_check(execution, request, candidate, profile);
 
+        if (feedback == NULL)
+        {
+            if (!qi_select_budget_admit(proposal, profile, candidate->delivery))
+            {
+                execution->benefit = QI_GATE_VETO;
+                return false;
+            }
+            feedback = qi_select_feedback_admitted(execution);
+        }
         if (feedback != NULL)
         {
             execution->reason = feedback;
@@ -399,12 +408,6 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
             execution->feedback_veto = true;
             return false;
         }
-        if (!qi_select_budget_admit(proposal, profile, candidate->delivery))
-        {
-            execution->benefit = QI_GATE_VETO;
-            return false;
-        }
-        qi_select_feedback_admitted(execution);
     }
     proposal->approved = decision.recommendation == QI_V2_WOULD_DELEGATE;
     if (proposal->approved)

@@ -12,7 +12,7 @@ extern const char *qi_select_feedback_check(QiSelectExecution *execution,
                                          const QiSelectRequest *request,
                                          const QiSelectCandidate *candidate,
                                          const QiBenefitWindow *profile) QI_SELECT_ROUTE_PRIVATE;
-extern void qi_select_feedback_admitted(QiSelectExecution *execution) QI_SELECT_ROUTE_PRIVATE;
+extern const char *qi_select_feedback_admitted(QiSelectExecution *execution) QI_SELECT_ROUTE_PRIVATE;
 extern void qi_select_feedback_finish(QiSelectExecution *execution,
                                        bool complete) QI_SELECT_ROUTE_PRIVATE;
 extern void qi_select_feedback_reset(void) QI_SELECT_ROUTE_PRIVATE;

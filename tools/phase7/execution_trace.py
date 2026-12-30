@@ -22,7 +22,7 @@ DECISION_REASONS = set("""
     selected context volatile provider capacity site_scope site_storage
     site_refusal calibration attestation capability descriptor plan_evidence
     transport binding semantics plan resource resource_recent benefit
-    slow_recent slow_requalification slow_state_full
+    slow_recent slow_requalification slow_state_full slow_clock_invalid
     profile_unknown profile_ambiguous stats_unconfident unfavourable
     within_margin margin_unvalidated limits_unverified input_invalid
     arithmetic_overflow deadline provider_budget budget_contract
@@ -33,7 +33,7 @@ DECISION_REASONS = set("""
 UNOBSERVED_REASONS = {"explain", "executor", "side_effects", "downstream",
                       "uncalibrated", "capture", "provider"}
 FALLBACK_REASONS = {"resource_completion", "source_data", "time_completion"}
-FEEDBACK_REASONS = {"slow_recent", "slow_requalification", "slow_state_full"}
+FEEDBACK_REASONS = {"slow_recent", "slow_requalification", "slow_state_full", "slow_clock_invalid"}
 RECEIPT_FIELDS = set("""
     sequence engine eligible safe beneficial provider_scans reason delivery
     proposals invocation protocol provider plan profile

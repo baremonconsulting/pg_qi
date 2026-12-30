@@ -66,7 +66,7 @@ class Evidence:
                 assert all(row["receipt"][gate] == "pass" for gate in ("eligible", "safe", "beneficial")), row
             if reason == "selected":
                 assert row["receipt"]["delivery"] == "materialized", row
-            if reason in ("slow_recent", "slow_requalification", "slow_state_full"):
+            if reason in ("slow_recent", "slow_requalification", "slow_state_full", "slow_clock_invalid"):
                 assert row["receipt"]["beneficial"] == "veto" and scans == 0, row
         if diagnostics:
             assert row["stage"]["sqlstate"] == "00000", row

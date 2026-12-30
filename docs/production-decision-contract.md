@@ -640,6 +640,9 @@ The `reason` of a decision record is one of:
   materialized region is within its completion-feedback cooldown, has
   exhausted its recovery trials, or would exceed the bounded backend-local
   feedback history, respectively. These vetoes precede provider scanning.
+- `slow_clock_invalid`: the completion-feedback timing observation is
+  unavailable, invalidated or inconsistent with a prior monotonic sample.
+  The route refuses before provider scanning.
 - `benefit`: the workload could not be measured.
 - `profile_unknown`, `profile_ambiguous`, `stats_unconfident`,
   `unfavourable`, `within_margin`, `margin_unvalidated`, `limits_unverified`,
@@ -690,8 +693,8 @@ registry, and `pg_qi` applies every gate to each candidate:
 - a benefit veto, or a `resource` or `resource_recent` veto, ends that
   provider's turn, and the next provider is asked;
 - a completion refusal (`resource_completion`, `source_data` or `time_completion`) or
-  completion-feedback veto (`slow_recent`, `slow_requalification` or
-  `slow_state_full`) or exhausted time budget ends the
+  completion-feedback veto (`slow_recent`, `slow_requalification`,
+  `slow_state_full` or `slow_clock_invalid`) or exhausted time budget ends the
   search, and the native plan runs;
 - any other refusal moves on to the next calibration or provider.
 
@@ -787,17 +790,36 @@ recovery credit. Successful receipt reporting precedes the final completion
 observation. If that reporting raises an error, the consumed attempt and
 cleared healthy credit remain, with the cooldown anchored to admission.
 If four trials fail to produce two consecutive healthy
-completions, the key stays suppressed until independent calibration evidence
-changes or the backend clears its local state. The original fitted bounds
-remain authoritative.
+completions, that key stays suppressed until the backend clears its local
+state. Independently changed calibration evidence establishes a distinct key
+subject to the existing eligibility and history limits. The original fitted
+bounds remain authoritative.
 
-Expired first strikes and expired calibrations release their entries. A full
-history vetoes an untracked eligible context while preserving live suppressed
-entries. The receipt names the inspected plan and the pre-scan veto, and the
-native plan runs under the existing preparation and deadline allowances.
-Identity-reset utilities clear the local history. A restart or another backend
-has its own history. Streaming, partial, scrollable, holdable, nested and
-other invocations remain governed by their existing routing contracts.
+First strikes age using elapsed monotonic time. The absolute calibration
+validity gate separately controls eligibility. A reversible wall-clock
+expiry leaves the local feedback history intact. Live suppressed and
+exhausted entries remain until completed recovery or an explicit backend
+identity reset. A distinct independently qualified build, seal or region
+uses a distinct key, subject to the same bounded history. A full history
+vetoes an untracked eligible context, including when old suppressed entries
+occupy every slot.
+
+The routing budget and completion feedback use checked samples from the
+local PostgreSQL monotonic timebase. An invalid or regressed budget sample
+exhausts the affected attempt's allowance. Feedback compares its samples with the
+budget and previous valid feedback samples. An unavailable or inconsistent
+feedback time latches a backend-local `slow_clock_invalid` veto until an
+explicit identity reset. An invalid completion gives no recovery credit.
+A veto precedes scanning on subsequent requests and retains the existing
+native SQL semantics. The checked sampler validates the clock read and its
+nanosecond representation. This policy assumes a functioning monotonic
+source on the qualified platform.
+
+The receipt names the inspected plan and the pre-scan veto, and the native
+plan runs under the existing preparation and deadline allowances. Identity-reset
+utilities clear the local history and timing latch. A restart or another
+backend has its own history. Streaming, partial, scrollable, holdable, nested
+and other invocations remain governed by their existing routing contracts.
 The observed duration is an empirical lower bound, which excludes client
 transport and later statement completion. The policy supplies a local
 operational veto. Independent qualification governs wider latency and benefit

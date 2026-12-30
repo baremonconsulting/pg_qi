@@ -38,7 +38,7 @@ def capture(reason="selected"):
         receipt.update(eligible="unknown", safe="unknown", beneficial="not_evaluated", profile="none")
     if reason == "profile_unknown":
         receipt.update(beneficial="unknown", profile="none")
-    if reason in {"slow_recent", "slow_requalification", "slow_state_full"}:
+    if reason in {"slow_recent", "slow_requalification", "slow_state_full", "slow_clock_invalid"}:
         receipt.update(beneficial="veto")
     if reason == "cancelled":
         timing.update(receipt_sequence="0", sqlstate="57014", delivery_ns="na", first_row_ns="na")
@@ -162,7 +162,7 @@ class ExecutionTraceTest(unittest.TestCase):
                 self.assertEqual(event(trace, "provider_ns")["dur"], 70)
 
     def test_completion_feedback_refusals_do_not_claim_provider_work(self):
-        for reason in ("slow_recent", "slow_requalification", "slow_state_full"):
+        for reason in ("slow_recent", "slow_requalification", "slow_state_full", "slow_clock_invalid"):
             with self.subTest(reason=reason):
                 trace = build_trace(capture(reason))
                 self.assertEqual(trace["otherData"]["status"], "complete")

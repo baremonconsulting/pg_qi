@@ -16,6 +16,7 @@ test ! -e "$output"
 mkdir -m 0700 "$output"
 output=$(realpath "$output")
 trap 'finish_select_suite "$?" "$pgbin" "$output"' EXIT
+PG_CONFIG="$config" bash "$site/../verify_feedback_clock.sh" | tee "$output/feedback-clock.txt"
 mkdir -m 0700 "$output/socket"
 cp "$site/pg_qi_select_site_lab.c" "$output/"
 
