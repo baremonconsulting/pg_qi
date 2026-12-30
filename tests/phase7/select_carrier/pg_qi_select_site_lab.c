@@ -28,6 +28,7 @@
 #include "port/atomics.h"
 #include "storage/ipc.h"
 #include "storage/lwlock.h"
+#include "storage/proc.h"
 #include "storage/shmem.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
@@ -87,6 +88,7 @@ static bool fail_release;
 static bool release_fault_seen;
 static bool fail_candidate_cleanup;
 static int budget_delay_ms;
+static int budget_cleanup_delay_ms;
 static int budget_pre_vote_ms;
 static int budget_between_proposals_ms;
 static bool budget_between_proposals_seen;
@@ -98,6 +100,12 @@ static uint64 budget_reserve_calls;
 static char *budget_reserve_calls_guc;
 static bool budget_delay_seen;
 static char *budget_delay_seen_guc;
+static bool budget_delay_interrupt_seen;
+static char *budget_delay_interrupt_seen_guc;
+static bool budget_cleanup_interrupt_seen;
+static char *budget_cleanup_interrupt_seen_guc;
+static bool budget_cleanup_started_without_interrupt;
+static char *budget_cleanup_started_without_interrupt_guc;
 static bool short_budget_window;
 static bool cleanup_fault_pending;
 static bool cleanup_fault_seen;
@@ -284,6 +292,39 @@ raise_read_error(void)
                     err_generic_string(PG_DIAG_TABLE_NAME, "comparison_heap")));
 }
 
+static bool
+test_interrupt_pending(void)
+{
+#if PG_VERSION_NUM >= 170000
+    if (TransactionTimeoutPending && TransactionTimeout > 0)
+        return true;
+#endif
+    return QueryCancelPending || ProcDiePending || ClientConnectionLost;
+}
+
+/* A signal can end pg_usleep early even before a query cancel is pending. */
+static bool
+wait_for_test_delay(int milliseconds)
+{
+    instr_time started;
+    instr_time elapsed;
+    uint64 total_us = (uint64) milliseconds * 1000;
+    uint64 spent_us;
+
+    INSTR_TIME_SET_CURRENT(started);
+    for (;;)
+    {
+        if (test_interrupt_pending())
+            return true;
+        INSTR_TIME_SET_CURRENT(elapsed);
+        INSTR_TIME_SUBTRACT(elapsed, started);
+        spent_us = INSTR_TIME_GET_MICROSEC(elapsed);
+        if (spent_us >= total_us)
+            return false;
+        pg_usleep((long) Min(total_us - spent_us, UINT64CONST(20000)));
+    }
+}
+
 static void
 check_start(QueryDesc *desc, int flags)
 {
@@ -306,7 +347,7 @@ check_start(QueryDesc *desc, int flags)
     {
         /* Slow the real provider's first initialized scan, never the native rerun. */
         budget_delay_seen = true;
-        pg_usleep((long) budget_delay_ms * 1000L);
+        budget_delay_interrupt_seen = wait_for_test_delay(budget_delay_ms);
     }
 }
 
@@ -323,6 +364,11 @@ check_end(QueryDesc *desc)
     {
         cleanup_fault_pending = false;
         cleanup_fault_seen = true;
+        if (budget_cleanup_delay_ms > 0)
+        {
+            budget_cleanup_started_without_interrupt = !test_interrupt_pending();
+            budget_cleanup_interrupt_seen = wait_for_test_delay(budget_cleanup_delay_ms);
+        }
         ereport(ERROR, (errcode(ERRCODE_INDEX_CORRUPTED), errmsg("injected scan cleanup error")));
     }
 }
@@ -432,6 +478,9 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     reserved = true;
     predicted = false;
     budget_delay_seen = false;
+    budget_delay_interrupt_seen = false;
+    budget_cleanup_interrupt_seen = false;
+    budget_cleanup_started_without_interrupt = false;
     active_lease = lease;
     active_lease->cleanup.func = check_lease_context;
     active_lease->cleanup.arg = active_lease;
@@ -1004,6 +1053,24 @@ show_budget_delay_seen(void)
 }
 
 static const char *
+show_budget_delay_interrupt_seen(void)
+{
+    return budget_delay_interrupt_seen ? "on" : "off";
+}
+
+static const char *
+show_budget_cleanup_interrupt_seen(void)
+{
+    return budget_cleanup_interrupt_seen ? "on" : "off";
+}
+
+static const char *
+show_budget_cleanup_started_without_interrupt(void)
+{
+    return budget_cleanup_started_without_interrupt ? "on" : "off";
+}
+
+static const char *
 show_budget_between_proposals_seen(void)
 {
     return budget_between_proposals_seen ? "on" : "off";
@@ -1167,6 +1234,8 @@ _PG_init(void)
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_delay_ms", NULL, NULL, &budget_delay_ms,
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.budget_cleanup_delay_ms", NULL, NULL, &budget_cleanup_delay_ms,
+                            0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_pre_vote_ms", NULL, NULL, &budget_pre_vote_ms,
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_between_proposals_ms", NULL, NULL,
@@ -1186,6 +1255,15 @@ _PG_init(void)
                              assign_short_budget_window, NULL);
     DefineCustomStringVariable("qi_select_test.budget_delay_seen", NULL, NULL, &budget_delay_seen_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_budget_delay_seen);
+    DefineCustomStringVariable("qi_select_test.budget_delay_interrupt_seen", NULL, NULL,
+                               &budget_delay_interrupt_seen_guc, "", PGC_INTERNAL, 0,
+                               NULL, NULL, show_budget_delay_interrupt_seen);
+    DefineCustomStringVariable("qi_select_test.budget_cleanup_interrupt_seen", NULL, NULL,
+                               &budget_cleanup_interrupt_seen_guc, "", PGC_INTERNAL, 0,
+                               NULL, NULL, show_budget_cleanup_interrupt_seen);
+    DefineCustomStringVariable("qi_select_test.budget_cleanup_started_without_interrupt", NULL, NULL,
+                               &budget_cleanup_started_without_interrupt_guc, "", PGC_INTERNAL, 0,
+                               NULL, NULL, show_budget_cleanup_started_without_interrupt);
     DefineCustomStringVariable("qi_select_test.budget_reserve_calls", NULL, NULL, &budget_reserve_calls_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_budget_reserve_calls);
     DefineCustomEnumVariable("qi_select_test.alternate_budget_fault", NULL, NULL,

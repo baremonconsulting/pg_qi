@@ -108,11 +108,11 @@ materialised result committed. Exhausted preparation refuses before any scan.
 An approved private result stopped at a budget checkpoint is discarded and its
 resources released before native execution. Real PostgreSQL timeout,
 cancellation, source errors and cleanup failures follow their existing error
-contract. When an observed PostgreSQL interrupt initiates cleanup, PostgreSQL
-processes that interrupt after the provider unwinds even if cleanup reports
-an additional error. A cleanup error on the budget-refusal path remains an
-error. The search stops on budget expiry, including when a later provider
-would otherwise be eligible. A streaming decision uses the preparation
+contract. After a private stop has been observed, PostgreSQL processes a
+pending interrupt when the provider unwinds, including one that arrived during
+budget-driven cleanup. In the absence of that interrupt a cleanup error
+retains its SQLSTATE and prevents fallback. The search stops on budget expiry,
+including when a later provider would otherwise be eligible. A streaming decision uses the preparation
 allowance until approval and then its committed-path error contract.
 
 These are cooperative limits. An uninterruptible engine call, OS wait,
@@ -121,6 +121,15 @@ claim remains limited to independently qualified workload windows and exact
 binaries. The policy provides no hard elapsed-time guarantee for arbitrary
 provider or native execution. Optional stage observations and the proposal
 trace report the measured routing time and subsequent execution separately.
+
+The qualified integration suite checks both timeout and cleanup orderings,
+reservation recovery, and a materialisation stopped with PostgreSQL timeouts
+disabled. On an isolated test host, set `QI_SELECT_BUDGET_BENCHMARK_PAIRS=24`
+when running `tests/phase7/select_carrier/check_qualified.sh` against the
+exact installed stack. Its synthetic site records paired native and qualified
+client durations, disjoint routing and subsequent execution durations, result
+identities and receipts in `budget-evidence.json`. The separate measured-site
+qualification still applies to every new provider tree.
 
 A provider can declare that its analyzed-query carrier is valid for nested
 execution. The pg_duckdb attestation covers executor-bearing SELECTs that SPI

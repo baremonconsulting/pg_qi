@@ -41,6 +41,14 @@ def result_messages(replies):
     return [(kind, body) for kind, body in replies if kind in (b"T", b"D", b"C", b"Z")]
 
 
+def expect_statement_timeout(wire):
+    replies = send(wire, sql(SUBJECT))
+    assert_error(replies, b"57014")
+    error, = [payload for kind, payload in replies if kind == b"E"]
+    assert b"Mcanceling statement due to statement timeout\0" in error, error
+    expect_failure(wire, b"57014")
+
+
 def configure(wire, mode="qualified"):
     for setting in ("default_transaction_read_only=on", "statement_timeout=0",
                     "pg_qi.measure_select_stages=on", "duckdb.force_execution=off"):
@@ -180,14 +188,24 @@ def functional(socket):
         query(wire, "SET qi_select_test.short_budget_window=on")
         query(wire, "SET qi_select_test.budget_delay_ms=4500")
         query(wire, "SET statement_timeout='4s'")
-        assert_error(send(wire, sql(SUBJECT)), b"57014")
-        expect_failure(wire, b"57014")
+        expect_statement_timeout(wire)
+        assert one_value(wire, "SHOW qi_select_test.budget_delay_interrupt_seen") == b"on"
         # A real interrupt that initiated cleanup keeps its PostgreSQL
         # error even when the private scan's cleanup also fails.
         query(wire, "SET qi_select_test.fail_candidate_cleanup=on")
-        assert_error(send(wire, sql(SUBJECT)), b"57014")
-        expect_failure(wire, b"57014")
+        expect_statement_timeout(wire)
+        assert one_value(wire, "SHOW qi_select_test.budget_delay_interrupt_seen") == b"on"
         assert one_value(wire, "SHOW qi_select_test.cleanup_fault_seen") == b"on"
+
+        # A separate controlled case exhausts the private budget first, then
+        # delivers the real timeout while the error-producing teardown waits.
+        query(wire, "SET qi_select_test.budget_delay_ms=1800")
+        query(wire, "SET qi_select_test.budget_cleanup_delay_ms=3000")
+        expect_statement_timeout(wire)
+        assert one_value(wire, "SHOW qi_select_test.budget_delay_interrupt_seen") == b"off"
+        assert one_value(wire, "SHOW qi_select_test.budget_cleanup_started_without_interrupt") == b"on"
+        assert one_value(wire, "SHOW qi_select_test.budget_cleanup_interrupt_seen") == b"on"
+        query(wire, "RESET qi_select_test.budget_cleanup_delay_ms")
         query(wire, "RESET qi_select_test.fail_candidate_cleanup")
         query(wire, "RESET statement_timeout")
         query(wire, "RESET qi_select_test.budget_delay_ms")
@@ -238,7 +256,7 @@ def functional(socket):
     return {"pre_vote_expiry": "PASS", "private_time_completion": "PASS",
             "cleanup_error": "XX002", "budget_capability": "PASS", "snapshot_and_capacity": "PASS",
             "deadline_arithmetic_and_reserve": "PASS", "cross_provider_expiry": "PASS",
-            "interrupt_with_cleanup_error": "57014",
+            "interrupt_with_cleanup_error": "57014", "interrupt_during_budget_cleanup": "57014",
             "statement_timeout": "57014", "cancel": "57014",
             "transaction_timeout": "25P04" if major >= 17 else "NOT_RUN_PG16"}
 
