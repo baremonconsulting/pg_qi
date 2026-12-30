@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * A transparent, unregistered query hook used only in the compatibility lab.
  */

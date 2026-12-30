@@ -22,6 +22,17 @@ is normalised for that comparison.
 | `pgduckdb_local_operators.h` | `2049124872514297705ac7078ab3b9080c7e84c680e3a56e267d20323e12afd7` |
 | `pgduckdb_local_read.h` | `d69f1dc6d79ca6681e90c7a702e88e70301636baed57d19541ad9b5ac542e9b6` |
 
+## Licence boundary
+
+The numbered patches and upstream-ready patch retain the applicable original
+terms for their upstream and downstream material; the mixed patch series is
+not relicensed as a whole. In particular, patch 0008 embeds a shared
+Apache-2.0 header. The five shared interface files listed above are outside
+the prospective AGPL-3.0-only core change and retain their prior terms and
+recorded byte identities. [Upstream MIT licence](LICENSE)
+· [Retained Apache licence](../../LICENSES/Apache-2.0.txt)
+· [Licence map](../../LICENSING.md)
+
 ## Dependencies and reduction candidates
 
 The ordered series is the integration unit. The table records every patch,

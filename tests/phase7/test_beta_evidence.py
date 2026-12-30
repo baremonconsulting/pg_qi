@@ -204,5 +204,60 @@ class BetaEvidenceTest(unittest.TestCase):
         self.assertEqual(record["status"]["sanitizer"], "NOT_RUN")
 
 
+class LicenceDistributionTest(unittest.TestCase):
+    repository = Path(__file__).resolve().parents[2]
+
+    def test_retained_licences_and_shared_headers(self):
+        root = self.repository
+        self.assertIn(b"GNU AFFERO GENERAL PUBLIC LICENSE", (root / "LICENSE").read_bytes()[:150])
+        self.assertEqual(
+            hashlib.sha256((root / "LICENSES/Apache-2.0.txt").read_bytes()).hexdigest(),
+            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        )
+        self.assertIn("CC0 1.0 Universal", (root / "LICENSES/CC0-1.0.txt").read_text())
+        self.assertIn("Attribution 4.0 International", (root / "LICENSES/CC-BY-4.0.txt").read_text())
+        self.assertIn("SPDX-License-Identifier: AGPL-3.0-only", (root / "src/pg_qi.c").read_text())
+        inventory = (root / "providers/pg_duckdb/patch-inventory.md").read_text()
+        for header in ("qi_loaded_build_id.h", "qi_select_provider.h", "pgduckdb_local_operators.h",
+                       "pgduckdb_local_read.h", "pgduckdb_local_types.h"):
+            data = (root / "src/include/pg_qi" / header).read_bytes()
+            self.assertIn(hashlib.sha256(data).hexdigest(), inventory, header)
+            self.assertNotIn(b"SPDX-License-Identifier: AGPL", data, header)
+
+    def test_source_and_runtime_licence_files_are_exact(self):
+        root = self.repository
+        if not (root / ".git").exists():
+            self.skipTest("exact revision archive test requires a Git checkout")
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        tracked = set(subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
+                      .decode().strip("\0").split("\0"))
+        rows = (root / "LICENSE_MAP.tsv").read_text().splitlines()
+        paths = [line.split("\t", 1)[0] for line in rows[1:]]
+        self.assertEqual(len(paths), len(set(paths)), "duplicate paths in source licence map")
+        self.assertEqual(tracked, set(paths))
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "licences" / "pg_qi"
+            archive = Path(temporary) / "pg_qi-source.tar.gz"
+            subprocess.run(
+                ["bash", ".github/scripts/ci-copy-pg-qi-notices.sh", str(output), revision, str(archive)],
+                cwd=root, check=True,
+            )
+            self.assertEqual((output / "SOURCE_REVISION").read_text(), revision + "\n")
+            required = ("LICENSE", "NOTICE", "LICENSING.md", "LICENSE_MAP.tsv",
+                        "LICENSES/Apache-2.0.txt", "LICENSES/CC0-1.0.txt", "LICENSES/CC-BY-4.0.txt")
+            with tarfile.open(archive, "r:gz") as tar:
+                self.assertEqual({member.name for member in tar if member.isfile()}, tracked)
+                for name in required:
+                    expected = subprocess.check_output(["git", "show", f"{revision}:{name}"], cwd=root)
+                    self.assertEqual((output / name).read_bytes(), expected, name)
+                    self.assertEqual(tar.extractfile(name).read(), expected, name)
+                for name in ("providers/pg_duckdb/LICENSE",
+                             "providers/pg_duckdb/notices/duckdb-data/cldr-48-LICENSE",
+                             "providers/pg_duckdb/notices/duckdb-data/ucd-17-LICENSE",
+                             "providers/pg_duckdb/notices/duckdb-data/icu-data-LICENSE",
+                             "providers/pg_duckdb/notices/duckdb-data/iana-tzdb-2026f-LICENSE"):
+                    self.assertEqual(tar.extractfile(name).read(), (root / name).read_bytes(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

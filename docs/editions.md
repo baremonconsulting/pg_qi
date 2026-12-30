@@ -23,10 +23,13 @@ There are no proprietary, feature-gated or functionally different binary variant
 
 ## Open-source scope
 
-The pg_qi extension is licensed under Apache License 2.0. Upstream material
-in the provider patch series and fetched build inputs retain their
-applicable licences and notices.
-[Distribution and notices](public-beta-distribution.md)
+The first-party pg_qi core in this source revision is licensed under
+AGPL-3.0-only. The provider patch series, shared interfaces, benchmark
+material and fetched build inputs retain their applicable licences and
+notices. The published v0.1.0-beta.1 and previously granted rights remain
+under their original terms. There is no requirement to buy a licence for
+commercial use that complies with the applicable open-source terms.
+[Licence boundaries](../LICENSING.md) · [Distribution and notices](public-beta-distribution.md)
 
 The single-instance router and its safety mechanisms are open source in
 this repository.
@@ -51,7 +54,7 @@ Once these components exist, everything needed to operate one instance safely wi
 
 The commercial product, the **Baremon Query Intelligence Platform**, is planned and not yet available. It is designed to run outside the database and to provide fleet-scale analytics, cross-instance comparison, ROI evidence, recommendations, governance (RBAC, SSO, audit, compliance exports) and central policy authoring with signed distribution.
 
-The platform will integrate with `pg_qi` exclusively through deliberate, public and versioned telemetry and policy interfaces. These interfaces are planned and not yet defined. Baremon may also provide certified builds, assessments, support and professional services under commercial terms. Proprietary source code, licensing mechanisms, private policy logic, customer-specific rules and commercial build material must not be committed to this repository.
+The platform will integrate with `pg_qi` exclusively through deliberate, public and versioned telemetry and policy interfaces. These interfaces are planned and not yet defined. Baremon may also provide certified builds, assessments, support and professional services under commercial terms. Any alternative commercial licence applies only to material for which Baremon has the necessary rights; it is optional and cannot supersede third-party obligations or existing open-source grants. A separate process, API or repository alone does not determine whether code forms an independent work. Proprietary source code, licensing mechanisms, private policy logic, customer-specific rules and commercial build material must not be committed to this repository.
 
 ## Dependency direction
 

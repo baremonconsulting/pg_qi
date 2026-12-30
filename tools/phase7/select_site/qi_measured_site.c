@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Reference measured site for qualified SELECT routing. prepare.sh generates
  * build_ids.h for the exact binaries and fit.py generates windows.h from

@@ -3,7 +3,11 @@
 Select one full commit SHA. Use the source archive from its measured
 Qualified beta run for the patched sanitiser runs, operator review and
 release attachment. Retain the archive alongside the evidence. Treat tags
-and archives from published releases as immutable.
+and archives from published releases as immutable. For the candidate's
+licence, verify its own root licence, path map, notices and corresponding
+source obligations; never substitute a new licence into an old tag or
+archive. [Licence boundaries](../LICENSING.md)
+· [Source distribution](public-beta-distribution.md)
 [Build and operate the beta](public-beta.md) · [Published evidence index](public-beta-evidence.md)
 
 ## Qualify the archive

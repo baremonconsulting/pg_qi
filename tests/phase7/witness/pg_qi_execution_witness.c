@@ -1,6 +1,6 @@
 /*
  * Copyright 2026 Baremon s.r.o.
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Test-only execution witness for PQ-31. This module is never installed as
  * part of pg_qi and deliberately records no SQL, relation names, or values.

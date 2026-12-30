@@ -1,6 +1,6 @@
 # pg_qi — PostgreSQL Query Intelligence
 
-[![CI](https://github.com/baremonconsulting/pg_qi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baremonconsulting/pg_qi/actions/workflows/ci.yml) [![Licence](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/baremonconsulting/pg_qi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/baremonconsulting/pg_qi/actions/workflows/ci.yml) [![Licence](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 
 Long analytical reads can benefit from DuckDB, but deciding when to use it requires more than recognising an aggregate or a large scan. `pg_qi` is a PostgreSQL extension that makes and records that decision for each eligible execution, with `pg_duckdb` as the first provider.
 
@@ -88,4 +88,4 @@ Report vulnerabilities privately through the channels in [SECURITY.md](SECURITY.
 
 ## Licence
 
-Copyright 2026 Baremon s.r.o. pg_qi is open source under [Apache License 2.0](LICENSE). The provider patches and upstream build inputs carry their respective licences. [Source distribution and notices](docs/public-beta-distribution.md) · [Project and commercial scope](docs/editions.md)
+Copyright 2026 Baremon s.r.o. The pg_qi core in this source revision is open source under the [GNU Affero General Public License, version 3 only (AGPL-3.0-only)](LICENSE). This applies prospectively to the core; the provider patches, selected shared interfaces, benchmark material and upstream inputs retain their applicable licences. The published v0.1.0-beta.1 archive remains under its original Apache-2.0 grant, and rights already granted are unchanged. [Licence boundaries and source obligations](LICENSING.md) · [Original Apache licence](LICENSES/Apache-2.0.txt) · [Distribution and notices](docs/public-beta-distribution.md) · [Project and commercial scope](docs/editions.md)

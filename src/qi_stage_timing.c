@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026 Baremon s.r.o.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 #include "postgres.h"
 
 #include "fmgr.h"
