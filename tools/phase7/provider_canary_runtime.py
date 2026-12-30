@@ -40,7 +40,8 @@ def clean_environment():
     excluded = {"ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH",
                 "GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK", "MOTHERDUCK_TOKEN",
                 "motherduck_token", "CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "MAKEFLAGS",
-                "MFLAGS", "MAKEOVERRIDES", "DESTDIR", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH"}
+                "MFLAGS", "MAKEOVERRIDES", "DESTDIR", "ERROR_ON_WARNING", "CPATH", "C_INCLUDE_PATH",
+                "CPLUS_INCLUDE_PATH", "LIBRARY_PATH"}
     excluded_prefixes = ("PG", "DUCKDB_", "BETA_", "QI_", "GITHUB_", "ACTIONS_", "AWS_", "AZURE_", "GIT_")
     env = {key: value for key, value in os.environ.items() if not key.startswith(excluded_prefixes) and key not in excluded}
     env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1")
@@ -96,7 +97,8 @@ class CanaryRuntime:
         self.user = pwd.getpwuid(os.getuid()).pw_name
         require(os.getuid() != 0, "run the private provider canary as an unprivileged user")
         self.env = clean_environment()
-        self.env.update(PG_QI_BUILD_ID=revision, PG_QI_TESTING="0", CLANG_VERSION="18")
+        self.env.update(PG_QI_BUILD_ID=revision, PG_QI_TESTING="0", CLANG_VERSION="18",
+                        CC="clang-18", CXX="clang++-18")
         self.sanitizer_logs = evidence / "sanitizer-logs"
         if sanitizer != "none":
             self.sanitizer_logs.mkdir()
@@ -137,7 +139,8 @@ class CanaryRuntime:
                logdir / "source-diff.log", env=env)
         self.base_hashes = {"postgres": sha256(paths["bindir"] / "postgres"), "pg_qi.so": sha256(paths["pkglibdir"] / "pg_qi.so")}
         return {"postgres_source": source, "postgres_build_id": self.build_id, "hashes": self.base_hashes,
-                "version": capture([str(config), "--version"], env=env)}
+                "version": capture([str(config), "--version"], env=env),
+                "compiler": capture([str(config), "--cc"], env=env)}
 
     def prepare_engine(self, source, gitlink, env, logdir):
         logged(["git", "-C", str(source), "submodule", "update", "--init", "--recursive", "--depth=1"],
@@ -193,11 +196,13 @@ class CanaryRuntime:
         require(self.base_hashes == {"postgres": sha256(paths["bindir"] / "postgres"),
                                     "pg_qi.so": sha256(paths["pkglibdir"] / "pg_qi.so")},
                 "private provider prefix differs from the PostgreSQL and router base")
+        # Upstream replaces the environment value 1 with -Werror. A make
+        # command-line assignment overrides that replacement and passes 1 to clang.
         env = dict(self.env, PG_CONFIG=str(config), PG_QI_POSTGRES_BUILD_ID=self.build_id,
-                   RUNNER_TEMP=str(self.pg_build))
+                   RUNNER_TEMP=str(self.pg_build), ERROR_ON_WARNING="1")
         logdir = self.evidence / lane / "build"
         flags, duckdb_digest, engine_mode = self.prepare_engine(source, identity["duckdb_gitlink"], env, logdir)
-        options = [*flags, "CC=clang-18", "CXX=clang++-18", "ERROR_ON_WARNING=1"]
+        options = [*flags, "CC=clang-18", "CXX=clang++-18"]
         logged(["make", "-C", str(source), "-j2", *options], logdir / "provider-build.log", env=env, timeout=2400)
         logged(["make", "-C", str(source), *options, "install"], logdir / "provider-install.log", env=env)
         require(capture(["git", "-C", str(source), "rev-parse", "HEAD"], env=env) == identity["commit"] and

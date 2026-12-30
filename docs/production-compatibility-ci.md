@@ -78,8 +78,8 @@ then freezes that reference and the DuckDB submodule commit. The
 current downstream series and the first general-purpose patch.
 
 Each job uses a new, private PostgreSQL 18.7 installation and a production
-pg_qi build. Stock and patched provider builds have separate installation
-prefixes. The canary records installed and running binary hashes, verifies
+pg_qi build. PostgreSQL and the provider use Clang 18. Stock and patched provider
+builds have separate installation prefixes. The canary records installed and running binary hashes, verifies
 stock native fallback, applies the downstream patches in order and checks
 the copied provider interface. Successfully patched builds also exercise the
 SELECT carrier, provider, qualified synthetic fixtures and PGSS hook suites.
