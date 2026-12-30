@@ -86,6 +86,14 @@ server-side lower bound on whole-client completion. Current native benefit,
 provider attribution and broader latency claims require their own paired
 evidence. The previous monitored qualification retains its original identity.
 
+The [PQ-107 clock refinement](qualification-results/5e8e7c3f.md) verifies
+checked monotonic sampling, reversible wall expiry, invalid elapsed refusal,
+identity changes and reset. The corrected runtime independently passed the
+72/108/72 reference pairs, 259,200 native short reads and 56 paired slowdown
+experiment. Both calibrated forms showed actual repeated slow success,
+pre-scan suppression and bounded two-trial recovery. The earlier runtime
+retains its original evidence and recorded clock limitations.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |

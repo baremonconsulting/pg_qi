@@ -826,8 +826,10 @@ The observed duration is an empirical lower bound, which excludes client
 transport and later statement completion. The policy supplies a local
 operational veto. Independent qualification governs wider latency and benefit
 claims and the admission of new regions. The
-[PQ-107 measured result](qualification-results/9566788f.md) records the
-independent fitted reference experiment and functional controls.
+[PQ-107 refined measured result](qualification-results/5e8e7c3f.md) records
+checked-clock tests and independently fitted qualification of the corrected
+runtime. The [original measured result](qualification-results/9566788f.md)
+retains its exact earlier runtime and controlled observations.
 
 ## Reason-code rules
 

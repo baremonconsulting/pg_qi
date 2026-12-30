@@ -5,7 +5,14 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 config=${PG_CONFIG:?pg_config of the tested PostgreSQL build is required}
 server=$("$config" --includedir-server)
 work=$(mktemp -d)
-trap 'status=$?; rm -rf "$work"; printf "suite_exit=%s\n" "$status"; exit "$status"' EXIT
+cleanup() {
+    local status=$?
+    trap - EXIT
+    rm -rf "$work"
+    printf 'suite_exit=%s\n' "$status"
+    exit "$status"
+}
+trap cleanup EXIT
 
 # Link the production translation units, replacing external clock reads in this
 # standalone executable. The clock of the server and host is never changed.
