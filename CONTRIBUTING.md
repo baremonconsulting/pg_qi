@@ -60,13 +60,22 @@ condition that changes how the reader should use the result.
 
 ## Licence and provenance
 
-Contributions to pg_qi are licensed under Apache License 2.0. Third-party
-material retains its applicable licence and attribution.
-[Distribution and notices](docs/public-beta-distribution.md)
+For new contributions to the first-party pg_qi core, use AGPL-3.0-only.
+Follow the per-path boundaries in [LICENSING.md](LICENSING.md) and
+[LICENSE_MAP.tsv](LICENSE_MAP.tsv); shared interfaces, benchmark code and
+third-party material retain their applicable licences and attribution.
 
-By submitting a contribution, you confirm that you have the right to submit it under that licence. Do not submit proprietary code, confidential information, customer query text, customer schema names, credentials or data values.
+By submitting a contribution, you confirm that you have the right to submit
+it under the relevant open-source licence. This is not a grant of any
+additional commercial relicensing rights. The maintainers must obtain
+any necessary separately documented permissions before accepting or using
+contributions that they intend to license on alternative terms. Do not
+submit proprietary code, confidential information, customer query text,
+customer schema names, credentials or data values.
 
 Third-party code must have a compatible licence and clear attribution.
+Update the licence map when adding or moving tracked files.
+[Distribution and notices](docs/public-beta-distribution.md)
 
 ## Security
 

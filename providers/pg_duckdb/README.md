@@ -64,7 +64,16 @@ qualification and approval.
 The upstream pg_duckdb material in the patch series is under the MIT licence.
 In the applied tree, `include/pgduckdb/qi_loaded_build_id.h` and
 `include/pgduckdb/qi_select_provider.h` retain their pg_qi Apache-2.0 notices.
-[Upstream licence](LICENSE) · [pg_qi licence](../../LICENSE) · [pg_qi notice](../../NOTICE)
+The three other shared interface headers (`pgduckdb_local_types.h`,
+`pgduckdb_local_operators.h` and `pgduckdb_local_read.h`) retain their
+existing rights and remain byte-identical to the pinned contract (subject
+to the existing local-read include-prefix normalisation). The downstream
+patches retain their original per-component terms; no blanket relicensing
+of the patch series or the pinned provider is implied by the prospective
+AGPL-3.0-only licence of pg_qi's own core. Assess the corresponding-source
+obligations of the actual combined binary before redistribution.
+[Upstream licence](LICENSE) · [Retained Apache licence](../../LICENSES/Apache-2.0.txt)
+· [Core licence](../../LICENSE) · [Licence map](../../LICENSING.md) · [Notice](../../NOTICE)
 
 ## Known issues
 

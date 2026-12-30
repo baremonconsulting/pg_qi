@@ -149,7 +149,7 @@ jobs:
           package_dir="$RUNNER_TEMP/asan-postgresql"
           licences="$package_dir/licences"
           mkdir -p "$licences"/{postgresql,pg_qi,pg_duckdb}
-          cp LICENSE NOTICE "$licences/pg_qi/"
+          bash .github/scripts/ci-copy-pg-qi-notices.sh "$licences/pg_qi" "$GITHUB_SHA" "$package_dir/pg_qi-source.tar.gz"
           cp "$RUNNER_TEMP/pg_duckdb-18/LICENSE" "$licences/pg_duckdb/"
           if [ -r "$RUNNER_TEMP/postgresql-18-source/COPYRIGHT" ]; then
             cp "$RUNNER_TEMP/postgresql-18-source/COPYRIGHT" "$licences/postgresql/"

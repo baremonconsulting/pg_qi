@@ -16,7 +16,10 @@ composite-key point-read implementation. [TAOBench source](https://github.com/au
 
 The patch retains the upstream source notices and CC0-1.0 license. The
 archived A profile is CC-BY-4.0. The separately authored pg_qi harness uses
-the project's Apache-2.0 license. [Code license](https://github.com/audreyccheng/taobench/blob/a122cfd7a634fe0c99a1a57736d52517481d2501/LICENSE)
+Apache-2.0, retained for this harness independently of the AGPL-3.0-only
+core. [Retained Apache licence](../../LICENSES/Apache-2.0.txt)
+· [CC0-1.0 text](../../LICENSES/CC0-1.0.txt)
+· [CC-BY-4.0 text](../../LICENSES/CC-BY-4.0.txt). [Code license](https://github.com/audreyccheng/taobench/blob/a122cfd7a634fe0c99a1a57736d52517481d2501/LICENSE)
 · [Profile license](https://github.com/facebookresearch/taobench-data/blob/f77b832efb7d2d0444a4f8bfec8c819afcb06f3e/LICENSE)
 
 ## Build and smoke
