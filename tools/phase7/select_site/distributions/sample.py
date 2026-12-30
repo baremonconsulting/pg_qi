@@ -295,7 +295,7 @@ def violations(pair, expected, seal, mode):
                     receipt.get("beneficial"), receipt.get("profile")) != (
                     "stats_unconfident", "0", "pass", "pass", "unknown", "none") or "sequence" not in receipt:
                 errors.append("nominally matching unbound data lacked the confidence refusal")
-    if (selected or receipt.get("provider_scans") == "1") and axes:
+    if (selected or receipt.get("provider_scans") == "1" or "completion_refusal" in outcomes) and axes:
         resource = axes["axes"]
         if (resource["memory_bytes"] > MAX_ADDRESS_SPACE or resource["spill_bytes"] > MAX_SPILL
                 or routed["after"]["VmPeak"] > MAX_ADDRESS_SPACE
