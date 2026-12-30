@@ -64,6 +64,17 @@ SELECT differential. Attempt-budget policy version 1 applies even with
 PostgreSQL timeouts disabled. The prior monitored and QIB-06 measurements
 retain their recorded source and profile identities.
 
+The [PQ-106 distribution experiment](qualification-results/113d78c4.md)
+records actual fitted reference selections, 128 matched cross-relation
+refusals, 32 fully matched drift refusals and 32 further refusals whose sole
+differing axis was the new seal’s runtime identity. The data/statistics seal is
+an independent requirement of this reference claim even when every nominal
+calibration axis matches. The separate low-NDV experiment passed the unchanged fit, independent
+confirmation, runtime and point-read checks. Both skewed
+distributions failed the interval-margin gate and retain collecting evidence.
+Each successful experimental fit is bound to its own seal and evidence. General mutable sites and grouped SELECT require their own
+qualification.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |

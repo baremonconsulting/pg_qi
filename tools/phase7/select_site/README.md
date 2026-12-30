@@ -79,6 +79,12 @@ windows instead. Their latencies are not measurements.
   recovery within the same postmaster, and guard revocation between the initial proof and the vote. The latter must refuse natively while the transaction
   retains protection. These controls are outside the timed measurement. Previous results are historical
   evidence for their exact builds.
+  The separate [distribution experiment](distributions/README.md) (PQ-106)
+  tests matched structural/numerical windows on other heaps and after a
+  reload, with actual engine receipts and independent experimental seals.
+  Its [measured result](../../../docs/qualification-results/113d78c4.md)
+  records the distinct distributions, observed applicability, paired costs,
+  resources and bounded claim.
   Each window also carries its held-out pairs for first row and completion:
   how many independent validation pairs met the window's saving. pg_qi delegates only when a one-sided exact sign
   test shows at 95 percent confidence that more than half of them did. `margin_evidence.py` holds that rule and the
