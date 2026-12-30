@@ -12,8 +12,8 @@
 #include "nodes/nodeFuncs.h"
 #include "pg_qi/qi_loaded_build_id.h"
 #include "pg_qi/qi_pgss_context.h"
+#include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
-#include "portability/instr_time.h"
 #include "utils/lsyscache.h"
 #include "utils/timestamp.h"
 
@@ -360,7 +360,6 @@ qi_select_measure_workload(QiSelectProposal *proposal, const QiSelectCandidate *
     uint64 *axis = workload->axis;
     uint64 result_rows;
     uint64 width;
-    instr_time elapsed;
 
     if (physical->operators == 0 || native->plan_width < 0 ||
         !qi_select_estimate_ceil(native->startup_cost * 1000, &axis[QI_BENEFIT_NATIVE_STARTUP_MILLICOST]) ||
@@ -395,9 +394,11 @@ qi_select_measure_workload(QiSelectProposal *proposal, const QiSelectCandidate *
     axis[QI_BENEFIT_PROVIDER_EXECUTION_CLASS] = candidate->plan_evidence->execution_class;
     if (!execution->calibration->observe(execution->lease, candidate, workload, &runtime))
         return false;
-    INSTR_TIME_SET_CURRENT(elapsed);
-    INSTR_TIME_SUBTRACT(elapsed, proposal->started);
-    axis[QI_BENEFIT_PROPOSAL_NS] = INSTR_TIME_GET_NANOSEC(elapsed);
+    if (!qi_select_budget_proposal_elapsed(proposal, &axis[QI_BENEFIT_PROPOSAL_NS]))
+    {
+        execution->benefit = QI_GATE_VETO;
+        return false;
+    }
     axis[QI_BENEFIT_CACHE_RESIDENT_PPM] = runtime.cache_resident_ppm;
     axis[QI_BENEFIT_CONCURRENT_QUERIES] = runtime.concurrent_queries;
     axis[QI_BENEFIT_RUNTIME_IDENTITY] = runtime.runtime_identity;

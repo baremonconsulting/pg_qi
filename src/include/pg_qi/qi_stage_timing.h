@@ -19,6 +19,11 @@ extern QiStageRun *qi_stage_current;
 extern void qi_stage_init(void);
 extern void qi_stage_reset(void);
 extern uint64 qi_stage_clock_ns(void);
+#ifdef HAVE_VISIBILITY_ATTRIBUTE
+extern bool qi_stage_clock_try_ns(uint64 *stamp) __attribute__((visibility("hidden")));
+#else
+extern bool qi_stage_clock_try_ns(uint64 *stamp);
+#endif
 extern void qi_stage_note_plan(PlannedStmt *plan, uint64 started, bool frontend);
 extern uint64 qi_stage_take_plan(const PlannedStmt *plan, Portal portal);
 extern void qi_stage_bind_plan(const QueryDesc *desc, uint64 elapsed_ns);

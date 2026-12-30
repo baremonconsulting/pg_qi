@@ -20,6 +20,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Require every planned lane in the measured site's confirmation report.
 - Restore complete ASan explain-guard coverage with the pg_duckdb 1.2.3
   pin, retiring the historical scoped provider exclusion.
+- Suppress repeated slow successful materialized delegations in the exact
+  calibrated backend-local context, with bounded cooldown and recovery
+  attempts, pre-scan native refusal and independent fitted-site evidence.
+  [Completion feedback](docs/production-decision-contract.md#completion-feedback)
+- Preserve completion-feedback history across reversible calibration expiry
+  and refuse after invalid monotonic evidence. Verify checked clock reads,
+  cooldown boundaries, budget regressions and reset with injected clocks.
+- Use PostgreSQL 19's renamed system-clock selector for checked routing
+  intervals and exercise its independence from optional TSC instrumentation.
 
 ## [0.1.0-beta.1] - 2026-12-03
 

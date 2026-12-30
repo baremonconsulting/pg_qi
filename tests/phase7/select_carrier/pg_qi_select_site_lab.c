@@ -17,6 +17,7 @@
 #include "executor/executor.h"
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "nodes/extensible.h"
 #include "optimizer/planner.h"
 #include "nodes/value.h"
 #include "pg_qi/pgduckdb_local_operators.h"
@@ -88,6 +89,8 @@ static bool fail_release;
 static bool release_fault_seen;
 static bool fail_candidate_cleanup;
 static int budget_delay_ms;
+static int slow_success_ms;
+static int native_success_ms;
 static int budget_cleanup_delay_ms;
 static int budget_pre_vote_ms;
 static int budget_between_proposals_ms;
@@ -396,11 +399,27 @@ check_run(QueryDesc *desc, ScanDirection direction, uint64 count, bool once)
     DestReceiver *receiver = desc->dest;
     bool inject = double_fault && reserved && predicted &&
         receiver != None_Receiver && original_receiver == NULL;
+    bool client_full = desc->operation == CMD_SELECT && receiver != NULL &&
+        (receiver->mydest == DestRemote || receiver->mydest == DestRemoteExecute) &&
+        count == 0 && ScanDirectionIsForward(direction);
+    bool routed = reserved && desc->planstate != NULL && IsA(desc->planstate, CustomScanState) &&
+        strcmp(((CustomScanState *) desc->planstate)->methods->CustomName, "pg_qi SELECT") == 0;
 
     if (fail_native_run && !reserved && desc->operation == CMD_SELECT)
         raise_read_error();
     if (reserved && predicted && fail_run)
         ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED), errmsg("injected suspended portal error")));
+    /* Delay the client's delivery after adoption, outside the provider's budget. */
+    if (client_full && routed && slow_success_ms > 0)
+    {
+        (void) wait_for_test_delay(slow_success_ms);
+        CHECK_FOR_INTERRUPTS();
+    }
+    if (client_full && !reserved && !routed && native_success_ms > 0)
+    {
+        (void) wait_for_test_delay(native_success_ms);
+        CHECK_FOR_INTERRUPTS();
+    }
     if (inject)
     {
         original_receiver = receiver->receiveSlot;
@@ -1233,6 +1252,10 @@ _PG_init(void)
     DefineCustomBoolVariable("qi_select_test.fail_candidate_cleanup", NULL, NULL, &fail_candidate_cleanup,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_delay_ms", NULL, NULL, &budget_delay_ms,
+                            0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.slow_success_ms", NULL, NULL, &slow_success_ms,
+                            0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.native_success_ms", NULL, NULL, &native_success_ms,
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_cleanup_delay_ms", NULL, NULL, &budget_cleanup_delay_ms,
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);

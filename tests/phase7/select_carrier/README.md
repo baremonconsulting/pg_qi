@@ -103,3 +103,23 @@ declines outside the calibrated type or capacity scope, reservation release,
 SQLSTATE at Bind and inside a selected scan, recovery after a suspended
 portal fails below a savepoint, and a positioned update on a native
 protocol portal.
+
+`qualified_feedback.py` delays the real client execution after successful
+private adoption, within the test-only executor hook. It checks successful
+DuckDB receipts and native-only protocol parity, distinguishes the existing
+time-budget refusals and errors, and exercises suppression, context isolation
+and two cooldown-separated healthy trials. It verifies the policy with stage
+diagnostics disabled as well. Set `QI_SELECT_FEEDBACK_EXTENDED=1` when running
+`check_qualified.sh` to exercise persistent slowness, bounded recovery trials
+and history saturation. The synthetic timing windows exercise the policy.
+Actual fitted-site latencies require independent measurement.
+
+`verify_feedback_clock.sh` links the production feedback, calibration, budget
+and monotonic sampler in a standalone sanitizer-checked executable. Injected
+clock reads exercise reversible wall-clock expiry, monotonic cooldown and
+strike boundaries, invalid readings at check/admission/completion, sticky
+budget exhaustion, exact identity changes and reset. The host clock stays
+untouched. Production routing CI and the installed-stack qualification both
+run this contract. The PostgreSQL 19 executable supplies the fixed standalone
+instrumentation state declared by its pinned headers and verifies that the
+checked sampler retains its monotonic system-clock source when TSC is selected.

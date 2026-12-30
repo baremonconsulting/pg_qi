@@ -89,7 +89,9 @@ adoption callback for the exact provider registration and loaded image, using
 `pg_qi.select_budget_providers.1` alongside provider ABI 14.
 
 All preparation attempts for one decision share a one-second monotonic
-allowance starting before the first site reservation. Before approval, an active
+allowance starting before the first site reservation. The fitted proposal-duration
+axis samples that same checked budget clock before reservation and after
+workload observation. A missing or regressed sample ends the attempt. Before approval, an active
 PostgreSQL statement or transaction deadline also leaves the largest native
 completion upper bound of that site's windows and 100 ms for cleanup.
 The router checks this reserve before the site reservation and again after
@@ -636,6 +638,13 @@ The `reason` of a decision record is one of:
 - `resource_recent`: a materialisation of the same plan recently failed for
   capacity in this backend, or returned to PostgreSQL because a lock that
   its TOAST read needed was held by another transaction.
+- `slow_recent`, `slow_requalification` and `slow_state_full`: the matching
+  materialized region is within its completion-feedback cooldown, has
+  exhausted its recovery trials, or would exceed the bounded backend-local
+  feedback history, respectively. These vetoes precede provider scanning.
+- `slow_clock_invalid`: the completion-feedback timing observation is
+  unavailable, invalidated or inconsistent with a prior monotonic sample.
+  The route refuses before provider scanning.
 - `benefit`: the workload could not be measured.
 - `profile_unknown`, `profile_ambiguous`, `stats_unconfident`,
   `unfavourable`, `within_margin`, `margin_unvalidated`, `limits_unverified`,
@@ -686,7 +695,8 @@ registry, and `pg_qi` applies every gate to each candidate:
 - a benefit veto, or a `resource` or `resource_recent` veto, ends that
   provider's turn, and the next provider is asked;
 - a completion refusal (`resource_completion`, `source_data` or `time_completion`) or
-  exhausted time budget ends the
+  completion-feedback veto (`slow_recent`, `slow_requalification`,
+  `slow_state_full` or `slow_clock_invalid`) or exhausted time budget ends the
   search, and the native plan runs;
 - any other refusal moves on to the next calibration or provider.
 
@@ -754,6 +764,76 @@ reason `resource_completion`, `source_data` or `time_completion` after
 successful private cleanup. Those are the only retries.
 Any other provider error takes the normal error path with its SQLSTATE,
 whether or not the provider has committed to a result.
+
+## Completion feedback
+
+The initial feedback policy covers the first full, forward, materialized
+client execution of a read-only simple Query or custom Bind with text
+results. It observes successful runs that reach the provider's end of
+results, using the existing monotonic preparation-budget start through the
+successful executor run. All provider preparation, materialization, delivery
+and release after that start contribute to the observed duration. This lower
+bound on whole-client completion includes cost outside the provider itself.
+Exceeding the fitted completion upper bound establishes deviation from the
+measured region. Attribution of the slowdown and present native benefit
+require independent whole-client paired measurements.
+
+The feedback history is local to one backend, with sixteen entries keyed by
+the exact checked provider, calibration and matched window evidence, runtime
+and plan identities, execution class, roles, monitor and request context.
+Two completed overruns within sixty seconds suppress that key for thirty
+seconds. A single healthy observation does not erase the first strike.
+After the cooldown, a single trial remains subject to the same independently validated
+region and all ordinary eligibility, resource and budget checks. Two
+consecutive completed trials within ninety percent of the fitted upper bound
+restore ordinary eligibility for that context. Each trial consumes one of
+four recovery attempts, and a refusal, error or incomplete run supplies no
+recovery credit. Successful receipt reporting precedes the final completion
+observation. If that reporting raises an error, the consumed attempt and
+cleared healthy credit remain, with the cooldown anchored to admission.
+If four trials fail to produce two consecutive healthy
+completions, that key stays suppressed until the backend clears its local
+state. Independently changed calibration evidence establishes a distinct key
+subject to the existing eligibility and history limits. The original fitted
+bounds remain authoritative.
+
+First strikes age using elapsed monotonic time. The absolute calibration
+validity gate separately controls eligibility. A reversible wall-clock
+expiry leaves the local feedback history intact. Live suppressed and
+exhausted entries remain until completed recovery or an explicit backend
+identity reset. A distinct independently qualified build, seal or region
+uses a distinct key, subject to the same bounded history. A full history
+vetoes an untracked eligible context, including when old suppressed entries
+occupy every slot.
+
+The routing budget and completion feedback use checked samples from the
+local monotonic POSIX system-clock source selected by PostgreSQL. PostgreSQL
+19 exposes that source separately from the optional TSC instrumentation
+clock. The checked sampler uses the system clock regardless of that
+instrumentation setting. The two sources' absolute timestamps are never
+combined. An invalid or regressed budget sample
+exhausts the affected attempt's allowance. Feedback compares its samples with the
+budget and previous valid feedback samples. An unavailable or inconsistent
+feedback time latches a backend-local `slow_clock_invalid` veto until an
+explicit identity reset. An invalid completion gives no recovery credit.
+A veto precedes scanning on subsequent requests and retains the existing
+native SQL semantics. The checked sampler validates the clock read and its
+nanosecond representation. This policy assumes a functioning monotonic
+source on the qualified platform.
+
+The receipt names the inspected plan and the pre-scan veto, and the native
+plan runs under the existing preparation and deadline allowances. Identity-reset
+utilities clear the local history and timing latch. A restart or another
+backend has its own history. Streaming, partial, scrollable, holdable, nested
+and other invocations remain governed by their existing routing contracts.
+The observed duration is an empirical lower bound, which excludes client
+transport and later statement completion. The policy supplies a local
+operational veto. Independent qualification governs wider latency and benefit
+claims and the admission of new regions. The
+[PQ-107 refined measured result](qualification-results/5e8e7c3f.md) records
+checked-clock tests and independently fitted qualification of the corrected
+runtime. The [original measured result](qualification-results/9566788f.md)
+retains its exact earlier runtime and controlled observations.
 
 ## Reason-code rules
 

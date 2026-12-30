@@ -12,6 +12,7 @@
 #include "nodes/value.h"
 #include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
+#include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
@@ -455,7 +456,15 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
         qi_select_note_failure(execution->top_level_run || execution->client_started, failure_sqlstate, "run",
                                reason, provider);
         /* The trace can fail, so the provider cursor and the lease are released before it. */
-        qi_select_release(execution);
+        PG_TRY();
+        {
+            qi_select_release(execution);
+        }
+        PG_FINALLY();
+        {
+            qi_select_feedback_finish(execution, false);
+        }
+        PG_END_TRY();
         qi_select_trace_failure(execution->top_level_run, failure_sqlstate, "run", reason, provider, committed);
         return;
     }
@@ -467,6 +476,8 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
     }
     if (execution->report_run)
         qi_select_report_run(execution);
+    qi_select_feedback_finish(execution, execution->report_run &&
+                              execution->receipt.committed && execution->exhausted);
     execution->report_run = false;
 }
 
@@ -492,6 +503,7 @@ void
 qi_select_route_reset(void)
 {
     qi_select_capacity_reset();
+    qi_select_feedback_reset();
     qi_select_route_state("none");
 }
 

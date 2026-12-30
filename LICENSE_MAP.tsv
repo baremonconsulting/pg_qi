@@ -99,8 +99,10 @@ docs/public-beta-rollback.md	Apache-2.0 (Baremon-owned text); applicable origina
 docs/public-beta-support.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
 docs/public-beta.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
 docs/qualification-results/113d78c4.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/5e8e7c3f.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
 docs/qualification-results/93ce6dba.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
 docs/qualification-results/94298763.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
+docs/qualification-results/9566788f.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
 docs/qualification-results/fe38c6a4.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Historical/generated evidence or output; no blanket new grant
 docs/qualification-retest-protocol.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
 docs/qualified-claim-boundary.md	Apache-2.0 (Baremon-owned text); applicable original terms	Documentation; historical evidence/grants retained
@@ -268,6 +270,7 @@ src/include/pg_qi/qi_select_provider.h	Apache-2.0	Unchanged explicit shared head
 src/include/pg_qi/qi_select_route.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_select_route_budget_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_select_route_decision_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_select_route_feedback_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_select_route_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_select_route_provider_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_select_route_receipt_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -301,6 +304,7 @@ src/qi_select.c	AGPL-3.0-only	First-party core/supporting code or configuration;
 src/qi_select_route.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_select_route_budget.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_select_route_decision.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_select_route_feedback.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_select_route_provider.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_select_route_receipt.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_select_route_site.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -364,6 +368,7 @@ tests/phase5/test_site_preflight.py	AGPL-3.0-only	First-party core/supporting co
 tests/phase5/verify_spike.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/benefit_model_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/count_cert_parser_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/feedback_clock_contract.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/lifecycle_driver.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/paired_distinct_report.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/pgss_probe/check.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -388,6 +393,7 @@ tests/phase7/select_carrier/protocol.py	AGPL-3.0-only	First-party core/supportin
 tests/phase7/select_carrier/qualified_budget.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_capabilities.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_feedback.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_instance_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_portals.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_protocol.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -418,6 +424,7 @@ tests/phase7/test_select_site_sessions.py	AGPL-3.0-only	First-party core/support
 tests/phase7/test_witness_record.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/verify_benefit_model.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/verify_count_certificate.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/verify_feedback_clock.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/verify_lifecycle.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/verify_noninterference.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/verify_parity.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -520,6 +527,10 @@ tools/phase7/select_site/session_load.py	AGPL-3.0-only	First-party core/supporti
 tools/phase7/select_site/site_affinity.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/site_measurement_seal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/site_scope.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
+tools/phase7/select_site/slow_success/feedback.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/qi_slow_test.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/slow_success/run.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/stop-sealed.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/wait-seal.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/witness_record.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected

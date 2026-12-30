@@ -11,7 +11,6 @@
 #include "executor/executor.h"
 #include "pg_qi/qi_decision_v2.h"
 #include "pg_qi/qi_select_route.h"
-#include "portability/instr_time.h"
 #include "utils/memutils.h"
 
 /* Private interfaces between routing translation units. */
@@ -20,6 +19,38 @@
 #else
 #define QI_SELECT_ROUTE_PRIVATE
 #endif
+
+/* A value snapshot of the exact region observed at the vote. */
+typedef struct QiSelectFeedbackKey
+{
+    const QiSelectProvider *provider;
+    const QiSelectCalibration *calibration;
+    const QiBenefitWindow *window;
+    TimestampTz valid_from;
+    TimestampTz expires_at;
+    QiBenefitWindow profile;
+    uint64 plan_fingerprint;
+    uint64 native_structure;
+    uint64 provider_structure;
+    uint64 runtime_identity;
+    uint64 execution_class;
+    Oid role;
+    Oid session_role;
+    uint32 context;
+    int isolation_level;
+    QiSelectInvocation invocation;
+    QiSelectMonitorProfile monitor_profile;
+} QiSelectFeedbackKey;
+
+typedef struct QiSelectFeedbackObservation
+{
+    QiSelectFeedbackKey key;
+    uint64 generation;
+    unsigned int prior_healthy;
+    bool candidate;
+    bool active;
+    bool probe;
+} QiSelectFeedbackObservation;
 
 struct QiSelectExecution
 {
@@ -69,6 +100,10 @@ struct QiSelectExecution
     uint64 budget_reserve_ns;
     uint64 budget_elapsed_ns;
 
+    /* A completed-run feedback veto is distinct from an exhausted budget. */
+    bool feedback_veto;
+    QiSelectFeedbackObservation feedback;
+
     const QiSelectProvider *provider;
     const QiSelectCalibration *calibration;
     const void *plan_token;
@@ -92,7 +127,7 @@ typedef struct QiSelectProposal
     QiSelectExecution *execution;
     const QiSelectRequest *request;
     QiSelectResources grant;
-    instr_time started;
+    uint64 started_elapsed_ns;
     bool voted;
     bool approved;
     bool budget_active;

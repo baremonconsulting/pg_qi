@@ -77,12 +77,19 @@ void
 qi_select_budget_record_elapsed(QiSelectExecution *execution)
 {
 	uint64		now;
+	uint64		elapsed;
 
-	if (!execution->budget_started)
+	if (!execution->budget_started || execution->budget_elapsed_ns == PG_UINT64_MAX)
 		return;
-	now = qi_stage_clock_ns();
-	execution->budget_elapsed_ns = now >= execution->budget_started_ns ?
-		now - execution->budget_started_ns : PG_UINT64_MAX;
+	if (!qi_stage_clock_try_ns(&now) || now < execution->budget_started_ns)
+	{
+		execution->budget_elapsed_ns = PG_UINT64_MAX;
+		return;
+	}
+	elapsed = now - execution->budget_started_ns;
+	/* An invalid sample cannot restore a spent or untrusted allowance. */
+	execution->budget_elapsed_ns = elapsed >= execution->budget_elapsed_ns ?
+		elapsed : PG_UINT64_MAX;
 }
 
 bool
@@ -131,7 +138,8 @@ qi_select_budget_start(QiSelectProposal *proposal)
 		return false;
 	if (!execution->budget_started)
 	{
-		execution->budget_started_ns = qi_stage_clock_ns();
+		if (!qi_stage_clock_try_ns(&execution->budget_started_ns))
+			return qi_select_budget_veto(execution, "provider_budget");
 		execution->budget_preparation_ns = QI_SELECT_PREPARATION_NS;
 		execution->budget_limit_ns = execution->budget_preparation_ns;
 		execution->budget_started = true;
@@ -147,6 +155,36 @@ qi_select_budget_start(QiSelectProposal *proposal)
 		if (qi_select_budget_reached(proposal))
 			return qi_select_budget_veto(execution, "provider_budget");
 	}
+	return true;
+}
+
+/*
+ * The fitted proposal-duration axis uses two samples of the same checked
+ * preparation clock. Missing or regressed samples end the attempt before
+ * the model can use an optimistic elapsed value.
+ */
+bool
+qi_select_budget_proposal_start(QiSelectProposal *proposal)
+{
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(proposal->execution, "provider_budget");
+	proposal->started_elapsed_ns = proposal->execution->budget_elapsed_ns;
+	return true;
+}
+
+bool
+qi_select_budget_proposal_elapsed(QiSelectProposal *proposal, uint64 *elapsed)
+{
+	QiSelectExecution *execution = proposal->execution;
+
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	if (execution->budget_elapsed_ns < proposal->started_elapsed_ns)
+	{
+		execution->budget_elapsed_ns = PG_UINT64_MAX;
+		return qi_select_budget_veto(execution, "provider_budget");
+	}
+	*elapsed = execution->budget_elapsed_ns - proposal->started_elapsed_ns;
 	return true;
 }
 

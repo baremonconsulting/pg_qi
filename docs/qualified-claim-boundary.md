@@ -75,6 +75,25 @@ distributions failed the interval-margin gate and retain collecting evidence.
 Each successful experimental fit is bound to its own seal and evidence. General mutable sites and grouped SELECT require their own
 qualification.
 
+The [PQ-107 measured result](qualification-results/9566788f.md) records the
+exact runtime's independent six-window reference fit, a controlled prior
+behavioural reproduction and 56 paired experimental requests. Four actual
+slow successes exceeded the fitted upper bound, followed by ten native
+pre-scan refusals and cooldown-separated recovery in both calibrated SQL
+forms. The completion feedback history is bounded and backend-local. Every
+recovery attempt uses the same independent fit. The observation measures a
+server-side lower bound on whole-client completion. Current native benefit,
+provider attribution and broader latency claims require their own paired
+evidence. The previous monitored qualification retains its original identity.
+
+The [PQ-107 clock refinement](qualification-results/5e8e7c3f.md) verifies
+checked monotonic sampling, reversible wall expiry, invalid elapsed refusal,
+identity changes and reset. The corrected runtime independently passed the
+72/108/72 reference pairs, 259,200 native short reads and 56 paired slowdown
+experiment. Both calibrated forms showed actual repeated slow success,
+pre-scan suppression and bounded two-trial recovery. The earlier runtime
+retains its original evidence and recorded clock limitations.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |
@@ -119,6 +138,8 @@ defines the complete versioned reason codes and the form of each record.
 | Missing, ambiguous or incompatible budget registration for the provider's loaded image | `budget_contract`, before a provider attempt. | [Budget policy](production-decision-contract.md#provider-attempt-budget-policy-version-1) |
 | Spent preparation allowance or a private-attempt allowance that cannot satisfy policy version 1 | `provider_budget` before any provider scan. | [Budget policy](production-decision-contract.md#provider-attempt-budget-policy-version-1) |
 | Exhaustion of the approved private materialisation's cooperative time budget | `time_completion` with native execution after the verified private cleanup. Actual PostgreSQL interrupts and independent cleanup errors follow the error contract. | [Fallback contract](production-decision-contract.md#fallback-contract), [PQ-105 measured result](qualification-results/fe38c6a4.md) |
+| Repeated completed-run overruns in one qualified context and backend, exhaustion of its recovery trials, or a full feedback history | `slow_recent`, `slow_requalification` or `slow_state_full` before any provider scan. Recovery uses the unchanged independently fitted region. | [Completion feedback](production-decision-contract.md#completion-feedback) |
+| Missing, invalidated or inconsistent completion-feedback timing evidence | `slow_clock_invalid` before any provider scan. An untrusted clock latches local refusal until identity reset. | [Completion feedback](production-decision-contract.md#completion-feedback) |
 | Unmeasurable source relation or missing value transport proof | `site_storage` or `transport`, respectively. | [Measured site](../tools/phase7/select_site/README.md), [qualification contract](production-decision-contract.md#qualification-of-general-select-routing) |
 | Workload outside all fitted cost and row ranges, or without a unique region or confirmed saving | `uncalibrated`, or, after the statistics-confidence gate passes, a benefit-gate reason such as `profile_unknown`, `profile_ambiguous` or `within_margin`. | [Preconditions](production-decision-contract.md#preconditions), [receipt contract](production-decision-contract.md#receipt-fields-and-reason-codes) |
 

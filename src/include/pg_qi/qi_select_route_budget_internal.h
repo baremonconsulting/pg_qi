@@ -27,6 +27,9 @@ extern const QiSelectBudgetProvider *qi_select_budget_registration(const QiSelec
 extern const QiSelectBudgetProvider *qi_select_budget_provider(const QiSelectProvider *provider) QI_SELECT_ROUTE_PRIVATE;
 extern bool qi_select_budget_start(QiSelectProposal *proposal) QI_SELECT_ROUTE_PRIVATE;
 extern bool qi_select_budget_prepare(QiSelectProposal *proposal) QI_SELECT_ROUTE_PRIVATE;
+extern bool qi_select_budget_proposal_start(QiSelectProposal *proposal) QI_SELECT_ROUTE_PRIVATE;
+extern bool qi_select_budget_proposal_elapsed(QiSelectProposal *proposal,
+											  uint64 *elapsed) QI_SELECT_ROUTE_PRIVATE;
 extern bool qi_select_budget_admit(QiSelectProposal *proposal, const QiBenefitWindow *profile,
 								   QiSelectDelivery delivery) QI_SELECT_ROUTE_PRIVATE;
 extern bool qi_select_budget_reached(QiSelectProposal *proposal) QI_SELECT_ROUTE_PRIVATE;

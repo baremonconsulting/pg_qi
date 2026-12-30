@@ -20,10 +20,10 @@
 #include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
+#include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
-#include "portability/instr_time.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/resowner.h"
@@ -386,11 +386,27 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
         execution->benefit = QI_GATE_UNKNOWN;
         return false;
     }
-    if (decision.recommendation == QI_V2_WOULD_DELEGATE &&
-        !qi_select_budget_admit(proposal, profile, candidate->delivery))
+    if (decision.recommendation == QI_V2_WOULD_DELEGATE)
     {
-        execution->benefit = QI_GATE_VETO;
-        return false;
+        const char *feedback = qi_select_feedback_check(execution, request, candidate, profile);
+
+        if (feedback == NULL)
+        {
+            if (!qi_select_budget_admit(proposal, profile, candidate->delivery))
+            {
+                execution->benefit = QI_GATE_VETO;
+                return false;
+            }
+            feedback = qi_select_feedback_admitted(execution);
+        }
+        if (feedback != NULL)
+        {
+            execution->reason = feedback;
+            execution->benefit = QI_GATE_VETO;
+            execution->plan_fingerprint = candidate->plan_fingerprint;
+            execution->feedback_veto = true;
+            return false;
+        }
     }
     proposal->approved = decision.recommendation == QI_V2_WOULD_DELEGATE;
     if (proposal->approved)
@@ -429,6 +445,8 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     int nest_level = GetCurrentTransactionNestLevel();
     bool completion_refusal;
 
+    /* A prior approved zero-scan refusal may leave a recovery trial pending. */
+    qi_select_feedback_finish(execution, false);
     execution->provider = provider;
     execution->plan_token = NULL;
     execution->plan_fingerprint = 0;
@@ -438,6 +456,7 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     execution->eligible = false;
     execution->safe = false;
     execution->benefit = QI_GATE_NOT_EVALUATED;
+    execution->feedback_veto = false;
     execution->receipt = (QiSelectProviderReceipt) {0};
     execution->calibration = site;
 
@@ -461,9 +480,13 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
         goto decline;
     }
     CHECK_FOR_INTERRUPTS();
+    if (!qi_select_budget_proposal_start(&proposal))
+    {
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
+    }
     execution->attempts++;
     execution->reason = "capacity";
-    INSTR_TIME_SET_CURRENT(proposal.started);
     execution->lease = execution->calibration->reserve(request, &proposal.grant, &refusal);
     if (execution->lease == NULL)
     {
@@ -567,7 +590,7 @@ qi_select_calibrated_proposals(QiSelectExecution *execution, const QiSelectReque
         if (!qi_select_calibration_matches(site, provider))
             continue;
         qi_select_propose(execution, request, provider, site);
-        if (execution->cursor != NULL || execution->budget_terminal ||
+        if (execution->cursor != NULL || execution->budget_terminal || execution->feedback_veto ||
             qi_select_completion_refusal(execution->receipt.refusal))
             return;
         MemoryContextReset(proposal_memory);
@@ -887,7 +910,7 @@ qi_select_choose(QiSelectExecution *execution, const QiSelectRequest *request)
                 !qi_select_planner_attested(execution, provider))
                 continue;
             qi_select_calibrated_proposals(execution, request, provider, proposal_memory);
-            if (execution->cursor != NULL || execution->budget_terminal ||
+            if (execution->cursor != NULL || execution->budget_terminal || execution->feedback_veto ||
                 qi_select_completion_refusal(execution->receipt.refusal))
                 break;
         }

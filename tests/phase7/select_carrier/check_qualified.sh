@@ -16,6 +16,7 @@ test ! -e "$output"
 mkdir -m 0700 "$output"
 output=$(realpath "$output")
 trap 'finish_select_suite "$?" "$pgbin" "$output"' EXIT
+PG_CONFIG="$config" bash "$site/../verify_feedback_clock.sh" | tee "$output/feedback-clock.txt"
 mkdir -m 0700 "$output/socket"
 cp "$site/pg_qi_select_site_lab.c" "$output/"
 
@@ -318,6 +319,12 @@ printf '\377\377' | dd of="$output/data/$toast" bs=1 seek=12 count=2 conv=notrun
 start_main
 python3 "$site/qualified_budget.py" "$output/socket" --output "$output/budget-evidence.json" \
     --pairs "${QI_SELECT_BUDGET_BENCHMARK_PAIRS:-0}" | tee "$output/budget.txt"
+feedback_options=()
+if [[ ${QI_SELECT_FEEDBACK_EXTENDED:-0} == 1 ]]; then
+    feedback_options+=(--extended)
+fi
+python3 "$site/qualified_feedback.py" "$output/socket" --output "$output/feedback-evidence.json" \
+    "${feedback_options[@]}" | tee "$output/feedback.txt"
 python3 "$site/qualified_protocol.py" "$output/socket" | tee "$output/protocol.txt"
 python3 "$site/qualified_capabilities.py" "$output/socket" | tee "$output/capabilities.txt"
 python3 - "$output/postmaster.log" <<'PY'
