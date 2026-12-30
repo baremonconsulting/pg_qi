@@ -9,9 +9,7 @@ from pathlib import Path
 from . import contract, run
 
 
-RELATIONS = (
-    "public.comparison_heap", "qib06.objects", "qib06.edges", "qib06.objects_pkey", "qib06.edges_pkey",
-)
+OLTP_RELATIONS = ("qib06.objects", "qib06.edges", "qib06.objects_pkey", "qib06.edges_pkey")
 
 
 def prepare(base, frozen, corpus_sha256, oltp_sha256, build, site, pilot):
@@ -24,6 +22,8 @@ def prepare(base, frozen, corpus_sha256, oltp_sha256, build, site, pilot):
     if any(path.is_symlink() for path in base.rglob("*")):
         raise ValueError("the measured-site PGDATA must be self-contained")
     run.installed_identity(build, site, site.parent / "calibration.json")
+    family = run.site_family(site)
+    analytic = "public." + run.analytic_relation(family)
     pilot.mkdir(mode=0o700)
     for name in ("frozen", "socket"):
         (pilot / name).mkdir(mode=0o700)
@@ -46,18 +46,18 @@ def prepare(base, frozen, corpus_sha256, oltp_sha256, build, site, pilot):
         psql = (prefix / "bin/psql", "-XqAt", "-h", socket, "-d", "postgres", "-v", "ON_ERROR_STOP=1")
         with (pilot / "setup-fixture.log").open("x") as log:
             subprocess.run([*psql, "-f", pilot / "frozen/oltp.sql"], stdout=log, stderr=subprocess.STDOUT, check=True)
-        counts = run.command(*psql, "-c", """SELECT
-            (SELECT count(*) FROM public.comparison_heap),
+        counts = run.command(*psql, "-c", f"""SELECT
+            (SELECT count(*) FROM {analytic}),
             (SELECT count(*) FROM qib06.objects),
             (SELECT count(*) FROM qib06.edges)""")
         if tuple(map(int, counts.split("|"))) != (2100000, corpus["object_fixture_keys"], corpus["edge_fixture_keys"]):
             raise ValueError(f"unexpected prepared fixture counts: {counts}")
-        relations = ", ".join(f"'{name}'::regclass" for name in RELATIONS)
+        relations = ", ".join(f"'{name}'::regclass" for name in (analytic, *OLTP_RELATIONS))
         paths = run.command(*psql, "-c", f"""SELECT relname, pg_relation_filepath(oid), pg_relation_size(oid)
                                               FROM pg_catalog.pg_class WHERE oid IN ({relations}) ORDER BY oid""")
     with (pilot / "relations.tsv").open("x") as stream:
         stream.write(paths + "\n")
-    run.relation_paths(pilot)
+    run.relation_paths(pilot, family)
 
 
 def main():

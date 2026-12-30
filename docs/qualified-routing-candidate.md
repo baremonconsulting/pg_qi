@@ -13,11 +13,17 @@ candidate-level qualification gates.
 
 ## Supported stack
 
-The target stack for qualification uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,
-pg_duckdb 1.2.3 with the pinned 48-patch provider series and the official DuckDB 2.0.1 library. The earlier
-qualification results apply to the build with pg_duckdb 1.2.2. The integration candidate requires its own
-qualification evidence and build-bound calibration. The reference environment is Ubuntu 24.04 with GCC 13
-and Clang 18. The build manifest records the exact revisions, toolchain and installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
+The PQ-98 development target uses the beta build recipe on Linux x86_64, PostgreSQL 18.7 with assertions,
+pg_duckdb 1.2.3 with the pinned 49-patch provider series and the official DuckDB 2.0.1 library. The earlier
+accepted 48-patch and released pg_duckdb 1.2.2 qualifications apply to their recorded installations. Each new
+development pin requires its own measured acceptance and build-bound calibration. The reference environment
+is Ubuntu 24.04 with GCC 13 and Clang 18. The build manifest records the exact revisions, toolchain and
+installed binaries. [Dependency pins](../deps/pg_duckdb.env) · [Build scripts](../scripts/beta/)
+
+The [PQ-98 candidate results](qualification-results/22df4f90.md) record successful separate unmonitored
+scalar and grouped measured-site qualifications. The complete QIB-06 mixed pilot returned FAIL/PASS, leaving
+the mixed-workload acceptance gate failed. The [historical claim boundary](qualified-claim-boundary.md)
+continues to govern the previously accepted provider and reference scope.
 
 The measured site must be built and calibrated on those exact binaries. Its calibration uses schema
 `pg_qi.select_site.v4` and calibration version 11. A site built for an earlier calibration version cannot authorise delegation. The CI compiles pg_qi and runs the regression, integration and routing
@@ -31,10 +37,15 @@ boundaries for a future qualified calibration. A matching window alone
 cannot establish current data/statistics applicability. The current reference
 site retains the PostgreSQL plan when this proof is unavailable.
 
-- **Query and protocol.** The site is calibrated for one analytic query on the synthetic comparison heap. That query
+- **Scalar query and protocol.** The original site is calibrated for one analytic query on the synthetic comparison heap. That query
   is seven `count(DISTINCT ...)` aggregates with a numeric literal. It is calibrated in two forms: the simple-protocol
   literal and the custom-plan Bind. Both use text results and materialised delivery. Other queries, generic plans,
   binary output, partial reads and cache states outside the calibrated window stay native.
+- **PQ-98 grouped candidate.** A separate ordinary-heap reference has one nullable `smallint` grouping key,
+  direct `COUNT` and `SUM` of bounded `smallint` inputs and a typed `bigint` range predicate. The result is
+  explicitly ordered by the key with `NULLS FIRST`. Its separate seal and two prospectively declared cost
+  regions bind the fitted text-result, materialised simple/custom Bind windows. Complete mixed-pilot
+  acceptance remains subject to QIB-06.
 - **Sessions.** The site counts every client connection to the server, idle or active, in any database.
   - With one connection, the site covers fresh, reused and reinitialised provider instances.
   - With four connections, it covers fresh and reused instances.

@@ -104,3 +104,27 @@ Bind, pg_duckdb must report the PostgreSQL scan it runs for DuckDB (duckdb.log_p
 point-reads.sh then measures cheap TAO-style point reads by key, by the method and against the limits that
 point-reads.json defines and dates, including every revision of them, and fails unless every query kind and protocol
 stays within those limits and no point read is delegated.
+
+PQ-98 grouped family (2026-12-29): this is a separate unmonitored calibration of the bounded ordinary-heap
+grouped COUNT/SUM query defined by grouped_subject.py. The independent heap proof covers the complete nullable
+smallint key and all direct aggregate inputs. The result descriptor, ordered DataRow digest, row count, command
+tag and transaction status must agree for every native/provider pair. The seal binds the family, fixture and
+exact proof/subject sources. The original scalar protocol remains applicable to its own independently sealed heap.
+
+The earlier broad grouped windows failed their predeclared timing gates and remain failed qualification attempts.
+The new candidate prospectively separates the two bounded cost regions around the unchanged QIB-06 thresholds.
+The fitting, validation and confirmation values for each region are disjoint:
+
+  cohort  training                  validation                confirmation
+  low     345001, 375001, 420001     360001, 390001, 405001     385001, 392001
+  high    665001, 700001, 755001     680001, 715001, 740001     710001, 718001
+
+Training uses four pairs per input (seed 16497913), validation six (82401151), confirmation six (97581397).
+Each SQL form/instance/session/cohort group retains 12, 18 and 12 pairs and the same coverage, envelope,
+sign-test, confirmation and point-read limits above. On four CPUs this is 144 training, 216 validation and
+144 untouched confirmation pairs. The fitted native cost bounds of the two regions must be disjoint for
+the corresponding form, instance and session count; a cohort label alone cannot establish runtime admission.
+All included groups must pass. The original QIB-06 requests (385001 and 710001) remain in the confirmation set.
+Only a completely successful fit may write fitted windows; only successful confirmation can support the subsequent
+measured gates and generated differential. The fitted module also checks changed affinity and expiry with actual
+native/provider observations, and retains the complete reservation, data/statistics and point-read controls.

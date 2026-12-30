@@ -8,6 +8,12 @@ This protocol establishes the evidence for the four supported stock
 acceptance thresholds and the bounded measured reference workload. Their
 limits are retained by this protocol.
 
+The monitored matrix covers the scalar reference family. PQ-98 adds a separately
+sealed and independently fitted grouped family to the unmonitored qualification.
+See the fit protocol for its predeclared cohorts and holdouts. Grouped results
+do not establish a monitored grouped profile; the earlier monitored evidence
+continues to apply to its exact recorded source and installation.
+
 ## Freeze the candidate and the plan
 
 Use the approved Linux x86_64 PostgreSQL 18.7 assertion build, the pinned

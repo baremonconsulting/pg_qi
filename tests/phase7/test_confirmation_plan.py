@@ -275,12 +275,12 @@ class MeasureCommandTest(unittest.TestCase):
             return subprocess.run([sys.executable, str(MEASURE), temporary, *args], capture_output=True, text=True,
                                   check=False, env=environment, timeout=60)
 
-    def test_only_the_triple_aggregate_is_measured(self):
+    def test_unknown_measured_family_is_refused(self):
         for aggregate in ("count", "distinct"):
             with self.subTest(aggregate=aggregate):
                 result = self.run_measure(aggregate, "training", PGQI_MEASURE_REPEATS="4", PGQI_MEASURE_SEED="1")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("measures only the triple aggregate", result.stderr)
+                self.assertIn("requires the triple or grouped measured family", result.stderr)
 
     def test_training_and_validation_need_their_repeat_count_and_seed(self):
         for missing in ("PGQI_MEASURE_REPEATS", "PGQI_MEASURE_SEED"):

@@ -48,8 +48,8 @@ def control_client(socket):
         time.sleep(.005)
 
 
-def cancelled_read(socket, log):
-    statement = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(run.SMOKE_THRESHOLD)
+def cancelled_read(socket, log, family="triple"):
+    statement = run.analytic_literal(run.control_threshold(family), family)
     with control_client(socket) as (wire, target), log.open("rb") as witness:
         configure(wire, "qualified")
         query(wire, "SET duckdb.log_pg_explain=on")
@@ -94,11 +94,11 @@ def backend_writes(pid):
     return int(fields["wchar"])
 
 
-def stop_and_restore(socket, before, checksums, expected_seal=None):
+def stop_and_restore(socket, before, checksums, expected_seal=None, family="triple"):
     seals = {}
-    threshold = run.SMOKE_THRESHOLD
-    literal = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(threshold)
-    bound = run.ANALYTIC.format(amount="$2") + "$1"
+    threshold = run.control_threshold(family)
+    literal = run.analytic_literal(threshold, family)
+    bound, oids = run.query_specs(family)["analytic_bind"]
     with control_client(socket) as (wire, pid):
         configure(wire, "qualified")
         start_writes = backend_writes(pid)
@@ -112,9 +112,13 @@ def stop_and_restore(socket, before, checksums, expected_seal=None):
     with control_client(socket) as (wire, pid):
         configure(wire, "qualified")
         query(wire, "BEGIN READ ONLY")
-        parse = message(b"P", b"stop_sample\0" + bound.encode() + b"\0" + struct.pack("!HII", 2, 20, 1700))
-        numeric = run.AMOUNT.encode()
-        values = struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, threshold, len(numeric)) + numeric + struct.pack("!H", 0)
+        parameters = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
+        parse = message(b"P", b"stop_sample\0" + bound.encode() + b"\0" + parameters)
+        if family == "grouped":
+            values = struct.pack("!HHHIqH", 1, 1, 1, 8, threshold, 0)
+        else:
+            numeric = run.AMOUNT.encode()
+            values = struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, threshold, len(numeric)) + numeric + struct.pack("!H", 0)
         bind = message(b"B", b"pending\0stop_sample\0" + values)
         execute = message(b"E", b"pending\0" + struct.pack("!I", 0))
         start_writes = backend_writes(pid)
@@ -133,8 +137,10 @@ def stop_and_restore(socket, before, checksums, expected_seal=None):
         assert any(b"Seq Scan" in item[0] for item in stopped_plan)
         assert all(b"Custom Scan" not in item[0] for item in stopped_plan)
         assert data_rows(query(wire, literal)) == rows
-        query(wire, "PREPARE qib_stop_check(bigint, numeric) AS " + bound)
-        assert data_rows(query(wire, f"EXECUTE qib_stop_check({threshold}, {run.AMOUNT})")) == rows
+        types = "bigint" if family == "grouped" else "bigint, numeric"
+        inputs = str(threshold) if family == "grouped" else f"{threshold}, {run.AMOUNT}"
+        query(wire, f"PREPARE qib_stop_check({types}) AS " + bound)
+        assert data_rows(query(wire, f"EXECUTE qib_stop_check({inputs})")) == rows
         if expected_seal is not None:
             seals["stopped"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
     with control_client(socket) as (wire, _):
@@ -200,10 +206,11 @@ def collect(pilot, prefix, site, logs):
     if expected_seal is not None:
         checksums.append(site.parent / "seal-binding.json")
     before = run.command("sha256sum", *checksums)
+    family = run.site_family(site)
     with run.server(pilot, prefix, site, "qualified", 1, log) as (socket, _):
-        run.prepare_cache(run.relation_paths(pilot), "warm")
-        stop = attempt(stop_and_restore, socket, before, checksums, expected_seal)
-        cancellations = [attempt(cancelled_read, socket, log) for _ in range(12)]
+        run.prepare_cache(run.relation_paths(pilot, family), "warm")
+        stop = attempt(stop_and_restore, socket, before, checksums, expected_seal, family)
+        cancellations = [attempt(cancelled_read, socket, log, family) for _ in range(12)]
     times = sorted(row["elapsed_ms"] for row in cancellations if "elapsed_ms" in row)
     p95 = times[math.ceil(.95 * len(times)) - 1] if times else None
     spill = source_spill_evidence(prefix)

@@ -13,30 +13,35 @@ from tests.phase7.select_carrier.measured_stats_confidence import (
 from tests.phase7.select_carrier.protocol import assert_error, connect, one_value, query, send, sql
 from tests.phase7.select_carrier.qualified_reuse import outcome
 from tests.phase7.select_carrier.qualified_timings import configure, evidence, read
-from tools.phase7.qib06 import run
+from tools.phase7.qib06 import report, run
+
+
+UNCALIBRATED = "not_observed;reason=uncalibrated;engine=postgresql"
 
 
 def current_seal(wire):
     return one_value(wire, "SHOW qi_select_test.data_seal").decode()
 
 
-def same_results(wire, kind):
-    adopted = outcome(read(wire, kind))
-    receipt = evidence(wire)
+def same_results(wire, kind, family):
+    adopted = outcome(read(wire, kind, family))
+    raw = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+    receipt = report.receipt_fields(raw)
     query(wire, "SET pg_qi.routing_mode=off")
-    native = outcome(run.perform(wire, [kind, run.SMOKE_THRESHOLD]))
+    native = outcome(run.perform(wire, [kind, run.control_threshold(family)], family))
     assert adopted == native and adopted["sqlstate"] == "00000", (adopted, native)
-    return {"result": adopted, "native_result": native, "receipt": receipt}
+    return {"result": adopted, "native_result": native, "receipt": receipt,
+            **({"uncalibrated_receipt": raw} if family == "grouped" and raw == UNCALIBRATED else {})}
 
 
-def positive(socket, seal):
+def positive(socket, seal, family):
     records = {}
     for kind in ("analytic_literal", "analytic_bind"):
         with connect(socket, timeout=120) as wire:
             configure(wire, "qualified", False)
             wait_single(wire)
             assert current_seal(wire) == seal
-            record = same_results(wire, kind)
+            record = same_results(wire, kind, family)
             receipt = record["receipt"]
             assert (receipt["engine"], receipt["provider_scans"], receipt["reason"]) == (
                 "duckdb", "1", "selected"), record
@@ -47,6 +52,9 @@ def positive(socket, seal):
 
 def refuse(record, statistics=True):
     receipt = record["receipt"]
+    if not statistics and record.get("uncalibrated_receipt") == UNCALIBRATED:
+        assert receipt == {"engine": "postgresql", "reason": "uncalibrated"}, record
+        return
     assert receipt["engine"] == "postgresql" and receipt["provider_scans"] == "0", record
     if statistics:
         assert receipt["reason"] == "stats_unconfident", record
@@ -59,13 +67,14 @@ def stop_guard(wire):
     assert stopped == b"t" and current_seal(wire) == "unavailable"
 
 
-def blocked_maintenance(wire):
+def blocked_maintenance(wire, family):
+    relation = run.analytic_relation(family)
     query(wire, "SET pg_qi.routing_mode=off")
     query(wire, "SET lock_timeout='100ms'")
     operations = {
-        "heap_update": "UPDATE comparison_heap SET aa=-32768 WHERE id=700000",
-        "analyze": "ANALYZE comparison_heap",
-        "create_index": "CREATE INDEX sealed_heap_test_idx ON comparison_heap (id)",
+        "heap_update": f"UPDATE {relation} SET aa=-32768 WHERE id=700000",
+        "analyze": f"ANALYZE {relation}",
+        "create_index": f"CREATE INDEX sealed_heap_test_idx ON {relation} (id)",
     }
     for statement in operations.values():
         assert_error(send(wire, sql(statement)), b"55P03")
@@ -74,10 +83,11 @@ def blocked_maintenance(wire):
     return {name: "55P03" for name in operations}
 
 
-def mutate_data(socket, seal):
-    records = {"positive": positive(socket, seal)}
+def mutate_data(socket, seal, family):
+    relation = run.analytic_relation(family)
+    records = {"positive": positive(socket, seal, family)}
     with connect(socket, timeout=120) as writer:
-        records["locked_operations"] = blocked_maintenance(writer)
+        records["locked_operations"] = blocked_maintenance(writer, family)
         query(writer, "CREATE TABLE seal_unrelated(n integer)")
         query(writer, "INSERT INTO seal_unrelated VALUES (1)")
         assert one_value(writer, "SELECT count(*) FROM seal_unrelated") == b"1"
@@ -90,79 +100,80 @@ def mutate_data(socket, seal):
     with connect(socket, timeout=120) as reader:
         begin_reader(reader, "cache")
         wait_single(reader)
-        initial = mod_count(reader)
+        initial = mod_count(reader, family)
         assert initial == 0, initial
-        record = compare(reader, "positive_long_reader", initial)
+        record = compare(reader, "positive_long_reader", initial, family)
         assert (record["receipt"]["engine"], record["receipt"]["provider_scans"],
                 record["receipt"]["reason"]) == ("duckdb", "1", "selected"), record
         records["positive_long_reader"] = record
         with connect(socket, timeout=120) as writer:
             stop_guard(writer)
-            records["overlap_after_guard_stop"] = blocked_maintenance(writer)
+            records["overlap_after_guard_stop"] = blocked_maintenance(writer, family)
         wait_single(reader)
         assert current_seal(reader) == "unavailable"
-        records["long_reader_revoked"] = compare(reader, "long_reader_revoked", initial)
+        records["long_reader_revoked"] = compare(reader, "long_reader_revoked", initial, family)
         refuse(records["long_reader_revoked"])
         query(reader, "ROLLBACK")
 
     with connect(socket, timeout=120) as reader:
         begin_reader(reader, "cache")
         wait_single(reader)
-        initial = mod_count(reader)
+        initial = mod_count(reader, family)
         assert initial == 0, initial
         assert current_seal(reader) == "unavailable"
-        records["guard_stopped"] = compare(reader, "guard_stopped", initial)
+        records["guard_stopped"] = compare(reader, "guard_stopped", initial, family)
         refuse(records["guard_stopped"])
         with connect(socket, timeout=120) as writer:
             query(writer, "SET pg_qi.routing_mode=off")
             query(writer, "SET lock_timeout='2s'")
-            changed = query(writer, "UPDATE comparison_heap SET aa=-32768 WHERE id=700000")
+            changed = query(writer, f"UPDATE {relation} SET aa=-32768 WHERE id=700000")
             assert (b"C", b"UPDATE 1\0") in changed, changed
         wait_single(reader)
-        assert native_count(reader, "SELECT count(*) FROM comparison_heap WHERE id=700000 AND aa=-32768") == 1
-        cached = mod_count(reader)
+        assert native_count(reader, f"SELECT count(*) FROM {relation} WHERE id=700000 AND aa=-32768") == 1
+        cached = mod_count(reader, family)
         assert cached == initial, cached
-        records["cached_after_commit"] = compare(reader, "cached_after_commit", cached)
+        records["cached_after_commit"] = compare(reader, "cached_after_commit", cached, family)
         refuse(records["cached_after_commit"])
         query(reader, "SELECT pg_stat_clear_snapshot()")
         query(reader, "SET LOCAL stats_fetch_consistency=none")
-        low = wait_published(reader, 1)
+        low = wait_published(reader, 1, family)
         assert low == 1, low
-        records["fresh_low_after_commit"] = compare(reader, "fresh_low_after_commit", low)
+        records["fresh_low_after_commit"] = compare(reader, "fresh_low_after_commit", low, family)
         refuse(records["fresh_low_after_commit"])
         query(reader, "ROLLBACK")
     return records
 
 
-def mutate_stats(socket, seal):
-    records = {"positive": positive(socket, seal)}
+def mutate_stats(socket, seal, family):
+    relation = run.analytic_relation(family)
+    records = {"positive": positive(socket, seal, family)}
     with connect(socket, timeout=120) as writer:
         stop_guard(writer)
-        query(writer, "ALTER TABLE comparison_heap ALTER COLUMN ag SET STATISTICS 200")
-        query(writer, "ANALYZE comparison_heap (ag)")
+        query(writer, f"ALTER TABLE {relation} ALTER COLUMN ag SET STATISTICS 200")
+        query(writer, f"ANALYZE {relation} (ag)")
         assert current_seal(writer) == "unavailable"
-    records["unarmed"] = rejected(socket)
+    records["unarmed"] = rejected(socket, family)
     return records
 
 
-def rejected(socket):
+def rejected(socket, family):
     with connect(socket, timeout=120) as wire:
         configure(wire, "qualified", False)
         wait_single(wire)
         assert current_seal(wire) == "unavailable"
-        record = same_results(wire, "analytic_literal")
+        record = same_results(wire, "analytic_literal", family)
         # A changed plan can be refused by an earlier existing eligibility gate.
         refuse(record, statistics=False)
         return record
 
 
-def different_seal(socket, seal, calibration):
+def different_seal(socket, seal, calibration, family):
     assert seal != calibration["data_seal_sha256"]
     with connect(socket, timeout=120) as wire:
         configure(wire, "qualified", False)
         wait_single(wire)
         assert current_seal(wire) == seal
-        record = same_results(wire, "analytic_literal")
+        record = same_results(wire, "analytic_literal", family)
         refuse(record, statistics=False)
         receipt = record["receipt"]
         # A genuine proof for a different statistical snapshot cannot reuse the
@@ -191,16 +202,16 @@ def wait_reservation_control(log, marker, pending):
         time.sleep(0.01)
 
 
-def reservation_error(socket, seal):
+def reservation_error(socket, seal, family):
     with connect(socket, timeout=120) as wire:
         begin_reservation_control(wire, seal)
-        failed = run.perform(wire, ["analytic_literal", run.SMOKE_THRESHOLD])
+        failed = run.perform(wire, ["analytic_literal", run.control_threshold(family)], family)
         assert (failed["sqlstate"], failed["transaction"], failed["row_count"]) == ("57014", "E", 0), failed
         query(wire, "ROLLBACK")
         capacity = one_value(wire, "SHOW qi_select_test.capacity").decode()
         assert capacity == "free", capacity
         begin_reader(wire, "cache")
-        recovery = compare(wire, "after_reservation_error", mod_count(wire))
+        recovery = compare(wire, "after_reservation_error", mod_count(wire, family), family)
         receipt = recovery["receipt"]
         assert (receipt["engine"], receipt["provider_scans"], receipt["reason"]) == ("duckdb", "1", "selected"), recovery
         query(wire, "ROLLBACK")
@@ -209,12 +220,12 @@ def reservation_error(socket, seal):
                 "capacity_after_rollback": capacity, "same_backend_recovery": recovery}
 
 
-def reservation_terminated(socket, seal, log):
+def reservation_terminated(socket, seal, log, family):
     with connect(socket, timeout=120) as reader:
         begin_reservation_control(reader, seal)
         pid = int(one_value(reader, "SELECT pg_backend_pid()"))
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(run.perform, reader, ["analytic_literal", run.SMOKE_THRESHOLD])
+            pending = pool.submit(run.perform, reader, ["analytic_literal", run.control_threshold(family)], family)
             wait_reservation_control(log, "measured seal reservation control: waiting for backend termination", pending)
             with connect(socket, timeout=120) as controller:
                 query(controller, "SET pg_qi.routing_mode=off")
@@ -228,19 +239,19 @@ def reservation_terminated(socket, seal, log):
             else:
                 raise AssertionError("the controlled backend did not terminate")
     return {"terminated": True, "capacity_after_exit": capacity, "seal_after_exit": seal,
-            "recovery": positive(socket, seal)}
+            "recovery": positive(socket, seal, family)}
 
 
-def reservation_revoked(socket, seal, log):
+def reservation_revoked(socket, seal, log, family):
     with connect(socket, timeout=120) as reader:
         begin_reservation_control(reader, seal)
-        request = ["analytic_literal", run.SMOKE_THRESHOLD]
+        request = ["analytic_literal", run.control_threshold(family)]
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(run.perform, reader, request)
+            pending = pool.submit(run.perform, reader, request, family)
             wait_reservation_control(log, "measured seal reservation control: waiting for revocation", pending)
             with connect(socket, timeout=120) as writer:
                 stop_guard(writer)
-                locked = blocked_maintenance(writer)
+                locked = blocked_maintenance(writer, family)
             result = outcome(pending.result(timeout=120))
         receipt = evidence(reader)
         assert current_seal(reader) == "unavailable"
@@ -248,7 +259,7 @@ def reservation_revoked(socket, seal, log):
         assert capacity == "free", capacity
         wait_single(reader)
         query(reader, "SET LOCAL pg_qi.routing_mode=off")
-        native = outcome(run.perform(reader, request))
+        native = outcome(run.perform(reader, request, family))
         assert result == native and result["sqlstate"] == "00000", (result, native)
         record = {"result": result, "native_result": native, "receipt": receipt,
                   "capacity_after_refusal": capacity, "locked_after_revocation": locked}
@@ -258,21 +269,24 @@ def reservation_revoked(socket, seal, log):
 
 
 def main(socket, action, binding, calibration, log=None):
-    seal = json.loads(binding.read_text())["binding_sha256"]
+    manifest = json.loads(binding.read_text())
+    seal = manifest["binding_sha256"]
+    family = manifest.get("family", "triple")
+    assert family == json.loads(calibration.read_text()).get("family", "triple")
     if action == "data":
-        result = mutate_data(socket, seal)
+        result = mutate_data(socket, seal, family)
     elif action == "statistics":
-        result = mutate_stats(socket, seal)
+        result = mutate_stats(socket, seal, family)
     elif action == "rejected":
-        result = rejected(socket)
+        result = rejected(socket, family)
     elif action == "different-seal":
-        result = different_seal(socket, seal, json.loads(calibration.read_text()))
+        result = different_seal(socket, seal, json.loads(calibration.read_text()), family)
     elif action == "reservation-error":
-        result = reservation_error(socket, seal)
+        result = reservation_error(socket, seal, family)
     elif action == "reservation-terminated":
-        result = reservation_terminated(socket, seal, log)
+        result = reservation_terminated(socket, seal, log, family)
     elif action == "reservation-revoked":
-        result = reservation_revoked(socket, seal, log)
+        result = reservation_revoked(socket, seal, log, family)
     else:
         raise ValueError(f"unknown measured seal check {action}")
     print(json.dumps(result, indent=2, sort_keys=True), flush=True)

@@ -8,9 +8,9 @@ from pathlib import Path
 from statistics import median
 
 from margin_evidence import stage_summary
-from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, group_name,
-                              instance_confirmation_plan, measurement_groups, sample_affinity)
-from seal_binding import read_binding, sample_binding
+from measurement_plan import (GROUPED_COHORTS, LANES, PROFILE_SCHEMA, calibration_affinity, group_name, grouped_descriptor,
+                              instance_confirmation_plan, measurement_profiles, sample_affinity, sample_family, sample_profile)
+from seal_binding import binding_family, read_binding, sample_binding
 
 
 class ConfirmationFailed(Exception):
@@ -26,12 +26,12 @@ class ConfirmationPerformanceFailed(ConfirmationFailed):
         self.groups = groups
 
 
-def pair_samples(rows, affinity=None):
+def pair_samples(rows, affinity=None, family="triple"):
     if not isinstance(rows, list):
         raise ValueError("confirmation samples must be an array")
     expected = {
         (block, instance, form, sessions, lane): value
-        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan(affinity))
+        for block, (instance, form, sessions, value, lanes) in enumerate(instance_confirmation_plan(affinity, family))
         for lane in lanes
     }
     pairs = {}
@@ -49,7 +49,8 @@ def pair_samples(rows, affinity=None):
         if type(row["input"]) is not int or row["input"] != expected[key]:
             raise ValueError(f"wrong input for confirmation sample {key!r}")
         seen.add(key)
-        group = group_name(form, instance, sessions)
+        _, _, _, cohort = sample_profile(row, family)
+        group = group_name(form, instance, sessions, cohort)
         pairs.setdefault(group, {}).setdefault(block, {})[lane] = row
     missing = expected.keys() - seen
     if missing:
@@ -63,12 +64,15 @@ def profiles(calibration):
     suffix = calibration["sample_sha256"][:16]
     groups = {}
     windows = calibration["windows"]
-    for instance, form, sessions in measurement_groups(calibration_affinity(calibration)):
-        group = group_name(form, instance, sessions)
+    family = calibration.get("family", "triple")
+    for instance, form, sessions, cohort in measurement_profiles(calibration_affinity(calibration), family):
+        group = group_name(form, instance, sessions, cohort)
         name = f"{group}-{suffix}"
         profile = windows[name]
         if (profile["form"], profile["instance"], profile["sessions"]) != (form, instance, sessions):
             raise ValueError(f"{name} has a different calibrated instance, SQL form or session load")
+        if profile.get("cohort") != cohort:
+            raise ValueError(f"{name} has a different calibrated cohort")
         groups[group] = name, form, profile
     if len(groups) != len(windows):
         raise ValueError("unexpected calibration profiles")
@@ -79,9 +83,17 @@ def confirm(calibration, rows):
     # Calibrations are per instance class, SQL form and session load (PQ-86); the per-form ones before it have no schema.
     if calibration.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unsupported calibration schema")
-    samples = pair_samples(rows, calibration_affinity(calibration))
+    family = calibration.get("family", "triple")
+    samples = pair_samples(rows, calibration_affinity(calibration), family)
     if sample_binding(rows) != calibration.get("data_seal_sha256"):
         raise ValueError("confirmation samples use a different data seal from calibration")
+    if sample_family(rows) != family:
+        raise ValueError("confirmation samples use a different measured SQL family")
+    if family == "grouped" and grouped_descriptor(rows) != calibration["descriptor"]:
+        raise ValueError("confirmation result descriptor differs from the fitted family")
+    if family == "grouped" and calibration.get("cohorts") != {
+            key: {phase: list(values) for phase, values in cohort.items()} for key, cohort in GROUPED_COHORTS.items()}:
+        raise ValueError("grouped calibration differs from the frozen cohort plan")
     # Confirmation is independent of the calibration only on inputs that neither fitted nor validated it.
     reused = sorted(set(calibration["calibration_inputs"]) & {row["input"] for row in rows})
     if reused:
@@ -160,8 +172,11 @@ def main(root):
         calibration = json.loads(calibration_source)
         rows = json.loads(sample_source)
         if (root / "seal-binding.json").is_file() or "data_seal_sha256" in calibration:
-            if read_binding(root)["binding_sha256"] != calibration.get("data_seal_sha256"):
+            binding = read_binding(root)
+            if binding["binding_sha256"] != calibration.get("data_seal_sha256"):
                 raise ValueError("confirmation data seal differs from the measurement binding")
+            if binding_family(binding) != calibration.get("family", "triple"):
+                raise ValueError("confirmation family differs from its data seal")
         report = confirm(calibration, rows)
     except ConfirmationPerformanceFailed as error:
         # A failed confirmation is retained separately from the successful

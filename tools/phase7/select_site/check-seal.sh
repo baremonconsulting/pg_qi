@@ -7,7 +7,9 @@ dir=$(cd "$(dirname "$0")" && pwd)
 source "$dir/env.sh"
 mkdir -m 700 "$dir/.phase-seal" "$dir/seal-check" "$dir/ss"
 (cd "$dir" && sha256sum --strict -c prepared-seal.sha256) >"$dir/seal-check-inputs.txt"
+(cd "$dir" && sha256sum --strict -c prepared-workload.sha256) >>"$dir/seal-check-inputs.txt"
 sha256sum --strict -c "$dir/confirmation-binaries.sha256" >>"$dir/seal-check-inputs.txt"
+sha256sum --strict -c "$dir/confirmation-calibration.sha256" >>"$dir/seal-check-inputs.txt"
 pg_config="$PREFIX/bin/pg_config"
 pgbin=$("$pg_config" --bindir)
 if "$pgbin/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then exit 1; fi
@@ -72,6 +74,7 @@ check rejected "$dir/seal-binding.json" stats-rejected
 new="$root/new-site"
 mkdir -m 700 "$new"
 cp "$dir/"{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,site_measurement_seal.h,build_ids.h,windows.h,seal_binding.py,comparison-heap-proof.sql,seal-catalog.sql,seal-identity.sql} "$new/"
+cp "$dir/"{family.txt,fixture.sql,grouped_subject.py} "$new/"
 cp -R "$dir/include" "$new/"
 "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$socket" postgres \
     -c 'SET search_path=pg_catalog' -c 'BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY' -f "$new/comparison-heap-proof.sql" \

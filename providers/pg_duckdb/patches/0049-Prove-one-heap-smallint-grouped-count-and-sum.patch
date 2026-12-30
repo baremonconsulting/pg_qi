@@ -1,0 +1,680 @@
+From f2b1c984050566d2d167606fea8c6e1f5dccfbc9 Mon Sep 17 00:00:00 2001
+From: baremonconsulting <baremonconsulting@gmail.com>
+Date: Mon, 28 Dec 2026 09:33:33 +0000
+Subject: [PATCH] Prove one-heap smallint grouped count and sum
+
+---
+ Makefile                                      |   2 +-
+ .../pgduckdb/pgduckdb_local_select_proof.hpp  |  15 +-
+ src/pgduckdb_local_read.cpp                   |  31 +-
+ src/pgduckdb_local_select_proof.cpp           | 271 +++++++++++++++---
+ 4 files changed, 278 insertions(+), 41 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 16adb3f..d583a38 100644
+--- a/Makefile
++++ b/Makefile
+@@ -144,7 +144,7 @@ endif
+ 
+ COMPILER_FLAGS=-Wno-sign-compare -Wshadow -Wswitch -Wunused-parameter -Wunreachable-code -Wno-unknown-pragmas -Wall -Wextra -Wno-missing-field-initializers ${ERROR_ON_WARNING}
+ 
+-override PG_CPPFLAGS += -Iinclude -isystem third_party/duckdb/src/include -isystem third_party/duckdb/third_party/re2 -isystem third_party/duckdb/third_party/fmt/include -isystem $(INCLUDEDIR_SERVER) ${COMPILER_FLAGS}
++override PG_CPPFLAGS += -Iinclude -isystem third_party/duckdb/src/include -isystem third_party/duckdb/extension/core_functions/include -isystem third_party/duckdb/third_party/re2 -isystem third_party/duckdb/third_party/fmt/include -isystem $(INCLUDEDIR_SERVER) ${COMPILER_FLAGS}
+ override PG_CXXFLAGS += -std=c++17 ${DUCKDB_BUILD_CXX_FLAGS} ${COMPILER_FLAGS} -Wno-register -Weffc++
+ # Ignore declaration-after-statement warnings in our code. Postgres enforces
+ # this because their ancient style guide requires it, but we don't care. It
+diff --git a/include/pgduckdb/pgduckdb_local_select_proof.hpp b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+index 3d4dde3..f118128 100644
+--- a/include/pgduckdb/pgduckdb_local_select_proof.hpp
++++ b/include/pgduckdb/pgduckdb_local_select_proof.hpp
+@@ -16,8 +16,16 @@ struct LocalPredicate {
+ 	const Node *expression;
+ };
+ 
+-struct LocalCountOutput {
+-	bool count = false;
++enum class LocalAggregateKind { NONE, COUNT, SUM_SMALLINT };
++
++using LocalColumn = std::pair<Oid, AttrNumber>;
++
++struct LocalSelectOutput {
++	LocalAggregateKind aggregate = LocalAggregateKind::NONE;
++
++	bool IsAggregate() const {
++		return aggregate != LocalAggregateKind::NONE;
++	}
+ 	bool distinct = false;
+ 	AttrNumber attribute = 0;
+ 	Oid relation = 0;
+@@ -42,7 +50,8 @@ struct LocalSelectProof {
+ 	unsigned int aggregates = 0;
+ 	unsigned int distinct_aggregates = 0;
+ 	bool scalar = false;
+-	duckdb::vector<LocalCountOutput> outputs {};
++	LocalColumn group_key {};
++	duckdb::vector<LocalSelectOutput> outputs {};
+ 	duckdb::vector<Oid> relations {};
+ 	duckdb::vector<LocalPredicate> predicates {};
+ 	duckdb::vector<LocalSelectOrder> order {};
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 26c6b0f..19e2d1b 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -379,7 +379,7 @@ FindOutputOrigin(const duckdb::PhysicalOperator &root, const duckdb::PhysicalTab
+ 
+ static bool
+ MatchesStoredOutput(const Var &variable, const duckdb::PhysicalTableScan &scan,
+-                    const LocalCountOutput &origin) {
++                    const LocalSelectOutput &origin) {
+ 	auto relation = scan.bind_data->Cast<PostgresScanFunctionData>().rel;
+ 	auto desc = RelationGetDescr(relation);
+ 	if (origin.relation != RelationGetRelid(relation) || origin.attribute <= 0 ||
+@@ -491,6 +491,17 @@ AttestOutputTransport(const Query &query, const duckdb::vector<duckdb::Value> &b
+ 				return;
+ 			}
+ 			expected = bound.type();
++		} else if (actual.outputs[column].aggregate == LocalAggregateKind::SUM_SMALLINT) {
++			// The one-heap smallint SUM proof bounds every partial sum
++			// within int64. DuckDB delivers its exact HUGEINT value through
++			// the checked int64 conversion to PostgreSQL's native descriptor.
++			if (actual.group_key.second == 0 || !IsA(expression, Aggref) ||
++			    reinterpret_cast<const Aggref *>(expression)->aggfnoid != F_SUM_INT2 ||
++			    destination.oid != INT8OID || destination.typmod != -1 || OidIsValid(destination.collation) ||
++			    output.types[column] != NUMERICOID || output.typmods[column] != -1) {
++				return;
++			}
++			expected = duckdb::LogicalType::HUGEINT;
+ 		} else {
+ 			expected = LocalReadTransportType(destination.oid, destination.typmod, destination.collation, true);
+ 			if (IsA(expression, Var)) {
+@@ -887,6 +898,14 @@ ProveLocalScans(const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+                 const LocalSelectProof &native, Snapshot snapshot, LocalReadTransportProof &proof,
+                 LocalReadPlanProof &physical) {
+ 	auto expected = native.relations;
++	// Each input belongs to one heap, with no row multiplication. The
++	// absolute sum (including -32768 and all partial combines) fits int64
++	// even at the maximum physical heap size, independently of statistics.
++	if (native.group_key.second > 0 &&
++	    (scans.size() != 1 || (static_cast<uint64>(MaxBlockNumber) + 1) * MaxHeapTuplesPerPage >
++	                          static_cast<uint64>(PG_INT64_MAX) / 32768)) {
++		return false;
++	}
+ 	auto &measurements = physical.measurements;
+ 	for (unsigned int i = 0; i < scans.size(); ++i) {
+ 		const auto *scan = scans[i];
+@@ -1105,6 +1124,11 @@ public:
+ 			receipt.status = PGDUCKDB_LOCAL_READ_UNPROVED_SELECT;
+ 			Decline();
+ 		}
++		// One signed smallint key has at most 65536 values and one NULL
++		// group. This applies only to the independently proved grouped output.
++		if (actual.group_key.second > 0) {
++			physical.result_rows_upper = std::min<uint64>(physical.result_rows_upper, 65537);
++		}
+ 		physical.structure = actual.structure;
+ 		physical.execution_class = static_cast<uint64>(startup);
+ 		AttestOutputTransport(query, bound_slots, candidate, selected_scans, actual, receipt, transport);
+@@ -1605,7 +1629,8 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	LocalSelectProof native_proof;
+ 	if (!PostgresFunctionGuard(ProveLocalSelect, static_cast<const Query *>(query), &native_proof) ||
+ 	    !PostgresFunctionGuard(CheckLocalSourceCatalog, &native_proof.relations) ||
+-	    (!qualified && (native_proof.relations.size() != 1 || native_proof.relations[0] != relation))) {
++	    (!qualified && (native_proof.group_key.second > 0 || native_proof.relations.size() != 1 ||
++	                    native_proof.relations[0] != relation))) {
+ 		output->status = PGDUCKDB_LOCAL_READ_UNPROVED_SELECT;
+ 		return nullptr;
+ 	}
+@@ -2736,7 +2761,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.35", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.36", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+diff --git a/src/pgduckdb_local_select_proof.cpp b/src/pgduckdb_local_select_proof.cpp
+index 4aca5df..6fb176c 100644
+--- a/src/pgduckdb_local_select_proof.cpp
++++ b/src/pgduckdb_local_select_proof.cpp
+@@ -11,6 +11,8 @@
+ #include "duckdb/execution/operator/set/physical_cte.hpp"
+ #include "duckdb/function/aggregate/distributive_function_utils.hpp"
+ #include "duckdb/function/aggregate/distributive_functions.hpp"
++#include "core_functions/aggregate/distributive_functions.hpp"
++#include "duckdb/function/function_set.hpp"
+ #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+ #include "duckdb/planner/expression/bound_cast_expression.hpp"
+ #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+@@ -147,6 +149,27 @@ ResolveLocalColumn(const Query &query, const Var &variable, Oid &relation, AttrN
+ 			attribute = value->varattno;
+ 			return OidIsValid(relation);
+ 		}
++#if PG_VERSION_NUM >= 180000
++		// In PG18 and later the parser represents a grouped output by a
++		// Var of the grouping RTE. Only resolve a single plain grouping Var.
++		if (entry->rtekind == RTE_GROUP) {
++			if (scope->groupingSets != NIL || list_length(scope->groupClause) != 1 || value->varnullingrels ||
++			    list_length(entry->groupexprs) != 1 || value->varattno != 1 ||
++			    !IsA(linitial(entry->groupexprs), Var)) {
++				return false;
++			}
++			const auto *source = static_cast<const Var *>(linitial(entry->groupexprs));
++			const auto *base = LocalRangeEntry(*scope, source->varno);
++			if (source->vartype != value->vartype || source->vartypmod != value->vartypmod ||
++			    source->varcollid != value->varcollid || source->varnullingrels || source->varlevelsup != 0 ||
++			    source->varattno <= 0 || !base || base->rtekind != RTE_RELATION) {
++				return false;
++			}
++			relation = base->relid;
++			attribute = source->varattno;
++			return OidIsValid(relation);
++		}
++#endif
+ 		if (entry->rtekind != RTE_SUBQUERY || !entry->subquery || entry->lateral) {
+ 			return false;
+ 		}
+@@ -212,6 +235,43 @@ CheckNativeCount(const Aggref &call, NativeLocalSelect &state) {
+ 	return true;
+ }
+ 
++static bool
++CheckNativeAggregate(const Aggref &call, NativeLocalSelect &state) {
++	if (state.proof.group_key.second == 0) {
++		return CheckNativeCount(call, state);
++	}
++	// This grouped rule covers only direct smallint inputs, with no
++	// DISTINCT, per-aggregate filter or ORDER BY. COUNT(*) has no input column.
++	if (call.aggfilter || call.aggorder != NIL || call.aggdistinct != NIL) {
++		return false;
++	}
++	if (!call.aggstar) {
++		if (list_length(call.args) != 1 || !IsA(linitial(call.args), TargetEntry)) {
++			return false;
++		}
++		const auto *argument = static_cast<const TargetEntry *>(linitial(call.args));
++		if (!IsA(argument->expr, Var)) {
++			return false;
++		}
++		const auto &column = *reinterpret_cast<const Var *>(argument->expr);
++		const auto *entry = LocalRangeEntry(*state.query, column.varno);
++		if (column.vartype != INT2OID || column.vartypmod != -1 || OidIsValid(column.varcollid) ||
++		    column.varlevelsup != 0 || column.varnullingrels || !entry || entry->rtekind != RTE_RELATION ||
++		    entry->relid != state.proof.group_key.first) {
++			return false;
++		}
++	}
++	if (call.aggfnoid != F_SUM_INT2) {
++		return CheckNativeCount(call, state);
++	}
++	if (call.aggstar || call.aggkind != AGGKIND_NORMAL || call.agglevelsup != 0 || call.aggvariadic ||
++	    call.aggdirectargs != NIL || call.aggdistinct != NIL || call.aggtype != INT8OID) {
++		return false;
++	}
++	state.proof.aggregates++;
++	return true;
++}
++
+ static bool NativeExpressionUnproved(Node *node, void *context);
+ 
+ static bool
+@@ -251,7 +311,7 @@ CheckNativeExpression(Node *node, NativeLocalSelect &state) {
+ 	}
+ 	case T_Aggref: {
+ 		const auto &call = *reinterpret_cast<const Aggref *>(node);
+-		return CheckNativeCount(call, state) &&
++		return CheckNativeAggregate(call, state) &&
+ 		    !NativeExpressionUnproved(reinterpret_cast<Node *>(call.args), &state) &&
+ 		    !NativeExpressionUnproved(reinterpret_cast<Node *>(call.aggfilter), &state);
+ 	}
+@@ -366,6 +426,34 @@ ProveLocalFrom(const Node *node, NativeLocalSelect &state, unsigned int depth) {
+ 	return true;
+ }
+ 
++static bool
++ProveNativeGroup(const Query &query, LocalSelectProof &proof) {
++	// One ordinary range entry, one smallint key and no row multiplication.
++	if (!query.hasAggs || list_length(query.groupClause) != 1 || list_length(query.sortClause) != 1 ||
++	    list_length(query.jointree->fromlist) != 1 || proof.relations.size() != 1 ||
++	    !IsA(linitial(query.jointree->fromlist), RangeTblRef)) {
++		return false;
++	}
++	const auto *ref = static_cast<const RangeTblRef *>(linitial(query.jointree->fromlist));
++	const auto *entry = LocalRangeEntry(query, ref->rtindex);
++	if (!entry || entry->rtekind != RTE_RELATION) {
++		return false;
++	}
++	const auto &group = *static_cast<const SortGroupClause *>(linitial(query.groupClause));
++	const auto &sort = *static_cast<const SortGroupClause *>(linitial(query.sortClause));
++	const auto *target = get_sortgroupref_tle(group.tleSortGroupRef, query.targetList);
++	if (target->resjunk || !IsA(target->expr, Var) ||
++	    group.tleSortGroupRef != sort.tleSortGroupRef ||
++	    PostgresFunctionGuard(get_opcode, group.eqop) != F_INT2EQ ||
++	    PostgresFunctionGuard(get_opcode, group.sortop) != F_INT2LT) {
++		return false;
++	}
++	const auto &key = *reinterpret_cast<const Var *>(target->expr);
++	return key.vartype == INT2OID && key.vartypmod == -1 && !OidIsValid(key.varcollid) && !key.varnullingrels &&
++	    ResolveLocalColumn(query, key, proof.group_key.first, proof.group_key.second) &&
++	    proof.group_key.first == entry->relid;
++}
++
+ static bool
+ ProveNativeOrder(const Query &query, LocalSelectProof &proof) {
+ 	ListCell *cell;
+@@ -387,9 +475,14 @@ ProveNativeOrder(const Query &query, LocalSelectProof &proof) {
+ 		key.nulls_first = sort.nulls_first;
+ 		proof.order.push_back(key);
+ 	}
++	// A grouped result has one visible row per key, including the NULL key.
++	if (proof.group_key.second > 0) {
++		return proof.order.size() == 1 &&
++		    proof.group_key == LocalColumn {proof.order[0].relation, proof.order[0].attribute};
++	}
+ 	// Rows tied on all sort keys must have identical visible values.
+ 	for (const auto &output : proof.outputs) {
+-		if (output.count || (output.attribute > 0 &&
++		if (output.IsAggregate() || (output.attribute > 0 &&
+ 		    std::none_of(proof.order.begin(), proof.order.end(), [&](const LocalSelectOrder &key) {
+ 			    return key.relation == output.relation && key.attribute == output.attribute;
+ 		    }))) {
+@@ -403,7 +496,7 @@ bool
+ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 	if (query->commandType != CMD_SELECT || query->utilityStmt || query->hasRowSecurity || query->hasForUpdate ||
+ 	    query->hasModifyingCTE || query->hasTargetSRFs || query->hasSubLinks || query->rowMarks != NIL ||
+-	    query->cteList != NIL || query->setOperations || query->havingQual || query->groupClause != NIL ||
++	    query->cteList != NIL || query->setOperations || query->havingQual ||
+ 	    query->groupingSets != NIL || query->windowClause != NIL ||
+ 	    query->distinctClause != NIL || query->limitOffset || query->limitCount || !query->jointree ||
+ 	    query->targetList == NIL) {
+@@ -416,6 +509,9 @@ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 			return false;
+ 		}
+ 	}
++	if (query->groupClause != NIL && !ProveNativeGroup(*query, state.proof)) {
++		return false;
++	}
+ 	if (NativeExpressionUnproved(reinterpret_cast<Node *>(query->targetList), &state) ||
+ 	    NativeExpressionUnproved(query->jointree->quals, &state)) {
+ 		return false;
+@@ -423,16 +519,22 @@ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 	if (query->jointree->quals) {
+ 		state.proof.predicates.push_back({query, query->jointree->quals});
+ 	}
+-	unsigned int covered_counts = 0;
++	unsigned int covered_aggregates = 0;
++	unsigned int sum_outputs = 0;
++	unsigned int group_outputs = 0;
+ 	foreach (cell, query->targetList) {
+ 		const auto *target = static_cast<const TargetEntry *>(lfirst(cell));
+ 		if (target->resjunk) {
++			if (state.proof.group_key.second > 0) {
++				return false;
++			}
+ 			continue;
+ 		}
+-		LocalCountOutput output;
++		LocalSelectOutput output;
+ 		if (IsA(target->expr, Aggref)) {
+ 			const auto &call = *reinterpret_cast<const Aggref *>(target->expr);
+-			output.count = true;
++			output.aggregate = call.aggfnoid == F_SUM_INT2 ? LocalAggregateKind::SUM_SMALLINT : LocalAggregateKind::COUNT;
++			sum_outputs += output.aggregate == LocalAggregateKind::SUM_SMALLINT;
+ 			output.distinct = call.aggdistinct != NIL;
+ 			output.native_filter = reinterpret_cast<const Node *>(call.aggfilter);
+ 			if (!call.aggstar) {
+@@ -445,22 +547,30 @@ ProveLocalSelect(const Query *query, LocalSelectProof *result) {
+ 					return false;
+ 				}
+ 			}
+-			covered_counts++;
++			covered_aggregates++;
+ 		} else if (IsA(target->expr, Var)) {
+ 			const auto &column = *reinterpret_cast<const Var *>(target->expr);
+ 			if (!ResolveLocalColumn(*query, column, output.relation, output.attribute)) {
+ 				return false;
+ 			}
+-		} else if (!IsA(target->expr, Param)) {
++			if (state.proof.group_key.second > 0) {
++				if (state.proof.group_key != LocalColumn {output.relation, output.attribute}) {
++					return false;
++				}
++				group_outputs++;
++			}
++		} else if (state.proof.group_key.second > 0 || !IsA(target->expr, Param)) {
+ 			return false;
+ 		}
+ 		state.proof.outputs.push_back(output);
+ 	}
+-	if (covered_counts != state.proof.aggregates ||
++	if (covered_aggregates != state.proof.aggregates ||
++	    (state.proof.group_key.second > 0 && (group_outputs != 1 || sum_outputs == 0 ||
++	                                          covered_aggregates == sum_outputs)) ||
+ 	    (query->sortClause != NIL && !ProveNativeOrder(*query, state.proof))) {
+ 		return false;
+ 	}
+-	state.proof.scalar = covered_counts > 0;
++	state.proof.scalar = covered_aggregates > 0 && state.proof.group_key.second == 0;
+ 	*result = std::move(state.proof);
+ 	return true;
+ }
+@@ -483,13 +593,14 @@ SignedWidth(const duckdb::LogicalType &type) {
+ }
+ 
+ struct PhysicalOutput {
+-	duckdb::vector<LocalCountOutput> columns {};
++	duckdb::vector<LocalSelectOutput> columns {};
+ 	duckdb::vector<duckdb::string> distinct_keys {};
+ 	duckdb::vector<const duckdb::PhysicalTableScan *> sources {};
+ 	duckdb::vector<LocalSelectOrder> order {};
+ 	bool scalar = false;
+ 	bool deduplicated = false;
+ 	bool from_cte = false;
++	LocalColumn group_key {};
+ };
+ 
+ struct PhysicalCteBinding {
+@@ -497,10 +608,9 @@ struct PhysicalCteBinding {
+ 	const PhysicalOutput &producer;
+ };
+ 
+-using LocalColumn = std::pair<Oid, AttrNumber>;
+-
+ struct LocalPhysicalProof {
+ 	const duckdb::vector<const duckdb::PhysicalTableScan *> &scans;
++	const LocalSelectProof &native;
+ 	LocalSelectProof proof {};
+ 	duckdb::vector<PhysicalCteBinding> ctes {};
+ 	duckdb::vector<duckdb::string> filters {};
+@@ -520,9 +630,41 @@ IsBuiltinCount(const duckdb::BoundAggregateFunction &function, bool star) {
+ 	    function.GetStateClusterUpdateCallback() == expected.GetStateClusterUpdateCallback() &&
+ 	    function.GetStateCombineCallback() == expected.GetStateCombineCallback() &&
+ 	    function.GetStateFinalizeCallback() == expected.GetStateFinalizeCallback() &&
++	    function.GetStateDestructorCallback() == expected.GetStateDestructorCallback() &&
++	    function.GetInitLocalStateFinalizeCallback() == expected.GetInitLocalStateFinalizeCallback() &&
+ 	    function.GetNullHandling() == expected.GetNullHandling();
+ }
+ 
++static bool
++IsBuiltinSmallintSum(const duckdb::BoundAggregateExpression &call) {
++	const auto &function = call.Function();
++	if (call.IsDistinct() || call.GetFilter() || call.GetOrderBys() || call.BindInfo() ||
++	    call.StateExportMode() != duckdb::AggregateStateExportMode::NONE ||
++	    call.GetReturnType() != duckdb::LogicalType::HUGEINT ||
++	    call.GetChildren().size() != 1 || call.GetChildren()[0]->GetReturnType() != duckdb::LogicalType::SMALLINT ||
++	    function.GetArguments() != duckdb::vector<duckdb::LogicalType> {duckdb::LogicalType::SMALLINT}) {
++		return false;
++	}
++	static const auto sums = duckdb::SumFun::GetFunctions();
++	for (const auto &overload : sums.functions) {
++		const auto &expected = *overload;
++		if (expected.GetSignature().GetParameterCount() != 1 ||
++		    expected.GetSignature().GetParameter(0).GetType() != duckdb::LogicalType::SMALLINT) {
++			continue;
++		}
++		return function.GetStateSizeCallback() == expected.GetStateSizeCallback() &&
++		    function.GetStateInitCallback() == expected.GetStateInitCallback() &&
++		    function.GetStateUpdateCallback() == expected.GetStateUpdateCallback() &&
++		    function.GetStateClusterUpdateCallback() == expected.GetStateClusterUpdateCallback() &&
++		    function.GetStateCombineCallback() == expected.GetStateCombineCallback() &&
++		    function.GetStateFinalizeCallback() == expected.GetStateFinalizeCallback() &&
++		    function.GetStateDestructorCallback() == expected.GetStateDestructorCallback() &&
++		    function.GetInitLocalStateFinalizeCallback() == expected.GetInitLocalStateFinalizeCallback() &&
++		    function.GetNullHandling() == expected.GetNullHandling();
++	}
++	return false;
++}
++
+ static bool
+ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &state, unsigned int depth) {
+ 	if (++state.nodes > 2048 || depth == 48) {
+@@ -592,8 +734,9 @@ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &s
+ 	case duckdb::ExpressionClass::BOUND_AGGREGATE: {
+ 		const auto &call = expression.Cast<duckdb::BoundAggregateExpression>();
+ 		const auto &args = call.GetChildren();
+-		if (args.size() > 1 || !IsBuiltinCount(call.Function(), args.empty()) ||
+-		    call.GetOrderBys() || call.GetReturnType() != duckdb::LogicalType::BIGINT) {
++		const bool sum = state.native.group_key.second > 0 && IsBuiltinSmallintSum(call);
++		if (!sum && (args.size() > 1 || !IsBuiltinCount(call.Function(), args.empty()) ||
++		    call.GetOrderBys() || call.GetReturnType() != duckdb::LogicalType::BIGINT)) {
+ 			return false;
+ 		}
+ 		state.proof.RecordStructure(args.size());
+@@ -614,7 +757,7 @@ CheckBoundExpression(const duckdb::Expression &expression, LocalPhysicalProof &s
+ 	}
+ }
+ 
+-static const LocalCountOutput *
++static const LocalSelectOutput *
+ ReferencedOutput(const duckdb::Expression &value, const PhysicalOutput &input) {
+ 	if (value.GetExpressionClass() != duckdb::ExpressionClass::BOUND_REF) {
+ 		return nullptr;
+@@ -723,7 +866,7 @@ PhysicalPredicateSignature(const duckdb::Expression &expr, const PhysicalOutput
+ 	switch (expr.GetExpressionClass()) {
+ 	case duckdb::ExpressionClass::BOUND_REF: {
+ 		const auto *column = ReferencedOutput(expr, input);
+-		if (!column || column->count) {
++		if (!column || column->IsAggregate()) {
+ 			return {};
+ 		}
+ 		return column->attribute > 0 ? ColumnSignature(column->relation, column->attribute) : column->predicate;
+@@ -852,7 +995,7 @@ ProveLocalPushedFilters(const duckdb::PhysicalTableScan &scan, Oid relation, Loc
+ 		duckdb::BoundReferenceExpression reference(scan.returned_types[attribute], 0);
+ 		const auto predicate = entry.Filter().ToExpression(reference);
+ 		PhysicalOutput input;
+-		LocalCountOutput column;
++		LocalSelectOutput column;
+ 		column.relation = relation;
+ 		column.attribute = static_cast<AttrNumber>(attribute + 1);
+ 		input.columns.push_back(std::move(column));
+@@ -893,8 +1036,8 @@ ProveHashJoin(const duckdb::PhysicalHashJoin &join, const PhysicalOutput &left,
+ 		state.filters.push_back(std::move(predicate));
+ 		const auto *lhs_column = ReferencedOutput(lhs, left);
+ 		const auto *rhs_column = ReferencedOutput(rhs, right);
+-		if (lhs_column && lhs_column->attribute > 0 && !lhs_column->count &&
+-		    rhs_column && rhs_column->attribute > 0 && !rhs_column->count) {
++		if (lhs_column && lhs_column->attribute > 0 && !lhs_column->IsAggregate() &&
++		    rhs_column && rhs_column->attribute > 0 && !rhs_column->IsAggregate()) {
+ 			state.join_equalities.emplace_back(
+ 			    LocalColumn {lhs_column->relation, lhs_column->attribute},
+ 			    LocalColumn {rhs_column->relation, rhs_column->attribute});
+@@ -942,7 +1085,7 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
+ 		const auto &type = order.expression->GetReturnType();
+ 		const bool bytewise = type.id() == duckdb::LogicalTypeId::VARCHAR && !type.IsJSONType() &&
+ 		    duckdb::StringType::GetCollation(type).empty();
+-		if (!column || column->count || column->attribute <= 0 || (SignedWidth(type) == 0 && !bytewise) ||
++		if (!column || column->IsAggregate() || column->attribute <= 0 || (SignedWidth(type) == 0 && !bytewise) ||
+ 		    (order.type != duckdb::OrderType::ASCENDING && order.type != duckdb::OrderType::DESCENDING) ||
+ 		    (order.null_order != duckdb::OrderByNullType::NULLS_FIRST &&
+ 		     order.null_order != duckdb::OrderByNullType::NULLS_LAST)) {
+@@ -968,6 +1111,7 @@ ProvePhysicalOrder(const duckdb::PhysicalOrder &sort, const PhysicalOutput &inpu
+ 	}
+ 	output.sources = input.sources;
+ 	output.from_cte = input.from_cte;
++	output.group_key = input.group_key;
+ 	return output.columns.size() == sort.GetTypes().size();
+ }
+ 
+@@ -981,6 +1125,11 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 	const auto children = node.GetChildren();
+ 	state.proof.RecordStructure(static_cast<uint64>(node.type));
+ 	state.proof.RecordStructure(children.size());
++	if (state.native.group_key.second > 0 && node.type != PhysicalOperatorType::TABLE_SCAN &&
++	    node.type != PhysicalOperatorType::FILTER && node.type != PhysicalOperatorType::PROJECTION &&
++	    node.type != PhysicalOperatorType::HASH_GROUP_BY && node.type != PhysicalOperatorType::ORDER_BY) {
++		return false;
++	}
+ 
+ 	if (node.type == PhysicalOperatorType::TABLE_SCAN) {
+ 		const auto &scan = node.Cast<duckdb::PhysicalTableScan>();
+@@ -1005,7 +1154,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 			}
+ 			const auto column = scan.column_ids[visible].GetPrimaryIndex();
+ 			state.proof.RecordStructure(visible);
+-			LocalCountOutput proof;
++			LocalSelectOutput proof;
+ 			if (column != UINT64_MAX) {
+ 				proof.attribute = static_cast<AttrNumber>(column + 1);
+ 				proof.relation = relation;
+@@ -1083,7 +1232,10 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 			if (reference) {
+ 				output.columns.push_back(*reference);
+ 			} else {
+-				LocalCountOutput column;
++				if (input.group_key.second > 0) {
++					return false;
++				}
++				LocalSelectOutput column;
+ 				column.predicate = PhysicalPredicateSignature(*expression, input);
+ 				output.columns.push_back(std::move(column));
+ 			}
+@@ -1094,11 +1246,13 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 		output.sources = std::move(input.sources);
+ 		output.order = std::move(input.order);
+ 		output.from_cte = input.from_cte;
++		output.group_key = input.group_key;
+ 		return true;
+ 
+ 	case PhysicalOperatorType::FILTER: {
+ 		const auto &predicate = *node.Cast<duckdb::PhysicalFilter>().expression;
+-		if (input.scalar || input.deduplicated || input.from_cte || !CheckBoundExpression(predicate, state, 0)) {
++		if (input.scalar || input.deduplicated || input.from_cte || input.group_key.second > 0 ||
++		    !CheckBoundExpression(predicate, state, 0)) {
+ 			return false;
+ 		}
+ 		if (!AddPhysicalConjuncts(predicate, input, state.filters)) {
+@@ -1119,8 +1273,8 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 			}
+ 			const auto &call = expression->Cast<duckdb::BoundAggregateExpression>();
+ 			const auto &arguments = call.GetChildren();
+-			LocalCountOutput result;
+-			result.count = true;
++			LocalSelectOutput result;
++			result.aggregate = LocalAggregateKind::COUNT;
+ 			result.distinct = call.IsDistinct() || input.deduplicated;
+ 			if (input.deduplicated && (arguments.empty() || call.IsDistinct())) {
+ 				return false;
+@@ -1133,7 +1287,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 			}
+ 			if (!arguments.empty()) {
+ 				const auto *argument = ReferencedOutput(*arguments[0], input);
+-				if (!argument || argument->attribute <= 0 || argument->count) {
++				if (!argument || argument->attribute <= 0 || argument->IsAggregate()) {
+ 					return false;
+ 				}
+ 				result.attribute = argument->attribute;
+@@ -1162,17 +1316,62 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ 	case PhysicalOperatorType::HASH_GROUP_BY: {
+ 		const auto &group = node.Cast<duckdb::PhysicalHashAggregate>();
+ 		const auto &rules = group.grouped_aggregate_data;
+-		if (input.scalar || input.deduplicated || rules.groups.empty() || !rules.aggregates.empty() ||
++		if (input.scalar || input.deduplicated || input.group_key.second > 0 || rules.groups.empty() ||
+ 		    !rules.grouping_functions.empty() || group.grouping_sets.size() != 1 ||
+ 		    group.grouping_sets[0].size() != rules.groups.size()) {
+ 			return false;
+ 		}
++		if (state.native.group_key.second > 0) {
++			if (rules.groups.size() != 1 || rules.aggregates.empty() || input.sources.size() != 1 ||
++			    input.from_cte || !input.order.empty()) {
++				return false;
++			}
++			const auto &key = *rules.groups[0];
++			const auto *source = ReferencedOutput(key, input);
++			if (!source || source->IsAggregate() || key.GetReturnType() != duckdb::LogicalType::SMALLINT ||
++			    state.native.group_key != LocalColumn {source->relation, source->attribute} ||
++			    group.grouping_sets[0].find(duckdb::ProjectionIndex(0)) == group.grouping_sets[0].end() ||
++			    !CheckBoundExpression(key, state, 0)) {
++				return false;
++			}
++			output.group_key = state.native.group_key;
++			output.columns.push_back(*source);
++			for (const auto &expression : rules.aggregates) {
++				if (expression->GetExpressionClass() != duckdb::ExpressionClass::BOUND_AGGREGATE ||
++				    !CheckBoundExpression(*expression, state, 0)) {
++					return false;
++				}
++				const auto &call = expression->Cast<duckdb::BoundAggregateExpression>();
++				const auto &args = call.GetChildren();
++				if (call.IsDistinct() || call.GetFilter() || call.GetOrderBys() || call.BindInfo() ||
++				    call.StateExportMode() != duckdb::AggregateStateExportMode::NONE) {
++					return false;
++				}
++				LocalSelectOutput aggregate;
++				aggregate.aggregate = IsBuiltinSmallintSum(call) ? LocalAggregateKind::SUM_SMALLINT : LocalAggregateKind::COUNT;
++				if (!args.empty()) {
++					const auto *argument = ReferencedOutput(*args[0], input);
++					if (!argument || argument->attribute <= 0 || argument->IsAggregate() ||
++					    args[0]->GetReturnType() != duckdb::LogicalType::SMALLINT) {
++						return false;
++					}
++					aggregate.attribute = argument->attribute;
++					aggregate.relation = argument->relation;
++				}
++				output.columns.push_back(aggregate);
++			}
++			output.sources = std::move(input.sources);
++			return output.columns.size() == node.GetTypes().size();
++		}
++		if (!rules.aggregates.empty()) {
++			return false;
++		}
+ 		for (duckdb::idx_t i = 0; i < rules.groups.size(); i++) {
+ 			const auto &expression = *rules.groups[i];
+ 			const auto *argument = ReferencedOutput(expression, input);
+ 			const auto type = expression.GetReturnType();
+ 			auto key = PhysicalPredicateSignature(expression, input);
+-			if (!argument || argument->count || key.empty() || !CheckBoundExpression(expression, state, 0) ||
++			if (!argument || argument->IsAggregate() || key.empty() || !CheckBoundExpression(expression, state, 0) ||
+ 			    group.grouping_sets[0].find(duckdb::ProjectionIndex(i)) == group.grouping_sets[0].end() ||
+ 			    (type != duckdb::LogicalType::BOOLEAN && SignedWidth(type) == 0)) {
+ 				return false;
+@@ -1192,7 +1391,7 @@ CheckPhysicalOperator(const duckdb::PhysicalOperator &node, LocalPhysicalProof &
+ }
+ 
+ static bool
+-SameLocalColumn(const LocalCountOutput &actual, const LocalCountOutput &expected,
++SameLocalColumn(const LocalSelectOutput &actual, const LocalSelectOutput &expected,
+                 const LocalPhysicalProof &state) {
+ 	const LocalColumn source = {actual.relation, actual.attribute};
+ 	const LocalColumn target = {expected.relation, expected.attribute};
+@@ -1223,9 +1422,12 @@ ProveLocalSelectPlan(const duckdb::PhysicalOperator &root,
+                      const duckdb::vector<const duckdb::PhysicalTableScan *> &scans,
+                      const Query &query, const duckdb::vector<duckdb::Value> &slots,
+                      const LocalSelectProof &native, LocalSelectProof &result) {
+-	LocalPhysicalProof state = {scans};
++	LocalPhysicalProof state = {scans, native};
+ 	PhysicalOutput output;
+ 	if (!CheckPhysicalOperator(root, state, 0, output) || output.scalar != native.scalar ||
++	    output.group_key != native.group_key ||
++	    (native.group_key.second > 0 && (state.proof.aggregates != native.aggregates ||
++	                                     state.proof.distinct_aggregates != native.distinct_aggregates)) ||
+ 	    output.deduplicated || output.columns.size() != native.outputs.size() ||
+ 	    output.sources.size() != scans.size() || output.order != native.order) {
+ 		return false;
+@@ -1258,12 +1460,12 @@ ProveLocalSelectPlan(const duckdb::PhysicalOperator &root,
+ 		const auto &actual = output.columns[column];
+ 		// A live descriptor's attnotnull alone cannot attest the portal's
+ 		// snapshot, including NOT VALID constraints and later validation.
+-		if (actual.count != want.count || actual.distinct != want.distinct ||
++		if (actual.aggregate != want.aggregate || actual.distinct != want.distinct ||
+ 		    (want.attribute > 0 && !SameLocalColumn(actual, want, state)) ||
+-		    (want.count && want.attribute == 0 && actual.attribute != 0)) {
++		    (want.IsAggregate() && want.attribute == 0 && actual.attribute != 0)) {
+ 			return false;
+ 		}
+-		if (want.count) {
++		if (want.IsAggregate()) {
+ 			const auto predicate = want.native_filter ? NativePredicateSignature(query, want.native_filter, slots)
+ 			                                          : duckdb::string();
+ 			if ((want.native_filter && predicate.empty()) || predicate != actual.predicate) {
+@@ -1275,6 +1477,7 @@ ProveLocalSelectPlan(const duckdb::PhysicalOperator &root,
+ 	result.outputs = std::move(output.columns);
+ 	result.order = std::move(output.order);
+ 	result.scalar = output.scalar;
++	result.group_key = output.group_key;
+ 	return true;
+ }
+ 
+-- 
+2.34.1
+

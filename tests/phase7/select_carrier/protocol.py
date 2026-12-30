@@ -55,6 +55,20 @@ def assert_error(replies, sqlstate, transaction=b"I"):
     assert not data_rows(replies), replies
 
 
+def row_description(replies):
+    """Return each column's name, type OID, type modifier and format."""
+    body, = [payload for kind, payload in replies if kind == b"T"]
+    count, = struct.unpack_from("!H", body)
+    offset, columns = 2, []
+    for _ in range(count):
+        end = body.index(b"\0", offset)
+        _, _, oid, _, typmod, output_format = struct.unpack_from("!IhIhiH", body, end + 1)
+        columns.append((body[offset:end], oid, typmod, output_format))
+        offset = end + 1 + 18
+    assert offset == len(body), body
+    return columns
+
+
 def one_value(wire, statement):
     replies = query(wire, statement)
     row, = data_rows(replies)

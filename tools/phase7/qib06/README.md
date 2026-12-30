@@ -7,6 +7,13 @@ combination of one or four clients and warm or cooler cache. Each block has
 traced edge keys, and 10 analytical reads split between literal and typed Bind.
 The analytical data and calibration come from the separate measured site.
 
+The calibration identifies the analytic family. The scalar family uses the
+original comparison heap. The PQ-98 grouped candidate uses the separately
+sealed `grouped_heap` and its bounded, ordered `COUNT`/`SUM` statement. Its
+literal and single typed `bigint` Bind map the same frozen analytic input
+thresholds to the grouped statement; the corpus, OLTP requests, client and
+cache cohorts, visit order, and all mixed-pilot limits are preserved.
+
 The stock `postgresql` arm runs the same fixture with empty preloads.
 Each timed backend records its actual preload and extension settings and,
 where readable, its mapped extension libraries after the timed requests.
@@ -15,8 +22,8 @@ loaded. The other three arms use the loaded provider, measured site and
 pg_qi. The report verifies their actual routing modes, data seal and CPU
 affinity. These comparisons measure total loaded-stack overhead against
 stock PostgreSQL. The [measured-site point-read gate](../select_site/README.md)
-uses a separate `loaded_off` baseline with both pg_qi and routing disabled
-inside the loaded stack, and measures incremental overhead.
+uses a separate `loaded_off` baseline with pg_qi enabled and routing mode
+`off` inside the loaded stack, and measures incremental overhead.
 
 ## Reproduce the archived result
 
@@ -47,7 +54,7 @@ The build directory comes from the beta build recipe and contains
 `prefix`, `compiled-revision.txt`, `install.sha256`, and the dependency
 source manifest. The site library and sibling `calibration.json` come
 from the measured-site qualification of those binaries. Use the stopped
-synthetic comparison heap PGDATA from that qualification as the base.
+PGDATA containing the measured family's independently sealed heap as the base.
 Use the synthetic PQ-62 trace with its separately recorded SHA-256
 or the frozen inputs from the approved historical archive.
 

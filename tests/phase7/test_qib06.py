@@ -1,10 +1,12 @@
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tools.phase7.qib06 import contract, report, run
+from tests.phase7.select_carrier.protocol import message, sql
 
 
 IDENTITY = "a" * 64
@@ -37,6 +39,32 @@ class PilotContractTest(unittest.TestCase):
     def setUp(self):
         self.corpus = fixture()
         self.visits = observations(self.corpus)
+
+    def test_grouped_analytic_forms_keep_one_typed_parameter(self):
+        statement, oids = run.query_specs("grouped")["analytic_bind"]
+        self.assertEqual(oids, (20,))
+        self.assertIn("WHERE id >= $1 GROUP BY bucket ORDER BY bucket ASC NULLS FIRST", statement)
+        self.assertEqual(run.frame(["analytic_literal", 580001], "grouped"),
+                         (sql(statement.replace("$1", "BIGINT '580001'")),))
+        values = struct.pack("!HHHIqH", 1, 1, 1, 8, 580001, 0)
+        self.assertEqual(run.frame(["analytic_bind", 580001], "grouped"),
+                         (message(b"B", b"\0analytic_bind\0" + values), message(b"D", b"P\0"),
+                          message(b"E", b"\0" + struct.pack("!I", 0)), message(b"S")))
+        self.assertEqual(run.query_specs()["analytic_bind"][1], (20, 1700))
+
+    def test_grouped_receipt_requires_complete_typed_success_even_on_native_lane(self):
+        from tools.phase7.select_site.measurement_plan import expected_grouped_descriptor
+
+        row = {"kind": "analytic_literal", "analytic_input": 385001, "types": expected_grouped_descriptor(),
+               "row_count": 65537, "command_tag": "SELECT 65537", "rows_sha256": "a" * 64,
+               "sqlstate": "00000", "transaction": "I"}
+        calibration = {"family": "grouped"}
+        self.assertEqual(report.check_receipt("postgresql", 1, row, {}, calibration), (False, False))
+        for key in ("analytic_input", "types", "command_tag", "rows_sha256", "transaction"):
+            incomplete = dict(row)
+            del incomplete[key]
+            with self.subTest(key=key):
+                self.assertEqual(report.check_receipt("postgresql", 1, incomplete, {}, calibration), (False, True))
 
     def test_exact_frozen_matrix(self):
         self.assertEqual(len(contract.validate_visits(self.corpus, self.visits, IDENTITY)), 192)

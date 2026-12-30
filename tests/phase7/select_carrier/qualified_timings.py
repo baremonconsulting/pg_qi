@@ -26,13 +26,13 @@ def configure(wire, mode, enabled):
     query(wire, f"SET pg_qi.measure_select_stages={'on' if enabled else 'off'}")
 
 
-def read(wire, kind):
+def read(wire, kind, family="triple"):
     if kind == "analytic_bind":
-        statement, oids = run.QUERIES["analytic_bind"]
-        details = struct.pack("!HII", len(oids), *oids)
+        statement, oids = run.query_specs(family)["analytic_bind"]
+        details = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
         checked(send(wire, message(b"P", b"analytic_bind\0" + statement.encode() + b"\0" + details),
                      message(b"S")), b"I")
-    return run.perform(wire, [kind, run.SMOKE_THRESHOLD])
+    return run.perform(wire, [kind, run.control_threshold(family)], family)
 
 
 def evidence(wire):

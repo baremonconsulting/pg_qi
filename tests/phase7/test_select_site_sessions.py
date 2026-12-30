@@ -59,6 +59,42 @@ def samples(pairs, first_block, attested=None, *, affinity=None):
 
 
 class SessionPlanTest(unittest.TestCase):
+    def test_grouped_pairs_keep_complete_result_identity(self):
+        descriptor = plan.expected_grouped_descriptor()
+        reference = {"family": "grouped", "block": 0, "input": 375001, "form": "literal", "cohort": "low",
+                     "instance": "fresh", "sessions": 1, "descriptor": descriptor,
+                     "result": {"row_count": 65537, "rows_sha256": "a" * 64, "sqlstate": "00000",
+                                "transaction": "I", "command_tag": "SELECT 65537"}}
+        native = {**reference, "lane": "native"}
+        adopt = {**reference, "lane": "adopt"}
+        self.assertEqual(plan.sample_family([native, adopt]), "grouped")
+        self.assertEqual(plan.grouped_descriptor([native, adopt]), descriptor)
+        for field, value in (("rows_sha256", "b" * 64), ("rows_sha256", "x" * 64), ("row_count", 0),
+                             ("row_count", 65538), ("sqlstate", "22000"), ("transaction", "T"),
+                             ("command_tag", "SELECT 1")):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                plan.grouped_descriptor([native, {**adopt, "result": {**reference["result"], field: value}}])
+        for field, value in (("descriptor", [["bucket", 23, -1, 0]]), ("cohort", "high"), ("input", 580001)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                plan.grouped_descriptor([native, {**adopt, field: value}])
+        with self.assertRaises(ValueError):
+            plan.sample_family([native, {**adopt, "family": "triple"}])
+
+    def test_grouped_cohorts_have_independent_frozen_pairs(self):
+        from scripts.beta.monitored_evidence import frozen_pairs
+
+        phases = frozen_pairs(list(FOUR_CPUS), "grouped")
+        self.assertEqual({phase: len(blocks) for phase, blocks in phases.items()},
+                         {"training": 144, "validation": 216, "confirmation": 144})
+        values = {phase: {block["input"] for block in blocks} for phase, blocks in phases.items()}
+        self.assertEqual(values["confirmation"], {385001, 392001, 710001, 718001})
+        self.assertFalse(values["training"] & values["validation"])
+        self.assertFalse((values["training"] | values["validation"]) & values["confirmation"])
+        for phase, blocks in phases.items():
+            self.assertEqual({block["cohort"] for block in blocks}, set(plan.GROUPED_COHORTS))
+            for block in blocks:
+                self.assertIn(block["input"], plan.GROUPED_COHORTS[block["cohort"]][phase])
+
     def test_four_session_groups_cover_the_creating_and_reusing_classes(self):
         self.assertEqual(plan.PROFILE_SCHEMA, "pg_qi.select_site.v4")
         self.assertEqual(sorted(plan.SESSIONS), [1, 4])
@@ -135,6 +171,7 @@ class SessionFitTest(unittest.TestCase):
                 self.assertEqual(observed, expected)
                 self.assertEqual(len(calibration["windows"]), len(expected))
                 self.assertIn("#define SITE_MAX_CONNECTIONS 5", windows)
+                self.assertIn("#define SITE_CPU_AFFINITY {" + ", ".join(map(str, affinity)) + "}", windows)
 
     def test_fit_rejects_lost_mixed_or_different_affinity(self):
         for error in ("untagged training", "untagged validation", "partly untagged", "mixed CPU IDs",

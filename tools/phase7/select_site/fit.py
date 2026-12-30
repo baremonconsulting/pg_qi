@@ -6,8 +6,9 @@ from math import comb
 from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
-from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
-from seal_binding import read_binding, sample_binding
+from measurement_plan import (FORMS, GROUPED_COHORTS, INSTANCES, PROFILE_SCHEMA, group_name, grouped_descriptor,
+                              measurement_profiles, phase_inputs, sample_affinity, sample_family, sample_profile)
+from seal_binding import binding_family, read_binding, sample_binding
 
 
 def workload(row):
@@ -27,16 +28,31 @@ validation_rows = json.loads(validation_source)
 # Old unbound measurements can still be analysed with this tool; the current
 # measured site cannot admit their fitted windows without a real seal.
 seal_id = sample_binding(rows)
-expected_seal = (read_binding(root)["binding_sha256"] if (root / "seal-binding.json").is_file() else None)
+binding = read_binding(root) if (root / "seal-binding.json").is_file() else None
+expected_seal = binding["binding_sha256"] if binding is not None else None
 if seal_id != expected_seal or sample_binding(validation_rows) != expected_seal:
     raise ValueError("training and validation data seals differ from the measurement binding")
 affinity = sample_affinity(rows)
 if sample_affinity(validation_rows) != affinity:
     raise ValueError("training and validation samples use different backend CPU affinity")
-groups = measurement_groups(affinity)
+family = sample_family(rows)
+if sample_family(validation_rows) != family:
+    raise ValueError("training and validation samples use different SQL families")
+if binding is not None and binding_family(binding) != family:
+    raise ValueError("measured family differs from its data seal")
+if family == "grouped":
+    if binding is None:
+        raise ValueError("grouped measurement requires an independent data seal")
+    descriptor = grouped_descriptor(rows)
+    if grouped_descriptor(validation_rows) != descriptor:
+        raise ValueError("training and validation result descriptors differ")
+    for phase, samples in (("training", rows), ("validation", validation_rows)):
+        if {row["input"] for row in samples} != set(phase_inputs(family, phase)):
+            raise ValueError(f"{phase} grouped samples differ from the frozen input set")
+groups = measurement_profiles(affinity, family)
 expected_groups = set(groups)
 for phase, samples in (("training", rows), ("validation", validation_rows)):
-    if {(row["instance"], row["form"], row["sessions"]) for row in samples} != expected_groups:
+    if {sample_profile(row, family) for row in samples} != expected_groups:
         raise ValueError(f"{phase} sample groups do not match the backend CPU affinity")
 evidence = hashlib.sha256(training_source + validation_source).hexdigest()
 metrics = ("first_row_ms", "completion_ms")
@@ -69,15 +85,22 @@ report = {
 }
 if affinity is not None:
     report["cpu_affinity"] = list(affinity)
+    caps += ("#define SITE_CPU_AFFINITY {" + ", ".join(str(cpu) for cpu in affinity) + "}",)
 if seal_id is not None:
     report["data_seal_sha256"] = seal_id
+if family == "grouped":
+    report["family"] = family
+    report["descriptor"] = descriptor
+    report["cohorts"] = {key: {phase: list(values) for phase, values in cohort.items()}
+                         for key, cohort in GROUPED_COHORTS.items()}
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
 concurrency_axis = features.index("concurrent_queries")
-for instance, form, sessions in groups:
-    fit = [row for row in rows if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
-    validate = [row for row in validation_rows
-                if (row["instance"], row["form"], row["sessions"]) == (instance, form, sessions)]
+for instance, form, sessions, cohort in groups:
+    key = instance, form, sessions, cohort
+    group = group_name(form, instance, sessions, cohort)
+    fit = [row for row in rows if sample_profile(row, family) == key]
+    validate = [row for row in validation_rows if sample_profile(row, family) == key]
     validation_ids = {row["block"] for row in validate}
     assert len(validation_ids) * 2 == len(validate) == 36 and len(fit) == 24, (instance, form, sessions)
     # The site attests the connected sessions of each request; every sample must carry its group's load.
@@ -115,7 +138,7 @@ for instance, form, sessions in groups:
     heldout_p = sum(comb(len(validation_ids), miss) * coverage ** (len(validation_ids) - miss) *
                     (1 - coverage) ** miss for miss in range(len(misses) + 1))
     if not heldout_p < 1 - confidence:
-        violations.append({"group": group_name(form, instance, sessions), "criterion": "validation_coverage",
+        violations.append({"group": group, "criterion": "validation_coverage",
                            "missed_blocks": sorted(misses), "p": heldout_p, "limit": 1 - confidence})
     for axis in ("delivery", "invocation", "native_structure", "provider_structure",
                  "runtime_identity", "output_formats", "provider_execution_class"):
@@ -127,7 +150,7 @@ for instance, form, sessions in groups:
     ppm = 50_000
     for metric, bound in profile.items():
         if not bound[3] + absolute < bound[0] * (1 - ppm / 1e6):
-            violations.append({"group": group_name(form, instance, sessions), "criterion": "interval_margin",
+            violations.append({"group": group, "criterion": "interval_margin",
                                "metric": metric, "bounds": bound})
     # The independent pairs must show the same saving that the intervals claim.
     heldout = {}
@@ -136,9 +159,9 @@ for instance, form, sessions in groups:
     margins = {metric: heldout_margin(heldout, metric, absolute, ppm) for metric in metrics}
     for metric, margin in margins.items():
         if not confirmed(margin):
-            violations.append({"group": group_name(form, instance, sessions), "criterion": "validation_margin",
+            violations.append({"group": group, "criterion": "validation_margin",
                                "metric": metric, "margin": margin})
-    name = f"{group_name(form, instance, sessions)}-{evidence[:16]}"
+    name = f"{group}-{evidence[:16]}"
     report["windows"][name] = {
         "form": form, "instance": instance, "sessions": sessions,
         "fit_pairs": len(fit) // 2, "heldout_pairs": len(validation_ids), "heldout_misses": len(misses),
@@ -146,6 +169,8 @@ for instance, form, sessions in groups:
         "absolute_margin_ns": absolute, "margin_ppm": ppm, "heldout_margin": margins,
         "stages_ms": {"training": stage_summary(fit), "validation": stage_summary(validate)},
     }
+    if cohort is not None:
+        report["windows"][name]["cohort"] = cohort
 
     windows.append(f"""
     {{
@@ -171,6 +196,19 @@ for instance, form, sessions in groups:
 assert all(len(values) == 1 for values in classes.values()), classes
 assert len(set.union(*classes.values())) == len(INSTANCES) and all(0 not in values for values in classes.values()), classes
 assert all(len(values) == 1 for values in structures.values()), structures
+
+if family == "grouped":
+    # A workload must identify a single bounded cohort before a provider can
+    # be selected. Cohort labels do not establish separation at execution.
+    costs = (features.index("native_startup_cost"), features.index("native_total_cost"))
+    for instance, form, sessions, cohort in groups:
+        if cohort != "low":
+            continue
+        low, high = (report["windows"][f"{group_name(form, instance, sessions, name)}-{evidence[:16]}"]
+                     for name in ("low", "high"))
+        if not any(low["lower"][axis] > high["upper"][axis] or high["lower"][axis] > low["upper"][axis]
+                   for axis in costs):
+            violations.append({"group": group_name(form, instance, sessions), "criterion": "cohort_overlap"})
 
 outcome = {"status": "PERFORMANCE_FAIL" if violations else "PASS",
            "training_sha256": report["training_sha256"], "validation_sha256": report["validation_sha256"],

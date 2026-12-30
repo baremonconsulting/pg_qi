@@ -146,6 +146,8 @@ def validate_visits(corpus, visits, identity=None, *, allow_prefix=False, cells=
                 raise ValueError(f"request order or worker changed at {key}/{index}")
             if identity is not None and row["request_sha256"] != object_sha256(request):
                 raise ValueError(f"request input differs at {key}/{index}")
+            if "analytic_input" in row and (request[0] not in ANALYTIC or row["analytic_input"] != request[1]):
+                raise ValueError(f"analytic input differs at {key}/{index}")
         observed[key] = visit
     if not allow_prefix and len(observed) != len(expected):
         raise ValueError(f"missing visits: expected {len(expected)}, found {len(observed)}")

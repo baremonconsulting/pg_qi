@@ -122,6 +122,23 @@ windows instead. Their latencies are not measurements.
   (`literal-reused-4s-<hash>`). Training records the live backend CPU affinity. Validation, confirmation and the
   runtime checks require the same mask. A session-count group can fit a window only when that mask leaves a CPU
   available for delegation. Each included group keeps its full pair counts and limits.
+  The fitted header embeds the exact CPU IDs and the runtime checks them before sampling storage or proposing a
+  provider. A changed mask with spare capacity returns `site_scope`. Historical evidence without a measured mask
+  remains readable offline and requires fresh calibration for live activation of the rebuilt site.
+- `PGQI_SITE_FAMILY=grouped prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT` prepares the separate unmonitored
+  grouped family from `grouped-heap.sql`. Its single nullable `smallint` key, direct `COUNT`/`SUM` values,
+  typed `bigint` predicate and explicit `NULLS FIRST` ordering have their own fitted windows.
+  The measurement records the complete ordered text row stream's SHA-256, row count and exact descriptor,
+  and captures the actual first row. Each of the two prospectively defined cost regions has disjoint fitting,
+  validation and confirmation inputs and retains the scalar family's statistical gates. On a four-CPU host
+  this requires 144, 216 and 144 pairs, respectively. See `fit-protocol.txt` for the fixed thresholds and
+  previous failed-attempt boundary. The fitted windows must distinguish the regions on native cost axes.
+  `check-identity.sh fitted` checks both runtime affinity and expiry against a
+  confirmed grouped calibration. `check-identity.sh fixture` exercises the same runtime controls using
+  synthetic collecting windows for functional testing; its results are functional evidence.
+  The ordinary measured beta qualification runs both families in independent directories; its evidence verifier
+  requires both actual qualifications and their exact source-bound workload manifests. Generated grouped cases
+  use the fitted site for both direct SQL and typed Bind, with native refusal and input-error controls.
 - `run-all.sh` runs the chain that `fit-protocol.txt` describes: the instance lifecycle controls in
   `check-lifecycle.sh`, training and validation under `fixture-windows.h`, `fit.py`, confirmation at held-out
   thresholds with the fitted windows, `report.py`, the instance class check in `check-instances.sh`, the A/B/A

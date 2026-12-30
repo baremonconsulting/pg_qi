@@ -16,16 +16,16 @@ from pathlib import Path
 from statistics import median, quantiles
 
 from scripts.beta.evidence import (MEASUREMENT_FILES, MEASUREMENT_SEAL_FILES, archive_reservation_sources,
-                                   read_measured_seal, sha256, verify_measurement_seal)
+                                   archive_workload_sources, read_measured_seal, sha256, verify_measurement_seal)
 from tools.phase7.select_site.margin_evidence import stage_times
-from tools.phase7.select_site.measurement_plan import instance_confirmation_plan, instance_plan, parse_affinity
+from tools.phase7.select_site.measurement_plan import (grouped_cohort, grouped_descriptor, instance_confirmation_plan,
+                                                      instance_plan, parse_affinity, phase_inputs, sample_family)
 
 
 PROFILES = ("top-off", "top-on", "all-off", "all-on")
 PHASES = ("lifecycle", "training", "validation", "fit", "confirmation", "report", "instances",
           "replacement", "gates", "points", "pgss", "seal")
 SAMPLE_PHASES = ("training", "validation", "confirmation")
-FIT_INPUTS = (190001, 580001, 840001)
 LOADED_POINT_COMPARISON = {"scope": "incremental_loaded_stack", "baseline_lane": "loaded_off"}
 POINT_KINDS = ("obj_get", "assoc_range", "assoc_count")
 POINT_FORMS = ("simple", "bind")
@@ -41,16 +41,17 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def frozen_pairs(affinity):
+def frozen_pairs(affinity, family="triple"):
     """The actual planned input and lane sequence, fixed before timing starts."""
     affinity = parse_affinity(affinity)
     phases = {
-        "training": instance_plan(FIT_INPUTS, 4, random.Random(16497913), affinity),
-        "validation": instance_plan(FIT_INPUTS, 6, random.Random(82401151), affinity),
-        "confirmation": instance_confirmation_plan(affinity),
+        "training": instance_plan(phase_inputs(family, "training"), 4, random.Random(16497913), affinity),
+        "validation": instance_plan(phase_inputs(family, "validation"), 6, random.Random(82401151), affinity),
+        "confirmation": instance_confirmation_plan(affinity, family),
     }
     return {phase: [{"block": block, "instance": instance, "form": form, "sessions": sessions,
-                     "input": value, "lanes": list(lanes)}
+                     "input": value, "lanes": list(lanes),
+                     **({"cohort": grouped_cohort(value)} if family == "grouped" else {})}
                     for block, (instance, form, sessions, value, lanes) in enumerate(pairs)]
             for phase, pairs in phases.items()}
 
@@ -90,12 +91,17 @@ def sample_pairs(site, phase, plan, seal):
     expected = plan["pairs"][phase]
     require(len(pairs) == len(expected) and rows == [row for pair in pairs for row in pair],
             f"{phase}: incomplete or inconsistent recorded samples")
+    family = plan.get("family", "triple")
+    require(sample_family(rows) == family, f"{phase}: measured SQL family differs")
+    if family == "grouped":
+        grouped_descriptor(rows)
     for pair, block in zip(pairs, expected, strict=True):
         require(len(pair) == 2 and [row["lane"] for row in pair] == block["lanes"],
                 f"{phase}: lane order differs in block {block['block']}")
         for row in pair:
             require(all(row[key] == block[key] for key in ("block", "instance", "form", "sessions", "input")),
                     f"{phase}: sample differs from frozen block {block['block']}")
+            require(row.get("cohort") == block.get("cohort"), f"{phase}: sample differs from its frozen cohort")
             require(row["cpu_affinity"] == plan["environment"]["cpu_affinity"] and row["data_seal"] == seal,
                     f"{phase}: CPU affinity or data seal differs")
             require(0 < row["first_row_ms"] <= row["completion_ms"] and math.isfinite(row["completion_ms"]),
@@ -154,7 +160,8 @@ def replay_decision(source, site, phase, recorded_exit):
             shutil.copyfile(site / name, scratch / name)
         result = subprocess.run([sys.executable, str(source / "tools/phase7/select_site" / tool), str(scratch)],
                                 text=True, capture_output=True,
-                                env={**os.environ, "PYTHONOPTIMIZE": "0", "PYTHONDONTWRITEBYTECODE": "1"})
+                                env={**os.environ, "PYTHONOPTIMIZE": "0", "PYTHONDONTWRITEBYTECODE": "1",
+                                     "PYTHONPATH": str(source)})
         require(result.returncode == recorded_exit, f"{phase}: offline replay exit differs")
         require(read_json(scratch / outcome_name) == outcome, f"{phase}: offline outcome differs")
         if recorded_exit == 0:
@@ -365,7 +372,10 @@ def inspect_attempt(source, attempt, plan, profile, prepare_exit, run_exit, rela
 
     required = MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + ("pgss-report.json", "pgss-controls.json", "pgss-seal-ready.txt")
     require(all((site / name).is_file() for name in required), "a successful attempt lacks required raw evidence")
-    verify_measurement_seal(site, archive_reservation_sources(attempt.parent.parent / "inputs/source.tar.gz"))
+    archive = attempt.parent.parent / "inputs/source.tar.gz"
+    workloads = archive_workload_sources(archive)
+    verify_measurement_seal(site, archive_reservation_sources(archive),
+                            workloads["triple"] if workloads is not None else None)
     require(f"pg_qi measured seal ready: {seal}" in (site / "pgss-seal-ready.txt").read_text(),
             "PGSS controls did not verify the same live seal")
     pgss = read_json(site / "pgss-report.json")
