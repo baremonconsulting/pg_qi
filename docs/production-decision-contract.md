@@ -315,6 +315,16 @@ is for the isolated reference profile; mutable workloads require their own
 applicable evidence. Separate functional fixtures use synthetic windows for
 actual execution tests and cannot produce a fitted performance calibration.
 
+The [distribution applicability experiment](qualification-results/113d78c4.md)
+(PQ-106) demonstrates the separate confidence gate with real receipts. Four
+other ordinary heaps had all 22 workload axes within the original fitted
+windows, including three materially faster native distributions. All 128
+requests stayed native with `stats_unconfident` and zero provider scans.
+Reloading the bound relation with a different distribution and fresh statistics
+produced the same refusal in 32 requests. An independently verified new seal
+with the earlier fitted header also refused all 32 requests. These observations
+apply to the sealed reference site and its seven-distinct-aggregate query.
+
 The current pg_duckdb attestation requires a finite Linux `RLIMIT_AS`, a
 configured DuckDB memory limit, and a site capacity lease. It checks process
 address space, DuckDB buffers, converted scan chunks and retained result

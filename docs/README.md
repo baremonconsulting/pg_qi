@@ -58,6 +58,9 @@
 - [Phase 7 records](phase7/) cover decisions and qualification, including
   historical designs for the [differential oracle](phase7/PQ7-4-differential-oracle.md)
   and [prepared-plan lifecycle](phase7/PQ7-12-plan-lifecycle.md).
+- [Distribution applicability (PQ-106)](qualification-results/113d78c4.md)
+  records measured region matches, independent data seals, reference
+  delegations and native drift refusals, with the reproducible distribution lab.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for
