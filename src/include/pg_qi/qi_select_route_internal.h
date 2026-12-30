@@ -21,6 +21,38 @@
 #define QI_SELECT_ROUTE_PRIVATE
 #endif
 
+/* A value snapshot of the exact region observed at the vote. */
+typedef struct QiSelectFeedbackKey
+{
+    const QiSelectProvider *provider;
+    const QiSelectCalibration *calibration;
+    const QiBenefitWindow *window;
+    TimestampTz valid_from;
+    TimestampTz expires_at;
+    QiBenefitWindow profile;
+    uint64 plan_fingerprint;
+    uint64 native_structure;
+    uint64 provider_structure;
+    uint64 runtime_identity;
+    uint64 execution_class;
+    Oid role;
+    Oid session_role;
+    uint32 context;
+    int isolation_level;
+    QiSelectInvocation invocation;
+    QiSelectMonitorProfile monitor_profile;
+} QiSelectFeedbackKey;
+
+typedef struct QiSelectFeedbackObservation
+{
+    QiSelectFeedbackKey key;
+    uint64 generation;
+    unsigned int prior_healthy;
+    bool candidate;
+    bool active;
+    bool probe;
+} QiSelectFeedbackObservation;
+
 struct QiSelectExecution
 {
     QueryDesc *desc;
@@ -68,6 +100,10 @@ struct QiSelectExecution
     uint64 budget_limit_ns;
     uint64 budget_reserve_ns;
     uint64 budget_elapsed_ns;
+
+    /* A completed-run feedback veto is distinct from an exhausted budget. */
+    bool feedback_veto;
+    QiSelectFeedbackObservation feedback;
 
     const QiSelectProvider *provider;
     const QiSelectCalibration *calibration;

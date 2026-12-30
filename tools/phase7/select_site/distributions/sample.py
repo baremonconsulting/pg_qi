@@ -35,7 +35,8 @@ AXES = ("native_startup_cost", "native_total_cost", "native_rows", "provider_row
         "provider_workers", "fetch_rows", "delivery", "invocation", "proposal_ns", "native_structure",
         "provider_structure", "runtime_identity", "output_formats", "provider_execution_class")
 CATEGORICAL = (14, 15, 17, 18, 19, 20, 21)
-COLLECTION_PRE_SCAN = {"binding", "transport", "semantics", "plan", "resource", "resource_recent", "provider_budget", "deadline"}
+COLLECTION_PRE_SCAN = {"binding", "transport", "semantics", "plan", "resource", "resource_recent",
+                       "provider_budget", "deadline", "slow_recent", "slow_requalification", "slow_state_full"}
 COLLECTION_COMPLETION = {"resource_completion", "time_completion"}
 
 

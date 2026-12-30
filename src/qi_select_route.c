@@ -12,6 +12,7 @@
 #include "nodes/value.h"
 #include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
+#include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
@@ -451,6 +452,7 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
 
         execution->exhausted = true;
         execution->report_run = false;
+        qi_select_feedback_finish(execution, false);
         /* As on success, the client's receipt also covers a nested run of an executor the client started. */
         qi_select_note_failure(execution->top_level_run || execution->client_started, failure_sqlstate, "run",
                                reason, provider);
@@ -467,6 +469,8 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
     }
     if (execution->report_run)
         qi_select_report_run(execution);
+    qi_select_feedback_finish(execution, execution->report_run &&
+                              execution->receipt.committed && execution->exhausted);
     execution->report_run = false;
 }
 
@@ -492,6 +496,7 @@ void
 qi_select_route_reset(void)
 {
     qi_select_capacity_reset();
+    qi_select_feedback_reset();
     qi_select_route_state("none");
 }
 

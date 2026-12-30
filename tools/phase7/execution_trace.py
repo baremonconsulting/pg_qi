@@ -22,6 +22,7 @@ DECISION_REASONS = set("""
     selected context volatile provider capacity site_scope site_storage
     site_refusal calibration attestation capability descriptor plan_evidence
     transport binding semantics plan resource resource_recent benefit
+    slow_recent slow_requalification slow_state_full
     profile_unknown profile_ambiguous stats_unconfident unfavourable
     within_margin margin_unvalidated limits_unverified input_invalid
     arithmetic_overflow deadline provider_budget budget_contract

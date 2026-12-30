@@ -636,6 +636,10 @@ The `reason` of a decision record is one of:
 - `resource_recent`: a materialisation of the same plan recently failed for
   capacity in this backend, or returned to PostgreSQL because a lock that
   its TOAST read needed was held by another transaction.
+- `slow_recent`, `slow_requalification` and `slow_state_full`: the matching
+  materialized region is within its completion-feedback cooldown, has
+  exhausted its recovery trials, or would exceed the bounded backend-local
+  feedback history, respectively. These vetoes precede provider scanning.
 - `benefit`: the workload could not be measured.
 - `profile_unknown`, `profile_ambiguous`, `stats_unconfident`,
   `unfavourable`, `within_margin`, `margin_unvalidated`, `limits_unverified`,
@@ -686,7 +690,8 @@ registry, and `pg_qi` applies every gate to each candidate:
 - a benefit veto, or a `resource` or `resource_recent` veto, ends that
   provider's turn, and the next provider is asked;
 - a completion refusal (`resource_completion`, `source_data` or `time_completion`) or
-  exhausted time budget ends the
+  completion-feedback veto (`slow_recent`, `slow_requalification` or
+  `slow_state_full`) or exhausted time budget ends the
   search, and the native plan runs;
 - any other refusal moves on to the next calibration or provider.
 
@@ -754,6 +759,46 @@ reason `resource_completion`, `source_data` or `time_completion` after
 successful private cleanup. Those are the only retries.
 Any other provider error takes the normal error path with its SQLSTATE,
 whether or not the provider has committed to a result.
+
+## Completion feedback
+
+The initial feedback policy covers the first full, forward, materialized
+client execution of a read-only simple Query or custom Bind with text
+results. It observes successful runs that reach the provider's end of
+results, using the existing monotonic preparation-budget start through the
+successful executor run. All provider preparation, materialization, delivery
+and release after that start contribute to the observed duration. This lower
+bound on whole-client completion includes cost outside the provider itself.
+Exceeding the fitted completion upper bound establishes deviation from the
+measured region. Attribution of the slowdown and present native benefit
+require independent whole-client paired measurements.
+
+The feedback history is local to one backend, with sixteen entries keyed by
+the exact checked provider, calibration and matched window evidence, runtime
+and plan identities, execution class, roles, monitor and request context.
+Two completed overruns within sixty seconds suppress that key for thirty
+seconds. A single healthy observation does not erase the first strike.
+The expiry permits a single trial subject to the same independently validated
+region and all ordinary eligibility, resource and budget checks. Two
+consecutive completed trials within ninety percent of the fitted upper bound
+restore ordinary eligibility for that context. Each trial consumes one of
+four recovery attempts, and a refusal, error or incomplete run supplies no
+recovery credit. If four trials fail to produce two consecutive healthy
+completions, the key stays suppressed until independent calibration evidence
+changes or the backend clears its local state. The original fitted bounds
+remain authoritative.
+
+Expired first strikes and expired calibrations release their entries. A full
+history vetoes an untracked eligible context while preserving live suppressed
+entries. The receipt names the inspected plan and the pre-scan veto, and the
+native plan runs under the existing preparation and deadline allowances.
+Identity-reset utilities clear the local history. A restart or another backend
+has its own history. Streaming, partial, scrollable, holdable, nested and
+other invocations remain governed by their existing routing contracts.
+The observed duration is an empirical lower bound, which excludes client
+transport and later statement completion. The policy supplies a local
+operational veto. Independent qualification governs wider latency and benefit
+claims and the admission of new regions.
 
 ## Reason-code rules
 

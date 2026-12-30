@@ -103,3 +103,13 @@ declines outside the calibrated type or capacity scope, reservation release,
 SQLSTATE at Bind and inside a selected scan, recovery after a suspended
 portal fails below a savepoint, and a positioned update on a native
 protocol portal.
+
+`qualified_feedback.py` delays the real client execution after successful
+private adoption, within the test-only executor hook. It checks successful
+DuckDB receipts and native-only protocol parity, distinguishes the existing
+time-budget refusals and errors, and exercises suppression, context isolation
+and two cooldown-separated healthy trials. It verifies the policy with stage
+diagnostics disabled as well. Set `QI_SELECT_FEEDBACK_EXTENDED=1` when running
+`check_qualified.sh` to exercise persistent slowness, bounded recovery trials
+and history saturation. The synthetic timing windows exercise the policy.
+Actual fitted-site latencies require independent measurement.

@@ -38,6 +38,8 @@ def capture(reason="selected"):
         receipt.update(eligible="unknown", safe="unknown", beneficial="not_evaluated", profile="none")
     if reason == "profile_unknown":
         receipt.update(beneficial="unknown", profile="none")
+    if reason in {"slow_recent", "slow_requalification", "slow_state_full"}:
+        receipt.update(beneficial="veto")
     if reason == "cancelled":
         timing.update(receipt_sequence="0", sqlstate="57014", delivery_ns="na", first_row_ns="na")
         raw_receipt = "failed;stage=run;sqlstate=57014;reason=selected;provider=pg_duckdb"
@@ -158,6 +160,15 @@ class ExecutionTraceTest(unittest.TestCase):
                 self.assertEqual(event(trace, "receipt.reason")["args"]["code"], reason)
                 self.assertEqual(event(trace, "receipt.outcome")["args"]["engine"], "postgresql")
                 self.assertEqual(event(trace, "provider_ns")["dur"], 70)
+
+    def test_completion_feedback_refusals_do_not_claim_provider_work(self):
+        for reason in ("slow_recent", "slow_requalification", "slow_state_full"):
+            with self.subTest(reason=reason):
+                trace = build_trace(capture(reason))
+                self.assertEqual(trace["otherData"]["status"], "complete")
+                self.assertEqual(trace["otherData"]["outcome"], "native_refusal")
+                self.assertEqual(event(trace, "receipt.reason")["args"]["code"], reason)
+                self.assertFalse(event(trace, "provider_ns")["args"]["observed"])
 
     def test_cancelled_execution_does_not_claim_selection(self):
         trace = build_trace(capture("cancelled"))
