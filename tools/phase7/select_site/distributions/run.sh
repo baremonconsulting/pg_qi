@@ -132,6 +132,10 @@ paired_rc=0
 run_phase paired "$output/paired.log" sample "$paired" "$base/calibration.json" "$output/paired" paired "$seal" \
     reference equal low skew null || paired_rc=$?
 stop_active
+if [[ $paired_rc != 0 ]]; then
+    printf 'paired=%s\nnegatives=NOT_RUN\nanchor=NOT_RUN\nvariants=NOT_RUN\n' "$paired_rc" >"$output/control-exits.txt"
+    exit "$paired_rc"
+fi
 
 # Fresh diagnostic seals for the alternatives. Each clone gets the same canonical
 # relation OID but a new physical file after a normal reload. Do not edit the
@@ -184,6 +188,7 @@ PY
         start_cluster "$data" drift "$base/qi_measured_site" unavailable
         run_phase drift "$output/drift.log" sample "$data" "$base/calibration.json" "$output/drift" drift unavailable low || negative_rc=1
         stop_active
+        [[ $negative_rc == 0 ]] || exit 1
         # Now independently verify the new genuine seal, while retaining the
         # old fitted header byte for byte. It must still refuse old windows.
         cp "$base/windows.h" "$variant/old-fit-windows.h"
@@ -195,6 +200,7 @@ PY
         run_phase old-fit-new-seal "$output/old-fit-new-seal.log" sample "$data" "$base/calibration.json" \
             "$output/old-fit-new-seal" old-fit-new-seal "$new_seal" low || negative_rc=1
         stop_active
+        [[ $negative_rc == 0 ]] || exit 1
     fi
     cp "$variant/fixture-windows.h" "$variant/windows.h"
     fit=NOT_RUN confirmation=NOT_RUN gates=NOT_RUN points=NOT_RUN resource=NOT_RUN
@@ -269,6 +275,7 @@ PY
         *) variant_rc=1 ;;
     esac
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$distribution" "$fit" "$confirmation" "$gates" "$points" "$resource" >>"$output/variant-outcomes.tsv"
+    [[ $resource != FAIL && $resource != INCOMPLETE ]] || exit 1
 done
 
 # Revisit the original data under the unchanged fitted site at the end of the
