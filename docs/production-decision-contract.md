@@ -89,7 +89,9 @@ adoption callback for the exact provider registration and loaded image, using
 `pg_qi.select_budget_providers.1` alongside provider ABI 14.
 
 All preparation attempts for one decision share a one-second monotonic
-allowance starting before the first site reservation. Before approval, an active
+allowance starting before the first site reservation. The fitted proposal-duration
+axis samples that same checked budget clock before reservation and after
+workload observation. A missing or regressed sample ends the attempt. Before approval, an active
 PostgreSQL statement or transaction deadline also leaves the largest native
 completion upper bound of that site's windows and 100 ms for cleanup.
 The router checks this reserve before the site reservation and again after

@@ -24,7 +24,6 @@
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
-#include "portability/instr_time.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/resowner.h"
@@ -481,9 +480,13 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
         goto decline;
     }
     CHECK_FOR_INTERRUPTS();
+    if (!qi_select_budget_proposal_start(&proposal))
+    {
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
+    }
     execution->attempts++;
     execution->reason = "capacity";
-    INSTR_TIME_SET_CURRENT(proposal.started);
     execution->lease = execution->calibration->reserve(request, &proposal.grant, &refusal);
     if (execution->lease == NULL)
     {

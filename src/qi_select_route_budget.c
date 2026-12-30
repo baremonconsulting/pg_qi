@@ -159,6 +159,36 @@ qi_select_budget_start(QiSelectProposal *proposal)
 }
 
 /*
+ * The fitted proposal-duration axis uses two samples of the same checked
+ * preparation clock. Missing or regressed samples end the attempt before
+ * the model can use an optimistic elapsed value.
+ */
+bool
+qi_select_budget_proposal_start(QiSelectProposal *proposal)
+{
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(proposal->execution, "provider_budget");
+	proposal->started_elapsed_ns = proposal->execution->budget_elapsed_ns;
+	return true;
+}
+
+bool
+qi_select_budget_proposal_elapsed(QiSelectProposal *proposal, uint64 *elapsed)
+{
+	QiSelectExecution *execution = proposal->execution;
+
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	if (execution->budget_elapsed_ns < proposal->started_elapsed_ns)
+	{
+		execution->budget_elapsed_ns = PG_UINT64_MAX;
+		return qi_select_budget_veto(execution, "provider_budget");
+	}
+	*elapsed = execution->budget_elapsed_ns - proposal->started_elapsed_ns;
+	return true;
+}
+
+/*
  * PostgreSQL's timeouts use wall timestamps. Take their earliest active,
  * finite finish time and convert only a positive difference. The caller
  * accounts conservatively for time spent reading it using the monotonic

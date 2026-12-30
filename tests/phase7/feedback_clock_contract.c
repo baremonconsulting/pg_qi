@@ -181,6 +181,10 @@ check(Attempt *attempt, const FeedbackCase *key)
     initialize(attempt, key);
     require(qi_select_calibration_current(key->calibration), "independent wall-clock calibration gate");
     require(qi_select_budget_start(&attempt->proposal), "preparation budget starts");
+    require(qi_select_budget_proposal_start(&attempt->proposal), "proposal clock starts");
+    require(qi_select_budget_proposal_elapsed(&attempt->proposal,
+                                             &attempt->execution.workload.axis[QI_BENEFIT_PROPOSAL_NS]),
+            "proposal duration uses the checked budget clock");
     return qi_select_feedback_check(&attempt->execution, &request,
                                     &attempt->candidate, key->window);
 }
@@ -407,6 +411,7 @@ static void
 check_budget_clock(void)
 {
     Attempt attempt;
+    uint64 observed;
 
     reset_at(900 * SECOND);
     initialize(&attempt, &key_a);
@@ -424,6 +429,21 @@ check_budget_clock(void)
     require(attempt.execution.budget_elapsed_ns == PG_UINT64_MAX, "regression above start invalidates budget");
     set_clock(attempt.execution.budget_started_ns + 3 * SECOND / 4);
     require(qi_select_budget_reached(&attempt.proposal), "later sample cannot restore invalid budget");
+
+    reset_at(950 * SECOND);
+    initialize(&attempt, &key_a);
+    require(qi_select_budget_start(&attempt.proposal), "proposal measure budget starts");
+    set_clock(stamp() + SECOND / 10);
+    require(qi_select_budget_proposal_start(&attempt.proposal), "proposal start after preparation");
+    set_clock(stamp() + SECOND / 5);
+    require(qi_select_budget_proposal_elapsed(&attempt.proposal, &observed) && observed == SECOND / 5,
+            "proposal axis excludes time before reservation");
+    clock_missing = true;
+    require(!qi_select_budget_proposal_elapsed(&attempt.proposal, &observed), "invalid proposal end refuses");
+    expect_reason(attempt.execution.reason, "provider_budget", "proposal clock failure reason");
+    set_clock(951 * SECOND);
+    require(attempt.execution.budget_terminal && !qi_select_budget_proposal_start(&attempt.proposal),
+            "later proposal cannot restore the invalid clock budget");
 
     reset_at(1000 * SECOND);
     expect_reason(check(&attempt, &key_a), NULL, "valid pre-vote check");

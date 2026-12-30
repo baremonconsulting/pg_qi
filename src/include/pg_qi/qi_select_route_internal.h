@@ -11,7 +11,6 @@
 #include "executor/executor.h"
 #include "pg_qi/qi_decision_v2.h"
 #include "pg_qi/qi_select_route.h"
-#include "portability/instr_time.h"
 #include "utils/memutils.h"
 
 /* Private interfaces between routing translation units. */
@@ -128,7 +127,7 @@ typedef struct QiSelectProposal
     QiSelectExecution *execution;
     const QiSelectRequest *request;
     QiSelectResources grant;
-    instr_time started;
+    uint64 started_elapsed_ns;
     bool voted;
     bool approved;
     bool budget_active;
