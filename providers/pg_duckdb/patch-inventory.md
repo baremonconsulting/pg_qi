@@ -5,7 +5,7 @@
 The accepted source is pg_duckdb v1.2.3 at
 `b4ef0b46f024fddbf537d744bff7ebc73a497047`. Applying the 49 files in
 [`patches/`](patches/) in their numeric order reproduces Git tree
-`b779bb954b681e9b96ec5d88a700d01ac1e80d5b`. DuckDB is v2.0.1 at
+`415bae6263668483dcbbcfa83c85a0334e5a3255`. DuckDB is v2.0.1 at
 `8d78114e90a53823803660bf821f6073ac87da8c`, with release archive SHA-256
 `e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e`.
 The provider interface version is 14 and the attestation is

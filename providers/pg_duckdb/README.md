@@ -10,7 +10,7 @@ interface. The downstream development series targets pg_duckdb 1.2.3.
   also carries the proved TOAST relation through the shared conversion helper and checks cleanup before fallback.
   The extended provider series adds stage timings, separate instance-class evidence,
   private-instance shutdown handling and the versioned cooperative private-attempt budget.
-- The applied tree is `b779bb954b681e9b96ec5d88a700d01ac1e80d5b`, pinned in
+- The applied tree is `415bae6263668483dcbbcfa83c85a0334e5a3255`, pinned in
   [deps/pg_duckdb.env](../../deps/pg_duckdb.env). Embedded DuckDB remains v2.0.1
   (`8d78114e90a53823803660bf821f6073ac87da8c`).
 - The provider attests `pg_duckdb.local_select.36`. Its copy of the interface,

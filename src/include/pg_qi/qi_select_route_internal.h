@@ -64,6 +64,7 @@ struct QiSelectExecution
     bool budget_expired;
     bool budget_terminal;
     uint64 budget_started_ns;
+    uint64 budget_preparation_ns;
     uint64 budget_limit_ns;
     uint64 budget_reserve_ns;
     uint64 budget_elapsed_ns;

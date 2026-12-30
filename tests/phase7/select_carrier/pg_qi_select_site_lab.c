@@ -89,6 +89,11 @@ static bool fail_candidate_cleanup;
 static int budget_delay_ms;
 static int budget_pre_vote_ms;
 static int budget_between_proposals_ms;
+static bool budget_between_proposals_seen;
+static char *budget_between_proposals_seen_guc;
+static int alternate_post_vote_refusal_ms;
+static bool alternate_post_vote_refusal_seen;
+static char *alternate_post_vote_refusal_seen_guc;
 static uint64 budget_reserve_calls;
 static char *budget_reserve_calls_guc;
 static bool budget_delay_seen;
@@ -249,7 +254,10 @@ fail_audit_log(ErrorData *error)
         error->message != NULL &&
         strstr(error->message, "pg_qi SELECT proposal provider=test_alternative") != NULL &&
         strstr(error->message, "reason=plan") != NULL)
+    {
+        budget_between_proposals_seen = true;
         pg_usleep((long) budget_between_proposals_ms * 1000L);
+    }
     if (fail_start_audit && error->elevel == DEBUG1 && error->message != NULL &&
         strstr(error->message, "pg_qi SELECT failed stage=start") != NULL)
     {
@@ -719,10 +727,17 @@ alternate_adopt_budget(const QiSelectRequest *request, const QiSelectResources *
     }
     if (alternate_vote_fault != ALTERNATE_VOTE_UNAPPROVED && !vote(offered, argument))
         return NULL;
+    if (alternate_post_vote_refusal_ms > 0)
+        pg_usleep((long) alternate_post_vote_refusal_ms * 1000L);
     if (budget != NULL && budget->expired(budget->argument))
     {
         receipt->plan_token = plan;
         receipt->refusal = QI_SELECT_REFUSAL_TIME_COMPLETION;
+        return NULL;
+    }
+    if (alternate_post_vote_refusal_ms > 0)
+    {
+        alternate_post_vote_refusal_seen = true;
         return NULL;
     }
     cursor = palloc(sizeof(*cursor));
@@ -989,6 +1004,18 @@ show_budget_delay_seen(void)
 }
 
 static const char *
+show_budget_between_proposals_seen(void)
+{
+    return budget_between_proposals_seen ? "on" : "off";
+}
+
+static const char *
+show_alternate_post_vote_refusal_seen(void)
+{
+    return alternate_post_vote_refusal_seen ? "on" : "off";
+}
+
+static const char *
 show_budget_reserve_calls(void)
 {
     static char buffer[32];
@@ -1145,6 +1172,15 @@ _PG_init(void)
     DefineCustomIntVariable("qi_select_test.budget_between_proposals_ms", NULL, NULL,
                             &budget_between_proposals_ms, 0, 0, 5000, PGC_SUSET, 0,
                             NULL, NULL, NULL);
+    DefineCustomStringVariable("qi_select_test.budget_between_proposals_seen", NULL, NULL,
+                               &budget_between_proposals_seen_guc, "", PGC_INTERNAL, 0,
+                               NULL, NULL, show_budget_between_proposals_seen);
+    DefineCustomIntVariable("qi_select_test.alternate_post_vote_refusal_ms", NULL, NULL,
+                            &alternate_post_vote_refusal_ms, 0, 0, 5000, PGC_SUSET, 0,
+                            NULL, NULL, NULL);
+    DefineCustomStringVariable("qi_select_test.alternate_post_vote_refusal_seen", NULL, NULL,
+                               &alternate_post_vote_refusal_seen_guc, "", PGC_INTERNAL, 0,
+                               NULL, NULL, show_alternate_post_vote_refusal_seen);
     DefineCustomBoolVariable("qi_select_test.short_budget_window", NULL, NULL,
                              &short_budget_window, false, PGC_SUSET, 0, NULL,
                              assign_short_budget_window, NULL);

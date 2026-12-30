@@ -113,6 +113,16 @@ def functional(socket):
             assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
             assert one_value(wire, "SHOW statement_timeout") == b"4s"
             assert one_value(wire, "SHOW transaction_timeout") == b"1s"
+            # With a larger configured transaction timeout, PostgreSQL activates
+            # the statement timer too. Spend transaction time in earlier commands.
+            query(wire, "SET transaction_timeout='6s'")
+            query(wire, "BEGIN READ ONLY")
+            query(wire, "SELECT pg_sleep(2)")
+            query(wire, "SELECT pg_sleep(2)")
+            assert result_messages(query(wire, SUBJECT)) == expected[:-1] + [(b"Z", b"T")]
+            evidence(wire, "postgresql", "deadline", 0)
+            assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
+            query(wire, "ROLLBACK")
 
     # The first provider declines before the shortened preparation deadline,
     # then its audit takes the remaining time. No later provider can restart it.
@@ -124,6 +134,19 @@ def functional(socket):
         query(wire, "SET statement_timeout='3s'")
         query(wire, "SET qi_select_test.budget_between_proposals_ms=650")
         assert result_messages(query(wire, SUBJECT)) == expected
+        assert evidence(wire, "postgresql", "provider_budget", 0)["proposals"] == "1"
+        assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
+        assert one_value(wire, "SHOW qi_select_test.budget_between_proposals_seen") == b"on"
+
+    # An approved provider can still decline without any scan. Its longer
+    # private-attempt budget must not become the next provider's prep budget.
+    with connect(socket, timeout=30) as wire:
+        configure(wire)
+        query(wire, "SET qi_select_test.alternate_provider=on")
+        query(wire, "SET qi_select_test.alternate_values=on")
+        query(wire, "SET qi_select_test.alternate_post_vote_refusal_ms=1100")
+        assert one_value(wire, "SELECT 7") == b"7"
+        assert one_value(wire, "SHOW qi_select_test.alternate_post_vote_refusal_seen") == b"on"
         assert evidence(wire, "postgresql", "provider_budget", 0)["proposals"] == "1"
         assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
 
@@ -181,6 +204,8 @@ def functional(socket):
     if major >= 17:
         with connect(socket, timeout=30) as wire:
             configure(wire)
+            query(wire, "SET qi_select_test.shared_capacity=on")
+            fatal_pid = int(one_value(wire, "SELECT pg_backend_pid()"))
             query(wire, "SET qi_select_test.short_budget_window=on")
             query(wire, "SET qi_select_test.budget_delay_ms=4500")
             query(wire, "SET transaction_timeout='4s'")
@@ -200,7 +225,13 @@ def functional(socket):
                     errors.append(body)
             assert len(errors) == 1 and b"C25P04\0" in errors[0], errors
     with connect(socket, timeout=30) as wire:
-        configure(wire)
+        configure(wire, "off")
+        if major >= 17:
+            end = time.monotonic() + 5
+            while one_value(wire, f"SELECT count(*) FROM pg_stat_activity WHERE pid={fatal_pid}") != b"0":
+                assert time.monotonic() < end, "transaction-timeout backend did not exit"
+                time.sleep(0.05)
+        query(wire, "SET pg_qi.routing_mode=qualified")
         query(wire, "SET qi_select_test.shared_capacity=on")
         assert result_messages(query(wire, SUBJECT)) == expected
         evidence(wire, "duckdb", "selected", 1)

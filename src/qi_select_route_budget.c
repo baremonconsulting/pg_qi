@@ -24,119 +24,130 @@
 const QiSelectBudgetProvider *
 qi_select_budget_registration(const QiSelectProvider *provider)
 {
-    const QiSelectBudgetProvider *entry = *find_rendezvous_variable(QI_SELECT_BUDGET_PROVIDERS_SLOT);
-    const QiSelectBudgetProvider *found = NULL;
+	const QiSelectBudgetProvider *entry = *find_rendezvous_variable(QI_SELECT_BUDGET_PROVIDERS_SLOT);
+	const QiSelectBudgetProvider *found = NULL;
 
-    if (provider == NULL)
-        return NULL;
-    for (; entry != NULL; entry = entry->next_provider)
-    {
-        if (entry->size < offsetof(QiSelectBudgetProvider, provider))
-            return NULL;
-        if (entry->version != QI_SELECT_BUDGET_PROVIDER_VERSION ||
-            entry->size != sizeof(*entry) || entry->provider != provider)
-            continue;
-        if (found != NULL || entry->adopt == NULL)
-            return NULL;
-        found = entry;
-    }
-    return found;
+	if (provider == NULL)
+		return NULL;
+	for (; entry != NULL; entry = entry->next_provider)
+	{
+		if (entry->size < offsetof(QiSelectBudgetProvider, provider))
+			return NULL;
+		if (entry->version != QI_SELECT_BUDGET_PROVIDER_VERSION ||
+			entry->size != sizeof(*entry) || entry->provider != provider)
+			continue;
+		if (found != NULL || entry->adopt == NULL)
+			return NULL;
+		found = entry;
+	}
+	return found;
 }
 
 const QiSelectBudgetProvider *
 qi_select_budget_provider(const QiSelectProvider *provider)
 {
-    const QiSelectBudgetProvider *entry = qi_select_budget_registration(provider);
+	const QiSelectBudgetProvider *entry = qi_select_budget_registration(provider);
 
 #if defined(__linux__) && defined(__ELF__)
-    Dl_info     original;
-    Dl_info     callback;
-    Dl_info     registration;
-    char        build[QI_BUILD_ID_CAPACITY];
+	Dl_info		original;
+	Dl_info		callback;
+	Dl_info		registration;
+	char		build[QI_BUILD_ID_CAPACITY];
 
-    /* A calibration of the provider does not attest a different module's callback. */
-    if (entry != NULL && provider->adopt != NULL && provider->build != NULL &&
-        dladdr((const void *) provider->adopt, &original) != 0 &&
-        dladdr((const void *) entry->adopt, &callback) != 0 &&
-        dladdr((const void *) entry, &registration) != 0 &&
-        callback.dli_fbase == original.dli_fbase &&
-        registration.dli_fbase == original.dli_fbase &&
-        qi_loaded_build_id((const void *) entry->adopt, build) &&
-        strcmp(build, provider->build) == 0)
-        return entry;
+	/*
+	 * A calibration of the provider does not attest a different module's
+	 * callback.
+	 */
+	if (entry != NULL && provider->adopt != NULL && provider->build != NULL &&
+		dladdr((const void *) provider->adopt, &original) != 0 &&
+		dladdr((const void *) entry->adopt, &callback) != 0 &&
+		dladdr((const void *) entry, &registration) != 0 &&
+		callback.dli_fbase == original.dli_fbase &&
+		registration.dli_fbase == original.dli_fbase &&
+		qi_loaded_build_id((const void *) entry->adopt, build) &&
+		strcmp(build, provider->build) == 0)
+		return entry;
 #else
-    (void) entry;
+	(void) entry;
 #endif
-    return NULL;
+	return NULL;
 }
 
 void
 qi_select_budget_record_elapsed(QiSelectExecution *execution)
 {
-    uint64 now;
+	uint64		now;
 
-    if (!execution->budget_started)
-        return;
-    now = qi_stage_clock_ns();
-    execution->budget_elapsed_ns = now >= execution->budget_started_ns ?
-        now - execution->budget_started_ns : PG_UINT64_MAX;
+	if (!execution->budget_started)
+		return;
+	now = qi_stage_clock_ns();
+	execution->budget_elapsed_ns = now >= execution->budget_started_ns ?
+		now - execution->budget_started_ns : PG_UINT64_MAX;
 }
 
 bool
 qi_select_budget_reached(QiSelectProposal *proposal)
 {
-    QiSelectExecution *execution = proposal->execution;
+	QiSelectExecution *execution = proposal->execution;
 
-    if (execution->budget_expired)
-        return true;
-    if (!proposal->budget_active)
-        return false;
-    qi_select_budget_record_elapsed(execution);
-    if (execution->budget_elapsed_ns < execution->budget_limit_ns)
-        return false;
-    execution->budget_expired = true;
-    execution->budget_terminal = true;
-    return true;
+	if (execution->budget_expired)
+		return true;
+	if (!proposal->budget_active)
+		return false;
+	qi_select_budget_record_elapsed(execution);
+	if (execution->budget_elapsed_ns < execution->budget_limit_ns)
+		return false;
+	execution->budget_expired = true;
+	execution->budget_terminal = true;
+	return true;
 }
 
 /* This is the borrowed, nonthrowing provider callback. */
 bool
 qi_select_budget_poll(void *argument)
 {
-    QiSelectProposal *proposal = argument;
+	QiSelectProposal *proposal = argument;
 
-    if (!qi_select_budget_reached(proposal))
-        return false;
-    proposal->budget_polled_expired = true;
-    return true;
+	if (!qi_select_budget_reached(proposal))
+		return false;
+	proposal->budget_polled_expired = true;
+	return true;
 }
 
 static bool
 qi_select_budget_veto(QiSelectExecution *execution, const char *reason)
 {
-    execution->budget_terminal = true;
-    execution->reason = reason;
-    return false;
+	execution->budget_terminal = true;
+	execution->reason = reason;
+	return false;
 }
 
 bool
 qi_select_budget_start(QiSelectProposal *proposal)
 {
-    QiSelectExecution *execution = proposal->execution;
+	QiSelectExecution *execution = proposal->execution;
 
-    if (execution->budget_terminal)
-        return false;
-    if (!execution->budget_started)
-    {
-        execution->budget_started_ns = qi_stage_clock_ns();
-        execution->budget_limit_ns = QI_SELECT_PREPARATION_NS;
-        execution->budget_started = true;
-    }
-    proposal->budget_active = true;
-    /* A previous proposal may already have tightened preparation time. */
-    if (qi_select_budget_reached(proposal))
-        return qi_select_budget_veto(execution, "provider_budget");
-    return true;
+	if (execution->budget_terminal)
+		return false;
+	if (!execution->budget_started)
+	{
+		execution->budget_started_ns = qi_stage_clock_ns();
+		execution->budget_preparation_ns = QI_SELECT_PREPARATION_NS;
+		execution->budget_limit_ns = execution->budget_preparation_ns;
+		execution->budget_started = true;
+	}
+	proposal->budget_active = true;
+	/* A previous proposal may already have tightened preparation time. */
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	/* A declined approved attempt may have had a different total allowance. */
+	if (execution->budget_limit_ns != execution->budget_preparation_ns)
+	{
+		execution->budget_limit_ns = execution->budget_preparation_ns;
+		if (qi_select_budget_reached(proposal))
+			return qi_select_budget_veto(execution, "provider_budget");
+	}
+	return true;
 }
 
 /*
@@ -148,40 +159,40 @@ qi_select_budget_start(QiSelectProposal *proposal)
 static bool
 qi_select_pg_time_left(bool *active, uint64 *available)
 {
-    TimestampTz deadline = 0;
-    TimestampTz now;
-    uint64      usecs;
+	TimestampTz deadline = 0;
+	TimestampTz now;
+	uint64		usecs;
 
-    *active = get_timeout_active(STATEMENT_TIMEOUT);
-    if (*active)
-    {
-        deadline = get_timeout_finish_time(STATEMENT_TIMEOUT);
-        if (TIMESTAMP_NOT_FINITE(deadline))
-            return false;
-    }
+	*active = get_timeout_active(STATEMENT_TIMEOUT);
+	if (*active)
+	{
+		deadline = get_timeout_finish_time(STATEMENT_TIMEOUT);
+		if (TIMESTAMP_NOT_FINITE(deadline))
+			return false;
+	}
 #if PG_VERSION_NUM >= 170000
-    if (get_timeout_active(TRANSACTION_TIMEOUT))
-    {
-        TimestampTz transaction = get_timeout_finish_time(TRANSACTION_TIMEOUT);
+	if (get_timeout_active(TRANSACTION_TIMEOUT))
+	{
+		TimestampTz transaction = get_timeout_finish_time(TRANSACTION_TIMEOUT);
 
-        if (TIMESTAMP_NOT_FINITE(transaction))
-            return false;
-        deadline = *active ? Min(deadline, transaction) : transaction;
-        *active = true;
-    }
+		if (TIMESTAMP_NOT_FINITE(transaction))
+			return false;
+		deadline = *active ? Min(deadline, transaction) : transaction;
+		*active = true;
+	}
 #endif
-    if (!*active)
-        return true;
+	if (!*active)
+		return true;
 
-    now = GetCurrentTimestamp();
-    if (deadline <= now)
-    {
-        *available = 0;
-        return true;
-    }
-    usecs = (uint64) deadline - (uint64) now;
-    *available = usecs > PG_UINT64_MAX / 1000 ? PG_UINT64_MAX : usecs * 1000;
-    return true;
+	now = GetCurrentTimestamp();
+	if (deadline <= now)
+	{
+		*available = 0;
+		return true;
+	}
+	usecs = (uint64) deadline - (uint64) now;
+	*available = usecs > PG_UINT64_MAX / 1000 ? PG_UINT64_MAX : usecs * 1000;
+	return true;
 }
 
 /*
@@ -192,73 +203,76 @@ qi_select_pg_time_left(bool *active, uint64 *available)
  */
 static bool
 qi_select_budget_limit(QiSelectProposal *proposal, uint64 limit, uint64 native,
-                       bool require_full)
+					   bool require_full)
 {
-    QiSelectExecution *execution = proposal->execution;
-    uint64 before;
-    uint64 elapsed;
-    uint64 available = 0;
-    uint64 reserve;
-    uint64 sampling;
-    bool active;
+	QiSelectExecution *execution = proposal->execution;
+	uint64		before;
+	uint64		elapsed;
+	uint64		available = 0;
+	uint64		reserve;
+	uint64		sampling;
+	bool		active;
 
-    if (qi_select_budget_reached(proposal))
-        return qi_select_budget_veto(execution, "provider_budget");
-    if (limit == 0 || native == 0 || native > PG_UINT64_MAX - QI_SELECT_CLEANUP_NS)
-        return qi_select_budget_veto(execution, "provider_budget");
-    reserve = native + QI_SELECT_CLEANUP_NS;
-    execution->budget_reserve_ns = reserve;
-    before = execution->budget_elapsed_ns;
-    if (!qi_select_pg_time_left(&active, &available))
-        return qi_select_budget_veto(execution, "deadline");
-    if (qi_select_budget_reached(proposal))
-        return qi_select_budget_veto(execution, "provider_budget");
-    elapsed = execution->budget_elapsed_ns;
-    if (elapsed >= limit)
-        return qi_select_budget_veto(execution, "provider_budget");
-    if (active)
-    {
-        sampling = elapsed - before;
-        if (!qi_select_budget_deadline_limit(available, sampling, reserve, elapsed,
-                                             limit, require_full, &limit))
-            return qi_select_budget_veto(execution, "deadline");
-    }
-    execution->budget_limit_ns = limit;
-    return true;
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	if (limit == 0 || native == 0 || native > PG_UINT64_MAX - QI_SELECT_CLEANUP_NS)
+		return qi_select_budget_veto(execution, "provider_budget");
+	reserve = native + QI_SELECT_CLEANUP_NS;
+	execution->budget_reserve_ns = reserve;
+	before = execution->budget_elapsed_ns;
+	if (!qi_select_pg_time_left(&active, &available))
+		return qi_select_budget_veto(execution, "deadline");
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	elapsed = execution->budget_elapsed_ns;
+	if (elapsed >= limit)
+		return qi_select_budget_veto(execution, "provider_budget");
+	if (active)
+	{
+		sampling = elapsed - before;
+		if (!qi_select_budget_deadline_limit(available, sampling, reserve, elapsed,
+											 limit, require_full, &limit))
+			return qi_select_budget_veto(execution, "deadline");
+	}
+	execution->budget_limit_ns = limit;
+	return true;
 }
 
 bool
 qi_select_budget_prepare(QiSelectProposal *proposal)
 {
-    const QiSelectCalibration *site = proposal->execution->calibration;
-    uint64 native = 0;
+	QiSelectExecution *execution = proposal->execution;
+	const QiSelectCalibration *site = execution->calibration;
+	uint64		native = 0;
 
-    /* At this point any of the site's windows may turn out to apply. */
-    for (unsigned int i = 0; i < site->window_count; i++)
-        native = Max(native, site->windows[i].intervals.completion.postgres_high_ns);
-    return qi_select_budget_limit(proposal, proposal->execution->budget_limit_ns,
-                                  native, false);
+	/* At this point any of the site's windows may turn out to apply. */
+	for (unsigned int i = 0; i < site->window_count; i++)
+		native = Max(native, site->windows[i].intervals.completion.postgres_high_ns);
+	if (!qi_select_budget_limit(proposal, execution->budget_preparation_ns, native, false))
+		return false;
+	execution->budget_preparation_ns = execution->budget_limit_ns;
+	return true;
 }
 
 bool
 qi_select_budget_admit(QiSelectProposal *proposal, const QiBenefitWindow *profile,
-                       QiSelectDelivery delivery)
+					   QiSelectDelivery delivery)
 {
-    QiSelectExecution *execution = proposal->execution;
-    const QiBenefitLatencyBounds *bounds;
+	QiSelectExecution *execution = proposal->execution;
+	const QiBenefitLatencyBounds *bounds;
 
-    if (qi_select_budget_reached(proposal))
-        return qi_select_budget_veto(execution, "provider_budget");
-    if (delivery == QI_SELECT_STREAMING)
-    {
-        /* Commitment to streaming permits no native retry. */
-        proposal->budget_active = false;
-        return true;
-    }
-    Assert(profile != NULL);
-    bounds = &profile->intervals.completion;
-    if (bounds->duckdb_high_ns > QI_SELECT_MAX_ATTEMPT_NS)
-        return qi_select_budget_veto(execution, "provider_budget");
-    return qi_select_budget_limit(proposal, bounds->duckdb_high_ns,
-                                  bounds->postgres_high_ns, true);
+	if (qi_select_budget_reached(proposal))
+		return qi_select_budget_veto(execution, "provider_budget");
+	if (delivery == QI_SELECT_STREAMING)
+	{
+		/* Commitment to streaming permits no native retry. */
+		proposal->budget_active = false;
+		return true;
+	}
+	Assert(profile != NULL);
+	bounds = &profile->intervals.completion;
+	if (bounds->duckdb_high_ns > QI_SELECT_MAX_ATTEMPT_NS)
+		return qi_select_budget_veto(execution, "provider_budget");
+	return qi_select_budget_limit(proposal, bounds->duckdb_high_ns,
+								  bounds->postgres_high_ns, true);
 }
