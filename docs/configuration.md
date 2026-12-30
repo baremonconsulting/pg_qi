@@ -67,6 +67,7 @@ The installation also defines settings omitted from `pg_settings` and
 |---|---|---|
 | `pg_qi.qualified_evidence` | `internal` | Qualified execution receipt. A fresh superuser session returns `none` before its first qualifying read. |
 | `pg_qi.select_stage_timings` | `internal` | Last opt-in SELECT stage observation in this backend. |
+| `pg_qi.select_budget_timings` | `internal` | Version 1 opt-in routing and subsequent execution durations for the same SELECT run and receipt. |
 | `pg_qi.qualified_plan_id` | `internal` | Backend-local counter of completed, attributable qualified plans for the protocol audit. A prepared reuse can keep this counter while reporting a new execution receipt. |
 | `pg_qi.decision_snapshot` | `internal` | Atomic V3 observation with separately versioned P0 and SELECT records. |
 | `pg_qi.plan_features`, `pg_qi.stats_confidence`, `pg_qi.profile_evidence`, `pg_qi.benefit_evidence`, `pg_qi.spill_evidence`, `pg_qi.select_evidence` | `internal` | Private supporting evidence. Correlate records by their event identity. |
@@ -100,6 +101,13 @@ stage, including a reused plan with no new planner call.
 | `materialise_ns` | Work in the materialising submit after the vote. This interval is included in `provider_ns`. |
 | `delivery_ns` | Time in delivery of rows to the PostgreSQL frontend receiver. |
 | `first_row_ns`, `run_ns` | Time from executor run entry to delivery of the first row and run completion. A failed or empty run can lack a first row. |
+
+`SHOW pg_qi.select_budget_timings` reports version 1 for the same run and
+receipt, using two disjoint intervals. `route_ns` includes the whole routing
+decision, including a failed private attempt and its cleanup. `after_route_ns`
+is the remaining execution and delivery time, including the native rerun
+after a completion refusal. Their sum equals `run_ns` in the stage observation.
+The view returns `none` when no routing boundary was recorded.
 
 These intervals locate cost within the server. Client-side first-row and
 completion clocks also include protocol, transport outside PostgreSQL's

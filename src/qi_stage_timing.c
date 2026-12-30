@@ -35,6 +35,7 @@ struct QiStageRun
     uint64 started_ns;
     uint64 plan_ns;
     uint64 qualification_ns;
+    uint64 route_ns;
     uint64 first_row_ns;
     uint64 delivery_ns;
     uint64 provider[QI_SELECT_STAGE_COUNT];
@@ -49,7 +50,9 @@ static QiStagePlan *qi_stage_pending;
 static QiStageBound *qi_stage_bound;
 static uint64 qi_stage_next_run;
 static char qi_stage_last[450] = "none";
+static char qi_stage_budget_last[256] = "none";
 static char *qi_stage_placeholder;
+static char *qi_stage_budget_placeholder;
 static void **qi_stage_slot;
 
 uint64
@@ -66,6 +69,7 @@ qi_stage_reset(void)
 {
     qi_stage_pending = NULL;
     strlcpy(qi_stage_last, "none", sizeof(qi_stage_last));
+    strlcpy(qi_stage_budget_last, "none", sizeof(qi_stage_budget_last));
 }
 
 static void
@@ -91,6 +95,12 @@ qi_stage_show(void)
     return qi_stage_last;
 }
 
+static const char *
+qi_stage_budget_show(void)
+{
+    return qi_stage_budget_last;
+}
+
 void
 qi_stage_init(void)
 {
@@ -104,6 +114,11 @@ qi_stage_init(void)
                                NULL, &qi_stage_placeholder, "none", PGC_INTERNAL,
                                GUC_NOT_IN_SAMPLE | GUC_NO_SHOW_ALL | GUC_SUPERUSER_ONLY,
                                NULL, NULL, qi_stage_show);
+    DefineCustomStringVariable("pg_qi.select_budget_timings",
+                               "Reports the measured routing and subsequent execution durations.",
+                               NULL, &qi_stage_budget_placeholder, "none", PGC_INTERNAL,
+                               GUC_NOT_IN_SAMPLE | GUC_NO_SHOW_ALL | GUC_SUPERUSER_ONLY,
+                               NULL, NULL, qi_stage_budget_show);
 }
 
 static void
@@ -240,6 +255,7 @@ qi_stage_routed(QiStageRun *run)
     DestReceiver *dest = run->desc->dest;
 
     run->routed = true;
+    run->route_ns = elapsed;
     run->qualification_ns = elapsed - Min(elapsed, executed);
     if (dest == NULL || (dest->mydest != DestRemote && dest->mydest != DestRemoteExecute))
         return;
@@ -293,5 +309,13 @@ qi_stage_finish(QiStageRun *run, int sqlstate)
              qi_stage_value(run->provider[QI_SELECT_STAGE_MATERIALISE], values[4]),
              qi_stage_value(run->delivery_ns, values[5]),
              qi_stage_value(run->first_row_ns, values[6]), elapsed);
+    if (run->routed && run->route_ns <= elapsed)
+        snprintf(qi_stage_budget_last, sizeof(qi_stage_budget_last),
+                 "version=1;run=" UINT64_FORMAT ";receipt_sequence=" UINT64_FORMAT
+                 ";sqlstate=%s;route_ns=" UINT64_FORMAT ";after_route_ns=" UINT64_FORMAT,
+                 run->run_id, receipt, sqlstate == 0 ? "00000" : unpack_sql_state(sqlstate),
+                 run->route_ns, elapsed - run->route_ns);
+    else
+        strlcpy(qi_stage_budget_last, "none", sizeof(qi_stage_budget_last));
     pfree(run);
 }

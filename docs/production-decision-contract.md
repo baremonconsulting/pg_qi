@@ -74,10 +74,62 @@ it exposes any rows.
 The receipt records that refusal and any attempted scans. PostgreSQL source
 and cleanup errors retain their SQLSTATE, primary message, detail and hint.
 Errors after a streaming or materialized result is committed take the normal
-error path. A live statement or transaction deadline must cover the measured
-upper bounds for both the private attempt and a native retry. An observed
+error path. A qualified provider must register the versioned cooperative
+attempt-budget interface for its own loaded binary. The policy below reserves
+measured native retry time even when PostgreSQL timeouts are disabled.
+An observed
 capacity failure suppresses the same attempt briefly for the current backend
 and measured resource context.
+
+### Provider attempt budget, policy version 1
+
+The individually calibrated provider, site and native execution context still
+have to pass every existing gate. The provider registers its budget-aware
+adoption callback for the exact provider registration and loaded image, using
+`pg_qi.select_budget_providers.1` alongside provider ABI 14.
+
+All preparation attempts for one decision share a one-second monotonic
+allowance starting before the first site reservation. Before approval, an active
+PostgreSQL statement or transaction deadline also leaves the largest native
+completion upper bound of that site's windows and 100 ms for cleanup.
+The router checks this reserve before the site reservation and again after
+it returns. Subsequent proposals retain the remaining preparation allowance,
+including time spent between proposals.
+At a private materialisation's final vote, the matched provider completion
+upper bound is the total attempt budget, including already spent preparation
+time. It must be positive and at most five seconds. The remaining provider
+allowance, the matched native completion upper bound and the 100 ms cleanup
+allowance must fit the remaining earliest active PostgreSQL deadline. With
+timeouts disabled the same finite monotonic attempt limit applies.
+
+The provider checks the borrowed budget predicate before approval, at bounded
+scan and execution checkpoints, and immediately before making a private
+materialised result committed. Exhausted preparation refuses before any scan.
+An approved private result stopped at a budget checkpoint is discarded and its
+resources released before native execution. Real PostgreSQL timeout,
+cancellation, source errors and cleanup failures follow their existing error
+contract. After a private stop has been observed, PostgreSQL processes a
+pending interrupt when the provider unwinds, including one that arrived during
+budget-driven cleanup. In the absence of that interrupt a cleanup error
+retains its SQLSTATE and prevents fallback. The search stops on budget expiry,
+including when a later provider would otherwise be eligible. A streaming decision uses the preparation
+allowance until approval and then its committed-path error contract.
+
+These are cooperative limits. An uninterruptible engine call, OS wait,
+scheduling delay or cleanup can cross a checkpoint deadline. The measured
+claim remains limited to independently qualified workload windows and exact
+binaries. The policy provides no hard elapsed-time guarantee for arbitrary
+provider or native execution. Optional stage observations and the proposal
+trace report the measured routing time and subsequent execution separately.
+
+The qualified integration suite checks both timeout and cleanup orderings,
+reservation recovery, and a materialisation stopped with PostgreSQL timeouts
+disabled. On an isolated test host, set `QI_SELECT_BUDGET_BENCHMARK_PAIRS=24`
+when running `tests/phase7/select_carrier/check_qualified.sh` against the
+exact installed stack. Its synthetic site records paired native and qualified
+client durations, disjoint routing and subsequent execution durations, result
+identities and receipts in `budget-evidence.json`. The separate measured-site
+qualification still applies to every new provider tree.
 
 A provider can declare that its analyzed-query carrier is valid for nested
 execution. The pg_duckdb attestation covers executor-bearing SELECTs that SPI
@@ -589,8 +641,13 @@ The `reason` of a decision record is one of:
   measurements.
 - `deadline`: a statement or transaction deadline does not cover the measured
   bounds of the provider attempt and a native retry.
-- `resource_completion` and `source_data`: an approved materialisation was
+- `budget_contract`: the provider has no unique, compatible budget-aware
+  registration from its own loaded image.
+- `provider_budget`: preparation or the proposed private-attempt allowance
+  cannot satisfy budget policy version 1, before any provider scan.
+- `resource_completion`, `source_data` and `time_completion`: an approved materialisation was
   discarded before it exposed any row, and the native plan ran.
+  `time_completion` records a cooperative time budget refusal.
 - `provider_contract`: a provider voted twice, supplied an unknown refusal
   code or passed a malformed candidate to the vote. The vote requires a
   candidate with the expected provider and exact request pointer, a plan
@@ -618,7 +675,8 @@ registry, and `pg_qi` applies every gate to each candidate:
   calibration or provider is asked;
 - a benefit veto, or a `resource` or `resource_recent` veto, ends that
   provider's turn, and the next provider is asked;
-- a completion refusal (`resource_completion` or `source_data`) ends the
+- a completion refusal (`resource_completion`, `source_data` or `time_completion`) or
+  exhausted time budget ends the
   search, and the native plan runs;
 - any other refusal moves on to the next calibration or provider.
 
@@ -679,9 +737,11 @@ engine independently when external force or another provider can select it.
 In `qualified` mode a provider refusal leaves the preserved native plan to
 run. An approved private materialisation that runs out of provider memory or
 temporary storage, including a spill that its disabled file system refuses, or
-that meets a stored value it cannot read or convert, is
+that meets a stored value it cannot read or convert, or stops at its
+cooperative time budget, is
 discarded before any row is sent, and the native plan runs instead with the
-reason `resource_completion` or `source_data`. Those are the only retries.
+reason `resource_completion`, `source_data` or `time_completion` after
+successful private cleanup. Those are the only retries.
 Any other provider error takes the normal error path with its SQLSTATE,
 whether or not the provider has committed to a result.
 

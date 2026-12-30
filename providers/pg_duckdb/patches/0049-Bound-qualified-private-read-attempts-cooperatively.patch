@@ -1,0 +1,618 @@
+From 903f693540ccc1d0d734809642f67e27bec60e54 Mon Sep 17 00:00:00 2001
+From: Baremon Consulting <baremonconsulting@gmail.com>
+Date: Wed, 30 Dec 2026 09:40:52 +0000
+Subject: [PATCH] Bound qualified private read attempts cooperatively
+
+---
+ include/pgduckdb/pgduckdb_local_read.h   |   4 +-
+ include/pgduckdb/pgduckdb_local_read.hpp |   2 +
+ include/pgduckdb/qi_select_provider.h    |  39 +++-
+ src/pgduckdb_local_read.cpp              | 260 +++++++++++++++++++++--
+ src/scan/postgres_scan.cpp               |   7 +-
+ src/scan/postgres_table_reader.cpp       |   4 +-
+ 6 files changed, 287 insertions(+), 29 deletions(-)
+
+diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
+index 2ad2d2e..2df923e 100644
+--- a/include/pgduckdb/pgduckdb_local_read.h
++++ b/include/pgduckdb/pgduckdb_local_read.h
+@@ -17,7 +17,9 @@ typedef enum PgDuckdbLocalReadProbeStatus {
+ 	PGDUCKDB_LOCAL_READ_DESCRIPTOR,
+ 	PGDUCKDB_LOCAL_READ_UNPROVED_SELECT,
+ 	PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION,
+-	PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION
++	PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION,
++	PGDUCKDB_LOCAL_READ_TIME,
++	PGDUCKDB_LOCAL_READ_TIME_COMPLETION
+ } PgDuckdbLocalReadProbeStatus;
+ 
+ typedef struct PgDuckdbLocalReadProbeResult {
+diff --git a/include/pgduckdb/pgduckdb_local_read.hpp b/include/pgduckdb/pgduckdb_local_read.hpp
+index af46bb5..1303a3e 100644
+--- a/include/pgduckdb/pgduckdb_local_read.hpp
++++ b/include/pgduckdb/pgduckdb_local_read.hpp
+@@ -39,6 +39,8 @@ inline constexpr const char *LOCAL_READ_PREVIEW_CONTEXT = "pg_duckdb.local_read_
+ duckdb::unique_ptr<duckdb::GlobalTableFunctionState>
+ InitializeLocalReadScan(duckdb::ClientContext &context, duckdb::TableFunctionInitInput &input);
+ bool LocalReadInterruptPending();
++// Service the stop checkpoints, keeping PostgreSQL interrupts distinct from the private-attempt budget.
++void CheckLocalReadStop();
+ // Serves pending interrupts other than cancel, termination and timeouts, such as a ProcSignalBarrier, while the read
+ // holds interrupts once and is between units of work.
+ void ServiceLocalReadSignals();
+diff --git a/include/pgduckdb/qi_select_provider.h b/include/pgduckdb/qi_select_provider.h
+index 388ed04..65253dd 100644
+--- a/include/pgduckdb/qi_select_provider.h
++++ b/include/pgduckdb/qi_select_provider.h
+@@ -85,7 +85,11 @@ typedef enum QiSelectRefusal
+      * An approved private materialization met a stored value it could not
+      * read or convert before exposing rows. PostgreSQL may not need it.
+      */
+-    QI_SELECT_REFUSAL_SOURCE_COMPLETION
++    QI_SELECT_REFUSAL_SOURCE_COMPLETION,
++    /* A budget-aware proposal stopped before approval or observable work. */
++    QI_SELECT_REFUSAL_TIME,
++    /* An approved private materialisation stopped at its time budget. */
++    QI_SELECT_REFUSAL_TIME_COMPLETION
+ } QiSelectRefusal;
+ 
+ typedef struct QiSelectResources
+@@ -349,4 +353,37 @@ struct QiSelectProvider
+     const char *const *engine_scans;
+ };
+ 
++/*
++ * The budget-aware adoption interface is separately versioned so the original
++ * provider registry and its ABI remain usable by earlier routers. A provider
++ * registers its own callback for the exact provider registration. The budget
++ * and argument are borrowed for this synchronous call only; the predicate is
++ * nonthrowing, runs on the backend thread, and never changes PG interrupts.
++ *
++ * A positive predicate before approval permits TIME with no scans. After an
++ * approved private materialisation it permits TIME_COMPLETION only after
++ * discarding the private result and releasing its resources. Streaming uses
++ * the preparation budget until approval and then its existing error contract.
++ */
++#define QI_SELECT_BUDGET_PROVIDERS_SLOT "pg_qi.select_budget_providers.1"
++#define QI_SELECT_BUDGET_PROVIDER_VERSION 1U
++#define QI_SELECT_BUDGET_POLICY_VERSION 1U
++
++typedef struct QiSelectBudget
++{
++    bool (*expired)(void *argument);
++    void *argument;
++} QiSelectBudget;
++
++typedef struct QiSelectBudgetProvider
++{
++    unsigned int version;
++    unsigned int size;
++    const struct QiSelectBudgetProvider *next_provider;
++    const QiSelectProvider *provider;
++    void *(*adopt)(const QiSelectRequest *request, const QiSelectResources *grant,
++                   const QiSelectBudget *budget, QiSelectVote vote, void *argument,
++                   QiSelectProviderReceipt *receipt);
++} QiSelectBudgetProvider;
++
+ #endif
+diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
+index 26c6b0f..ae918aa 100644
+--- a/src/pgduckdb_local_read.cpp
++++ b/src/pgduckdb_local_read.cpp
+@@ -194,6 +194,74 @@ struct LocalReadInterruptHoldoff {
+ 	const PgInterruptHoldoffState previous {};
+ };
+ 
++struct LocalReadBudgetScope;
++// Qualified bound scans are synchronous on the PostgreSQL backend thread.
++// The scope does not survive AdoptLocalRead, even if a cursor is returned.
++static LocalReadBudgetScope *local_read_budget = nullptr;
++
++struct LocalReadBudgetScope {
++	LocalReadBudgetScope(const QiSelectBudget *budget_p, volatile bool *stop_observed_p)
++	    : budget(budget_p), stop_observed(stop_observed_p), previous(local_read_budget) {
++		local_read_budget = this;
++	}
++
++	~LocalReadBudgetScope() {
++		local_read_budget = previous;
++	}
++
++	LocalReadBudgetScope(const LocalReadBudgetScope &) = delete;
++	LocalReadBudgetScope &operator=(const LocalReadBudgetScope &) = delete;
++
++	bool Expired() const {
++		return budget && budget->expired(budget->argument);
++	}
++
++	bool Polling() const {
++		return budget && !suspended;
++	}
++
++	void Suspend() {
++		suspended = true;
++	}
++	void MarkStop() {
++		*stop_observed = true;
++	}
++	void StopForBudget() {
++		stopped = true;
++		MarkStop();
++	}
++
++	const QiSelectBudget *const budget;
++	volatile bool *const stop_observed;
++	LocalReadBudgetScope *const previous;
++	bool stopped = false;
++	bool suspended = false;
++};
++
++static bool
++LocalReadBudgetReached() {
++	return local_read_budget && local_read_budget->Polling() && local_read_budget->Expired();
++}
++
++void
++CheckLocalReadStop() {
++	if (!MainThreadDispatcher::IsMainThread()) {
++		throw duckdb::InvalidInputException("pg_duckdb local read requires the backend thread");
++	}
++	if (LocalReadInterruptPending()) {
++		// DuckDB can tear down the scan and report its cleanup error before
++		// the outer task loop sees the interrupt. Record it here first.
++		if (local_read_budget) {
++			local_read_budget->MarkStop();
++		}
++		throw duckdb::InterruptException();
++	}
++	if (LocalReadBudgetReached()) {
++		local_read_budget->StopForBudget();
++		throw duckdb::InterruptException();
++	}
++}
++
+ // DuckDB holds a read's client context lock while it runs the read's pipeline, and the PostgreSQL scan in it can end
+ // the process without unwinding, as a wait does when the postmaster dies. These count the DuckDB calls in progress.
+ static int local_read_duckdb_calls = 0;
+@@ -1089,6 +1157,7 @@ public:
+ 		if (plan_token) {
+ 			throw duckdb::InternalException("pg_duckdb local read received a second physical plan");
+ 		}
++		CheckPreparationBudget();
+ 		LocalReadTransportProof transport;
+ 		LocalReadPlanProof physical;
+ 		RecordPlan(candidate, receipt, selected_scans, &physical);
+@@ -1096,9 +1165,10 @@ public:
+ 		    receipt.always_rebind || (receipt.scan_pushdown && !allows_pushdown) ||
+ 		    !AttestInputTransport(values, origins, bound_slots, transport) ||
+ 		    !ProveLocalScans(selected_scans, native_proof, snapshot, transport, physical) ||
+-		    !SameStatement() || LocalReadInterruptPending()) {
++		    !SameStatement()) {
+ 			Decline();
+ 		}
++		CheckPreparationBudget();
+ 		LocalSelectProof actual;
+ 		if (!ProveLocalSelectPlan(candidate.physical_plan->Root(), selected_scans, query,
+ 		                          bound_slots, native_proof, actual)) {
+@@ -1127,6 +1197,7 @@ public:
+ 		// This hook receives the plan retained by DuckDB's active query,
+ 		// after any rebind and before Executor::Initialize.
+ 		auto collector = duckdb::PhysicalResultCollector::GetResultCollector(context, candidate);
++		CheckPreparationBudget();
+ 		if (!vote(receipt, candidate, context, transport, physical, argument)) {
+ 			Decline();
+ 		}
+@@ -1136,9 +1207,7 @@ public:
+ 	}
+ 
+ 	List *BeforeScan(const duckdb::TableFunctionInitInput &input) override {
+-		if (LocalReadInterruptPending()) {
+-			throw duckdb::InterruptException();
+-		}
++		CheckLocalReadStop();
+ 		const auto scan = std::find(selected_scans.begin(), selected_scans.end(), input.op.get());
+ 		if (!plan_token || scan == selected_scans.end() ||
+ 		    std::find(initialized_scans.begin(), initialized_scans.end(), *scan) != initialized_scans.end() ||
+@@ -1166,6 +1235,18 @@ public:
+ 	uint64 execution_started_ns = 0;
+ 
+ private:
++	void CheckPreparationBudget() {
++		if (LocalReadInterruptPending()) {
++			local_read_budget->MarkStop();
++			Decline();
++		}
++		if (LocalReadBudgetReached()) {
++			local_read_budget->StopForBudget();
++			receipt.status = PGDUCKDB_LOCAL_READ_TIME;
++			Decline();
++		}
++	}
++
+ 	[[noreturn]] void Decline() {
+ 		receipt.stopped_before_execution = true;
+ 		throw duckdb::InvalidInputException(PROBE_STOP);
+@@ -1579,9 +1660,24 @@ InspectFromPostgres(Query *query, const List *values, PgDuckdbLocalReadProbeResu
+ 
+ static PgDuckdbLocalReadCursor *
+ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot, LocalReadPlanVote vote,
+-      void *argument, PgDuckdbLocalReadProbeResult *output, const bool *streaming, const void **failed_plan) {
++      void *argument, PgDuckdbLocalReadProbeResult *output, const bool *streaming, const void **failed_plan,
++      const QiSelectBudget *budget, volatile bool *stop_observed) {
++	LocalReadBudgetScope budget_scope(budget, stop_observed);
+ 	*output = {};
+ 	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
++	const auto preparation_stopped = [&] {
++		if (LocalReadInterruptPending()) {
++			budget_scope.MarkStop();
++			return true;
++		}
++		if (budget_scope.Expired()) {
++			budget_scope.StopForBudget();
++			budget_scope.Suspend();
++			output->status = PGDUCKDB_LOCAL_READ_TIME;
++			return true;
++		}
++		return false;
++	};
+ 	const bool qualified = !OidIsValid(relation);
+ 	// An out-of-line value is read in a subtransaction that is always rolled back, which ends a progress report.
+ 	const bool progress_reported = MyBEEntry && MyBEEntry->st_progress_command != PROGRESS_COMMAND_INVALID;
+@@ -1594,6 +1690,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	    (!qualified && duckdb_max_workers_per_postgres_scan != 0) || LocalReadInterruptPending()) {
+ 		return nullptr;
+ 	}
++	if (preparation_stopped()) {
++		return nullptr;
++	}
+ 	LocalReadInterruptHoldoff holdoff;
+ 	auto *shared = LocalReadSharedConnection(query);
+ 	if ((!shared && (!qualified || DuckDBManager::IsInitialized() || IsSubTransaction() ||
+@@ -1617,6 +1716,9 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	if (!statement) {
+ 		return nullptr;
+ 	}
++	if (preparation_stopped()) {
++		return nullptr;
++	}
+ 	// Submit, connection destruction and the private catalog attachment can all run Postgres code.
+ 	// Keep the exit guard active until the local candidate and connection have been unwound.
+ 	LocalReadDuckdbCall candidate_scope;
+@@ -1635,12 +1737,18 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	if (!database) {
+ 		return nullptr;
+ 	}
++	if (preparation_stopped()) {
++		return nullptr;
++	}
+ 	auto connection = duckdb::make_uniq<duckdb::Connection>(*database);
+ 	auto &context = *connection->context;
+ 	if (!LocalReadContextCanSubmit(context) ||
+ 	    !duckdb::Settings::Get<duckdb::DefaultCollationSetting>(context).empty()) {
+ 		return nullptr;
+ 	}
++	if (preparation_stopped()) {
++		return nullptr;
++	}
+ 	auto cursor = duckdb::make_uniq<PgDuckdbLocalReadCursor>();
+ 	SetLocalReadRelations(context, native_proof.relations);
+ 	auto choice = duckdb::make_shared_ptr<LocalReadAdoption>(snapshot, *query, values, origins, std::move(bound_slots),
+@@ -1661,15 +1769,34 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		*output = choice->receipt;
+ 		output->no_shared_transaction = !shared || !shared->context->transaction.HasActiveTransaction();
+ 	};
+-	const auto can_fall_back = [&] {
++	bool teardown = false;
++	const auto private_result = [&] {
+ 		return failed_plan && choice->plan_token && streaming && !*streaming && !LocalReadInterruptPending();
+ 	};
++	const auto can_fall_back = [&] {
++		return !teardown && private_result();
++	};
+ 	const auto discard_attempt = [&] {
+ 		// Close the attempted read while its snapshot and resource owner are live.
++		// Its destruction is not another budget checkpoint.
++		budget_scope.Suspend();
++		teardown = true;
+ 		cursor->result.reset();
+ 		connection.reset();
+ 		choice->CheckCleanup();
+ 	};
++	const auto interrupt_completion = [&](bool close_result) -> PgDuckdbLocalReadCursor * {
++		// Remember the interrupt already observed, even if cleanup reports an error.
++		budget_scope.MarkStop();
++		budget_scope.Suspend();
++		teardown = true;
++		connection->Interrupt();
++		if (close_result) {
++			cursor->result->Close();
++		}
++		discard_attempt();
++		return nullptr;
++	};
+ 	const auto resource_completion = [&]() -> PgDuckdbLocalReadCursor * {
+ 		discard_attempt();
+ 		copy_receipt();
+@@ -1682,10 +1809,21 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		output->status = PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION;
+ 		return declined;
+ 	};
++	const auto time_completion = [&]() -> PgDuckdbLocalReadCursor * {
++		budget_scope.StopForBudget();
++		budget_scope.Suspend();
++		if (connection) {
++			connection->Interrupt();
++		}
++		auto *declined = resource_completion();
++		output->status = PGDUCKDB_LOCAL_READ_TIME_COMPLETION;
++		return declined;
++	};
+ 	TakeLocalReadSourceValueError();
+ 	TakeLocalReadLockUnavailable();
+ 	local_read_spill_blocked = false;
+ 	try {
++		CheckLocalReadStop();
+ 		cursor->result = connection->Submit(std::move(statement));
+ 		if (stage_hooks && choice->execution_started_ns != 0) {
+ 			const uint64 elapsed = stage_hooks->clock_ns() - choice->execution_started_ns;
+@@ -1694,8 +1832,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		config.get_result_collector = nullptr;
+ 		copy_receipt();
+ 		if (LocalReadInterruptPending()) {
+-			connection->Interrupt();
+-			return nullptr;
++			return interrupt_completion(false);
+ 		}
+ 		if (!choice->plan_token) {
+ 			if (!cursor->result->HasError()) {
+@@ -1713,6 +1850,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			cursor->result->ThrowError();
+ 		}
+ 		choice->CheckCleanup();
++		CheckLocalReadStop();
+ 		if (streaming && *streaming) {
+ 			cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
+ 			cursor->stream_buffer = connection->context->GetExecutor().GetResultBuffer();
+@@ -1726,6 +1864,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			bool finished = false;
+ 			while (!LocalReadInterruptPending()) {
+ 				ServiceLocalReadSignals();
++				if (LocalReadInterruptPending()) {
++					break;
++				}
++				CheckLocalReadStop();
+ 				const auto state = [&] {
+ 					LocalReadDuckdbCall call;
+ 					return cursor->result->ExecuteTask();
+@@ -1736,21 +1878,25 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 				}
+ 				if (state == duckdb::QueryResultState::NO_TASKS_AVAILABLE ||
+ 				    state == duckdb::QueryResultState::BLOCKED) {
++					CheckLocalReadStop();
++					// DuckDB 2.0.1 uses a 20 ms timed wait on the
++					// task condition variable, then the loop polls again.
+ 					cursor->result->WaitForTask();
+ 				}
+ 			}
+ 			if (LocalReadInterruptPending()) {
+-				connection->Interrupt();
+-				cursor->result->Close();
+-				return nullptr;
++				return interrupt_completion(true);
+ 			}
+ 			if (cursor->result->HasError()) {
+ 				cursor->result->ThrowError();
+ 			}
++			CheckLocalReadStop();
+ 			copy_receipt();
+ 			if (!output->no_shared_transaction || context.transaction.HasActiveTransaction() || !finished) {
+ 				throw duckdb::InternalException("pg_duckdb local read did not complete materialization");
+ 			}
++			budget_scope.Suspend();
++			teardown = true;
+ 			connection.reset();
+ 			choice->CheckCleanup();
+ 		}
+@@ -1759,6 +1905,29 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 		const auto type = duckdb::ErrorData(error).Type();
+ 		const bool source_value = TakeLocalReadSourceValueError();
+ 		const bool lock_unavailable = TakeLocalReadLockUnavailable();
++		if (teardown) {
++			throw;
++		}
++		// An actual PostgreSQL timeout or cancel is processed after unwinding the DuckDB call.
++		if (type == duckdb::ExceptionType::INTERRUPT && LocalReadInterruptPending()) {
++			return interrupt_completion(false);
++		}
++		if (budget_scope.stopped && !LocalReadInterruptPending() &&
++		    (type == duckdb::ExceptionType::INTERRUPT ||
++		     (!choice->plan_token && choice->receipt.status == PGDUCKDB_LOCAL_READ_TIME &&
++		      type == duckdb::ExceptionType::INVALID_INPUT &&
++		      std::string(error.what()).find(PROBE_STOP) != std::string::npos))) {
++			if (!choice->plan_token) {
++				discard_attempt();
++				copy_receipt();
++				output->status = PGDUCKDB_LOCAL_READ_TIME;
++				return nullptr;
++			}
++			if (can_fall_back()) {
++				return time_completion();
++			}
++			throw;
++		}
+ 		if (!can_fall_back()) {
+ 			throw;
+ 		}
+@@ -1786,6 +1955,11 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	cursor->destination.assign(output->destination, output->destination + output->columns);
+ 	cursor->plan_token = choice->plan_token;
+ 	cursor->scan_initializations = output->scan_initializations;
++	// The final result is still private. Include its cleanup and final
++	// descriptor preparation in the last budget check, before commitment.
++	if (private_result() && budget_scope.Expired()) {
++		return time_completion();
++	}
+ 	output->committed = true;
+ 	return cursor.release();
+ }
+@@ -1795,9 +1969,32 @@ static void Close(PgDuckdbLocalReadCursor *cursor) noexcept;
+ static PgDuckdbLocalReadCursor *
+ AdoptLocalRead(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot,
+                LocalReadPlanVote vote, void *argument, PgDuckdbLocalReadProbeResult *output,
+-               const bool *streaming = nullptr, const void **failed_plan = nullptr) {
+-	auto *cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument,
+-	                                       output, streaming, failed_plan);
++               const bool *streaming = nullptr, const void **failed_plan = nullptr,
++               const QiSelectBudget *budget = nullptr) {
++	PgDuckdbLocalReadCursor *volatile cursor = nullptr;
++	volatile bool stop_observed = false;
++	volatile bool *const stopping = &stop_observed;
++	auto *const previous_budget = local_read_budget;
++
++	// Restore the borrowed per-call pointer even if a PostgreSQL error
++	// jumps past the C++ scope instead of unwinding it.
++	PG_TRY();
++	{
++		cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument,
++		                                 output, streaming, failed_plan, budget, stopping);
++	}
++	PG_FINALLY();
++	{
++		local_read_budget = previous_budget;
++		// DuckDB has unwound. A real PostgreSQL interrupt can arrive while a
++		// budget stop releases private resources. Process a pending interrupt
++		// after either kind of observed stop, even if cleanup reported an error.
++		// Without a pending interrupt, preserve the original error and SQLSTATE.
++		if (stop_observed && LocalReadInterruptPending()) {
++			CHECK_FOR_INTERRUPTS();
++		}
++	}
++	PG_END_TRY();
+ 	if (LocalReadInterruptPending()) {
+ 		if (cursor) {
+ 			Close(cursor);
+@@ -2625,10 +2822,18 @@ QualifiedOperationModules(const QiSelectProvider &provider) {
+ }
+ 
+ static void *
+-AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+-               QiSelectVote vote, void *argument, QiSelectProviderReceipt *receipt) {
++AdoptQualifiedBudget(const QiSelectRequest *request, const QiSelectResources *grant,
++                     const QiSelectBudget *budget, QiSelectVote vote, void *argument,
++                     QiSelectProviderReceipt *receipt) {
+ 	*receipt = {};
+ 	receipt->refusal = QI_SELECT_REFUSAL_CONTEXT;
++	if (budget && !budget->expired) {
++		return nullptr;
++	}
++	if (budget && budget->expired(budget->argument)) {
++		receipt->refusal = QI_SELECT_REFUSAL_TIME;
++		return nullptr;
++	}
+ 	constexpr uint32_t unsupported =
+ 	    QI_SELECT_SCROLL | QI_SELECT_HOLD | QI_SELECT_POSITIONED |
+ 	    QI_SELECT_SUBTRANSACTION | QI_SELECT_ROLE_CHANGED;
+@@ -2655,6 +2860,10 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	if (bindings.refused) {
+ 		return nullptr;
+ 	}
++	if (budget && budget->expired(budget->argument)) {
++		receipt->refusal = QI_SELECT_REFUSAL_TIME;
++		return nullptr;
++	}
+ 	const bool streaming = !nested && request->fetch_count == 0 && !query->hasAggs;
+ 	QualifiedReadVote approval = {provider, *request, *grant, vote, argument, *receipt, streaming,
+ 	                             bindings.operations, bindings.slots};
+@@ -2662,7 +2871,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 	receipt->refusal = QI_SELECT_REFUSAL_NONE;
+ 	const void *failed_plan = nullptr;
+ 	auto *cursor = AdoptLocalRead(query, bindings.slots, bindings.origins, InvalidOid, request->snapshot,
+-	                             VoteQualified, &approval, &result, &approval.streaming, &failed_plan);
++	                             VoteQualified, &approval, &result, &approval.streaming, &failed_plan, budget);
+ 	if (cursor && cursor->stream) {
+ 		cursor->declared_stream_peak_bytes = approval.stream_peak_bytes;
+ 	}
+@@ -2681,11 +2890,19 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+ 		case PGDUCKDB_LOCAL_READ_UNPROVED_SELECT: receipt->refusal = QI_SELECT_REFUSAL_SEMANTICS; break;
+ 		case PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_RESOURCE_COMPLETION; break;
+ 		case PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_SOURCE_COMPLETION; break;
++		case PGDUCKDB_LOCAL_READ_TIME: receipt->refusal = QI_SELECT_REFUSAL_TIME; break;
++		case PGDUCKDB_LOCAL_READ_TIME_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_TIME_COMPLETION; break;
+ 		}
+ 	}
+ 	return cursor;
+ }
+ 
++static void *
++AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
++               QiSelectVote vote, void *argument, QiSelectProviderReceipt *receipt) {
++	return AdoptQualifiedBudget(request, grant, nullptr, vote, argument, receipt);
++}
++
+ static bool
+ NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
+ 	if (!ScanDirectionIsForward(direction)) {
+@@ -2736,7 +2953,7 @@ QualifiedReadProvider() {
+ 	static QiSelectProvider provider = {
+ 	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
+ 	    "pg_duckdb", "duckdb", provider_build, engine_build,
+-	    "pg_duckdb.local_select.35", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
++	    "pg_duckdb.local_select.36", LocalReadNativePlanner, AdoptQualified, BeginQualifiedRun,
+ 	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
+ 	    engine_scans,
+ 	};
+@@ -2775,6 +2992,10 @@ RegisterPgDuckdbLocalReadProbe(void) {
+ 	*find_rendezvous_variable(PGDUCKDB_LOCAL_TYPES_SLOT) = &catalog;
+ 	auto **providers = find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);
+ 	auto &provider = pgduckdb::QualifiedReadProvider();
++	static QiSelectBudgetProvider budget_provider = {
++	    QI_SELECT_BUDGET_PROVIDER_VERSION, sizeof(QiSelectBudgetProvider), nullptr, &provider,
++	    pgduckdb::AdoptQualifiedBudget,
++	};
+ 	qi_loaded_build_id(reinterpret_cast<const void *>(pgduckdb::AdoptQualified),
+ 	                   const_cast<char *>(provider.build));
+ 	qi_loaded_build_id(reinterpret_cast<const void *>(duckdb::DuckDB::SourceID),
+@@ -2783,4 +3004,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
+ 	catalog.engine_build = provider.engine_build;
+ 	provider.next_provider = static_cast<const QiSelectProvider *>(*providers);
+ 	*providers = &provider;
++	auto **budgets = find_rendezvous_variable(QI_SELECT_BUDGET_PROVIDERS_SLOT);
++	budget_provider.next_provider = static_cast<const QiSelectBudgetProvider *>(*budgets);
++	*budgets = &budget_provider;
+ }
+diff --git a/src/scan/postgres_scan.cpp b/src/scan/postgres_scan.cpp
+index 40305b0..63f4e3a 100644
+--- a/src/scan/postgres_scan.cpp
++++ b/src/scan/postgres_scan.cpp
+@@ -658,12 +658,7 @@ PostgresScanTableFunction::PostgresScanFunction(duckdb::ClientContext &, duckdb:
+                                                 duckdb::DataChunk &output) {
+ 	auto &local_state = data.local_state->Cast<PostgresScanLocalState>();
+ 	if (local_state.global_state->bound_scan) {
+-		if (!MainThreadDispatcher::IsMainThread()) {
+-			throw duckdb::InvalidInputException("pg_duckdb local read requires the backend thread");
+-		}
+-		if (LocalReadInterruptPending()) {
+-			throw duckdb::InterruptException();
+-		}
++		CheckLocalReadStop();
+ 	}
+ 
+ 	/* We have exhausted table scan */
+diff --git a/src/scan/postgres_table_reader.cpp b/src/scan/postgres_table_reader.cpp
+index 30ed025..c6837b4 100644
+--- a/src/scan/postgres_table_reader.cpp
++++ b/src/scan/postgres_table_reader.cpp
+@@ -563,9 +563,7 @@ PostgresTableReader::GetNextBoundTupleUnsafe() {
+ 		}
+ 		// A range can contain no visible rows. Poll before opening the next one, and serve there the interrupts that a
+ 		// native heap scan serves at each page without ending the statement.
+-		if (LocalReadInterruptPending()) {
+-			throw duckdb::InterruptException();
+-		}
++		CheckLocalReadStop();
+ 		ServiceLocalReadSignals();
+ 		const auto count = Min(bound_blocks - next_bound_block, blocks_per_range);
+ 		ExecReScan(table_scan_planstate);
+-- 
+2.34.1
+

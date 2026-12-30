@@ -6,6 +6,7 @@
 #include "postgres.h"
 
 #include "miscadmin.h"
+#include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "utils/guc.h"
 
@@ -83,20 +84,27 @@ qi_select_refusal_name(QiSelectRefusal refusal)
         case QI_SELECT_REFUSAL_RESOURCE: return "resource";
         case QI_SELECT_REFUSAL_RESOURCE_COMPLETION: return "resource_completion";
         case QI_SELECT_REFUSAL_SOURCE_COMPLETION: return "source_data";
+        case QI_SELECT_REFUSAL_TIME: return "provider_budget";
+        case QI_SELECT_REFUSAL_TIME_COMPLETION: return "time_completion";
         case QI_SELECT_REFUSAL_NONE: return "provider";
     }
     return "provider_contract";
 }
 
 void
-qi_select_audit_proposal(const QiSelectExecution *execution)
+qi_select_audit_proposal(QiSelectExecution *execution)
 {
     const QiSelectProvider *provider = execution->provider;
 
-    elog(DEBUG1, "pg_qi SELECT proposal provider=%s build=%s attestation=%s eligible=%s safe=%s benefit=%d reason=%s",
+    qi_select_budget_record_elapsed(execution);
+    elog(DEBUG1, "pg_qi SELECT proposal provider=%s build=%s attestation=%s eligible=%s safe=%s benefit=%d reason=%s"
+         " budget_policy=%u budget_ns=" UINT64_FORMAT " reserve_ns=" UINT64_FORMAT
+         " attempt_ns=" UINT64_FORMAT " budget_expired=%s",
          provider->name, provider->build, provider->attestation,
          execution->eligible ? "pass" : "unknown", execution->safe ? "pass" : "unknown",
-         (int) execution->benefit, execution->reason);
+         (int) execution->benefit, execution->reason, QI_SELECT_BUDGET_POLICY_VERSION,
+         execution->budget_limit_ns, execution->budget_reserve_ns, execution->budget_elapsed_ns,
+         execution->budget_expired ? "on" : "off");
 }
 
 static void

@@ -102,6 +102,8 @@ CREATE TABLE cap_left(k integer, weight integer, label varchar(32) STORAGE PLAIN
 CREATE TABLE cap_right(k integer, weight integer);
 CREATE TABLE cap_snapshot(k integer);
 INSERT INTO cap_snapshot VALUES (10), (20);
+CREATE TABLE cap_budget_snapshot(k integer);
+INSERT INTO cap_budget_snapshot VALUES (10), (20);
 CREATE TABLE cap_constraint_history(k integer, label text);
 INSERT INTO cap_constraint_history VALUES (1, 'old row'), (2, 'new');
 ALTER TABLE cap_constraint_history ADD CONSTRAINT octet_bound CHECK (octet_length(label) <= 4) NOT VALID;
@@ -314,6 +316,8 @@ toast=$("$pgbin/psql" -XqAt -h "$output/socket" postgres -c CHECKPOINT \
 "$pgbin/pg_ctl" -D "$output/data" -m fast -w stop >>"$output/cleanup.log"
 printf '\377\377' | dd of="$output/data/$toast" bs=1 seek=12 count=2 conv=notrunc status=none
 start_main
+python3 "$site/qualified_budget.py" "$output/socket" --output "$output/budget-evidence.json" \
+    --pairs "${QI_SELECT_BUDGET_BENCHMARK_PAIRS:-0}" | tee "$output/budget.txt"
 python3 "$site/qualified_protocol.py" "$output/socket" | tee "$output/protocol.txt"
 python3 "$site/qualified_capabilities.py" "$output/socket" | tee "$output/capabilities.txt"
 python3 - "$output/postmaster.log" <<'PY'

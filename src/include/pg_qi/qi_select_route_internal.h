@@ -59,6 +59,16 @@ struct QiSelectExecution
     QiBenefitWorkload workload;
     const char *benefit_evidence;
 
+    /* One preparation budget across all possible providers and calibrations. */
+    bool budget_started;
+    bool budget_expired;
+    bool budget_terminal;
+    uint64 budget_started_ns;
+    uint64 budget_preparation_ns;
+    uint64 budget_limit_ns;
+    uint64 budget_reserve_ns;
+    uint64 budget_elapsed_ns;
+
     const QiSelectProvider *provider;
     const QiSelectCalibration *calibration;
     const void *plan_token;
@@ -85,6 +95,8 @@ typedef struct QiSelectProposal
     instr_time started;
     bool voted;
     bool approved;
+    bool budget_active;
+    bool budget_polled_expired;
 } QiSelectProposal;
 
 static inline bool

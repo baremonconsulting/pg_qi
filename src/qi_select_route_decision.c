@@ -18,6 +18,7 @@
 #include "nodes/value.h"
 #include "optimizer/optimizer.h"
 #include "pg_qi/qi_pgss_context.h"
+#include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
@@ -25,6 +26,7 @@
 #include "portability/instr_time.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/resowner.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
@@ -305,6 +307,12 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
         candidate->plan_fingerprint == 0 ||
         (candidate->delivery != QI_SELECT_MATERIALIZED && candidate->delivery != QI_SELECT_STREAMING))
         return false;
+    if (qi_select_budget_reached(proposal))
+    {
+        execution->reason = "provider_budget";
+        execution->benefit = QI_GATE_VETO;
+        return false;
+    }
 
     execution->reason = "capture";
     if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(execution->calibration))
@@ -362,12 +370,6 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
         cost.state == QI_BENEFIT_VETO ? QI_GATE_VETO : QI_GATE_UNKNOWN;
     if (execution->benefit != QI_GATE_PASS)
         execution->reason = qi_benefit_reason_name(cost.reason);
-    else if (candidate->delivery == QI_SELECT_MATERIALIZED && !qi_select_materialization_has_time(profile))
-    {
-        execution->reason = "deadline";
-        execution->benefit = QI_GATE_VETO;
-    }
-
     decision = qi_v2_evaluate(QI_GATE_PASS, QI_GATE_PASS,
                               execution->benefit, QI_V2_ACTIVATION_OPEN,
                               QI_DECISION_V2_RULE_VERSION, QI_DECISION_V2_MODEL_VERSION,
@@ -382,6 +384,12 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
     {
         execution->reason = "capture";
         execution->benefit = QI_GATE_UNKNOWN;
+        return false;
+    }
+    if (decision.recommendation == QI_V2_WOULD_DELEGATE &&
+        !qi_select_budget_admit(proposal, profile, candidate->delivery))
+    {
+        execution->benefit = QI_GATE_VETO;
         return false;
     }
     proposal->approved = decision.recommendation == QI_V2_WOULD_DELEGATE;
@@ -404,7 +412,9 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
 static bool
 qi_select_completion_refusal(QiSelectRefusal refusal)
 {
-    return refusal == QI_SELECT_REFUSAL_RESOURCE_COMPLETION || refusal == QI_SELECT_REFUSAL_SOURCE_COMPLETION;
+    return refusal == QI_SELECT_REFUSAL_RESOURCE_COMPLETION ||
+        refusal == QI_SELECT_REFUSAL_SOURCE_COMPLETION ||
+        refusal == QI_SELECT_REFUSAL_TIME_COMPLETION;
 }
 
 static void
@@ -413,6 +423,10 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
 {
     QiSelectProposal proposal = {.execution = execution, .request = request};
     QiSelectSiteRefusal refusal = QI_SELECT_SITE_CAPACITY;
+    const QiSelectBudgetProvider *budget_provider;
+    const QiSelectBudget budget = {qi_select_budget_poll, &proposal};
+    ResourceOwner owner = CurrentResourceOwner;
+    int nest_level = GetCurrentTransactionNestLevel();
     bool completion_refusal;
 
     execution->provider = provider;
@@ -432,6 +446,21 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
         execution->reason = "capture";
         return;
     }
+    budget_provider = qi_select_budget_provider(provider);
+    if (budget_provider == NULL)
+    {
+        execution->reason = "budget_contract";
+        execution->benefit = QI_GATE_VETO;
+        qi_select_audit_proposal(execution);
+        return;
+    }
+    CHECK_FOR_INTERRUPTS();
+    if (!qi_select_budget_start(&proposal) || !qi_select_budget_prepare(&proposal))
+    {
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
+    }
+    CHECK_FOR_INTERRUPTS();
     execution->attempts++;
     execution->reason = "capacity";
     INSTR_TIME_SET_CURRENT(proposal.started);
@@ -439,25 +468,42 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     if (execution->lease == NULL)
     {
         execution->reason = qi_select_site_refusal_name(refusal);
-        qi_select_audit_proposal(execution);
-        return;
+        goto decline;
+    }
+    if (!qi_select_budget_prepare(&proposal))
+    {
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
     }
     if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(site))
     {
         execution->reason = "capture";
-        qi_select_release(execution);
-        qi_select_audit_proposal(execution);
-        return;
+        goto decline;
+    }
+    if (qi_select_budget_reached(&proposal))
+    {
+        execution->reason = "provider_budget";
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
     }
 
+    CHECK_FOR_INTERRUPTS();
     execution->reason = "provider";
     execution->proposals++;
-    execution->cursor = provider->adopt(request, &proposal.grant, qi_select_route_vote,
-                                        &proposal, &execution->receipt);
+    execution->cursor = budget_provider->adopt(request, &proposal.grant, &budget,
+                                              qi_select_route_vote, &proposal, &execution->receipt);
+    CHECK_FOR_INTERRUPTS();
     completion_refusal = qi_select_completion_refusal(execution->receipt.refusal);
-    if (!qi_select_same_snapshot(request) || execution->receipt.committed != (execution->cursor != NULL) ||
+    if (!qi_select_same_snapshot(request) || CurrentResourceOwner != owner ||
+        GetCurrentTransactionNestLevel() != nest_level ||
+        execution->receipt.committed != (execution->cursor != NULL) ||
         (execution->receipt.committed && (!proposal.approved ||
-         execution->receipt.plan_token != execution->plan_token)) ||
+         proposal.budget_polled_expired || execution->receipt.plan_token != execution->plan_token)) ||
+        (execution->receipt.refusal == QI_SELECT_REFUSAL_TIME &&
+         (proposal.approved || !proposal.budget_polled_expired ||
+          execution->receipt.plan_token != NULL)) ||
+        (execution->receipt.refusal == QI_SELECT_REFUSAL_TIME_COMPLETION &&
+         !proposal.budget_polled_expired) ||
         (completion_refusal && (execution->receipt.committed || !proposal.approved ||
          execution->delivery != QI_SELECT_MATERIALIZED ||
          execution->receipt.plan_token != execution->plan_token)) ||
@@ -470,19 +516,33 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
             ereport(ERROR, (errcode(ERRCODE_INVALID_CURSOR_STATE),
                             errmsg("SELECT provider monitor context changed")));
         execution->reason = "capture";
-        qi_select_release(execution);
+        goto decline;
+    }
+    if (execution->cursor != NULL)
+    {
+        execution->reason = "selected";
         qi_select_audit_proposal(execution);
         return;
     }
-    if (execution->cursor != NULL)
-        execution->reason = "selected";
     else
     {
         if (!proposal.voted || proposal.approved)
             execution->reason = qi_select_refusal_name(execution->receipt.refusal);
         if (execution->receipt.refusal == QI_SELECT_REFUSAL_RESOURCE_COMPLETION)
             qi_select_note_capacity_failure(execution);
+    }
+
+decline:
+    if (execution->lease != NULL)
         qi_select_release(execution);
+    CHECK_FOR_INTERRUPTS();
+    if (!qi_select_same_snapshot(request) || CurrentResourceOwner != owner ||
+        GetCurrentTransactionNestLevel() != nest_level)
+        elog(ERROR, "SELECT provider %s changed the native execution context", provider->name);
+    if (qi_select_budget_reached(&proposal) && !proposal.approved)
+    {
+        execution->reason = "provider_budget";
+        execution->benefit = QI_GATE_VETO;
     }
     qi_select_audit_proposal(execution);
 }
@@ -494,7 +554,7 @@ qi_select_calibrated_proposals(QiSelectExecution *execution, const QiSelectReque
     const QiSelectCalibration *site = *find_rendezvous_variable(QI_SELECT_CALIBRATIONS_SLOT);
 
     /* A later provider without a calibration keeps an earlier attempt's reason and provider. */
-    if (execution->attempts == 0)
+    if (execution->attempts == 0 && strcmp(execution->reason, "budget_contract") != 0)
         execution->reason = "calibration";
     if (!qi_select_site_builds_named())
         return;
@@ -507,7 +567,8 @@ qi_select_calibrated_proposals(QiSelectExecution *execution, const QiSelectReque
         if (!qi_select_calibration_matches(site, provider))
             continue;
         qi_select_propose(execution, request, provider, site);
-        if (execution->cursor != NULL || qi_select_completion_refusal(execution->receipt.refusal))
+        if (execution->cursor != NULL || execution->budget_terminal ||
+            qi_select_completion_refusal(execution->receipt.refusal))
             return;
         MemoryContextReset(proposal_memory);
         /* A definitive veto applies to this provider's current candidate. */
@@ -826,7 +887,8 @@ qi_select_choose(QiSelectExecution *execution, const QiSelectRequest *request)
                 !qi_select_planner_attested(execution, provider))
                 continue;
             qi_select_calibrated_proposals(execution, request, provider, proposal_memory);
-            if (execution->cursor != NULL || qi_select_completion_refusal(execution->receipt.refusal))
+            if (execution->cursor != NULL || execution->budget_terminal ||
+                qi_select_completion_refusal(execution->receipt.refusal))
                 break;
         }
     }

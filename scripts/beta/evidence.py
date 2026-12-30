@@ -403,6 +403,7 @@ def collect(args):
                                              "build.log", "setup.log"))
     for suite in ("carrier", "provider", "qualified"):
         retain(qualification / suite, suite, ("suite.status", "exit.txt"))
+    retain(qualification / "qualified", "qualified", ("budget-evidence.json", "binaries.sha256"))
     pgss = qualification / "pgss"
     if pgss.is_dir():
         paths = {path for pattern in ("**/*.json", "**/binaries.sha256",

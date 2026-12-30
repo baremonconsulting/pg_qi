@@ -28,7 +28,7 @@ from tools.phase7.qib06 import run
 ABNORMAL_EXIT = 3
 LOG_SIGNATURES = ("terminated by signal", "corrupted")
 MODES = ("replace", "constant", "native")
-# LocalReadStartup::PRIVATE_NEW in providers/pg_duckdb/patches/0047, within attestation pg_duckdb.local_select.35.
+# LocalReadStartup::PRIVATE_NEW in providers/pg_duckdb/patches/0047, introduced with attestation pg_duckdb.local_select.35.
 NEW_PRIVATE_INSTANCE = "2"
 
 

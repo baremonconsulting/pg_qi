@@ -21,7 +21,7 @@ STAGES = ("planner_ns", "qualification_ns", "transport_ns", "provider_ns",
 
 def capture(reason="selected"):
     """Make independently tagged synthetic records; this is not a live capture."""
-    provider_work = reason in {"selected", "resource_completion", "source_data", "cancelled"}
+    provider_work = reason in {"selected", "resource_completion", "source_data", "time_completion", "cancelled"}
     timing = dict(version="1", run="11", receipt_sequence="7", sqlstate="00000",
                   planner_ns="17000", qualification_ns="15000",
                   transport_ns="20000" if provider_work else "na",
@@ -150,7 +150,7 @@ class ExecutionTraceTest(unittest.TestCase):
         self.assertEqual(event(trace, "snapshot.observation")["args"]["verification"], "verified")
 
     def test_fallback_keeps_provider_work(self):
-        for reason in ("resource_completion", "source_data"):
+        for reason in ("resource_completion", "source_data", "time_completion"):
             with self.subTest(reason=reason):
                 trace = build_trace(capture(reason))
                 self.assertEqual(trace["otherData"]["status"], "complete")

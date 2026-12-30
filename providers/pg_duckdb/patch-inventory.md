@@ -3,24 +3,24 @@
 ## Reproduced baseline
 
 The accepted source is pg_duckdb v1.2.3 at
-`b4ef0b46f024fddbf537d744bff7ebc73a497047`. Applying the 48 files in
+`b4ef0b46f024fddbf537d744bff7ebc73a497047`. Applying the 49 files in
 [`patches/`](patches/) in their numeric order reproduces Git tree
-`fc92310d38b2a60d44cc802d05fb1e5e2750c31e`. DuckDB is v2.0.1 at
+`022fb5dfb61d04c8869c0c4e32fb6715bc38b279`. DuckDB is v2.0.1 at
 `8d78114e90a53823803660bf821f6073ac87da8c`, with release archive SHA-256
 `e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e`.
 The provider interface version is 14 and the attestation is
-`pg_duckdb.local_select.35`. The header comparison checks the provider
+`pg_duckdb.local_select.36`. The header comparison checks the provider
 interface, loaded-build identity, local types, operators and local-read
 header against the copy in pg_qi. The local-read header's include prefix
 is normalised for that comparison.
 
 | pg_qi interface header | SHA-256 |
 | --- | --- |
-| `qi_select_provider.h` | `bfcec311ab00371738c895e4fe9e250597d260d6d85125ea48e989ff52b17b20` |
+| `qi_select_provider.h` | `54ebcccd1170830778461766ebda5ea355036ef202defae980551803e121e5ae` |
 | `qi_loaded_build_id.h` | `84b99f2dc7a4de470946d6d0180322d80df4f231db37157f93714c0179322014` |
 | `pgduckdb_local_types.h` | `ab3d29924cca7425494677b05ec29a8d15debf6bbd50fc335652e5f6dd990f0f` |
 | `pgduckdb_local_operators.h` | `2049124872514297705ac7078ab3b9080c7e84c680e3a56e267d20323e12afd7` |
-| `pgduckdb_local_read.h` | `81271510ff876dabf991460d393d4400c020a1d92957068b3efdc01f347137c0` |
+| `pgduckdb_local_read.h` | `d69f1dc6d79ca6681e90c7a702e88e70301636baed57d19541ad9b5ac542e9b6` |
 
 ## Dependencies and reduction candidates
 
@@ -92,13 +92,14 @@ and the main commit below. The patch file identifies the individual paths.
 | [0046](patches/0046-Report-optional-qualified-SELECT-stage-timings.patch) | Report optional qualified SELECT stage timings | Provider | 0001–0038, 0041–0045 | 0 |
 | [0047](patches/0047-Attest-provider-instance-class-separately-from-plan-.patch) | Attest provider instance class separately from plan shape | Provider | 0001–0038, 0041–0046 | 0 |
 | [0048](patches/0048-Destroy-the-private-DuckDB-instance-at-proc_exit.patch) | Destroy the private DuckDB instance at proc_exit | Provider | 0001–0026, 0028–0038, 0042–0043, 0045–0047 | 0 |
+| [0049](patches/0049-Bound-qualified-private-read-attempts-cooperatively.patch) | Bound qualified private read attempts cooperatively | Integration | 0001–0038, 0040–0048 | 1 |
 
 ## Upstream comparison, 2026-12-30
 
 The latest stable release was v1.2.3. Upstream main was
 `0562a536ecabdac67f4fdf0e181fd5145095ffd1` (tree
 `26c12a43196d2b11bfd4ce69d0d0dc34c40c4b9e`), sixteen commits ahead of
-that release, with the same DuckDB gitlink. Seventeen downstream patches
+that release, with the same DuckDB gitlink. Eighteen downstream patches
 share files with those upstream changes. The earlier comparison at
 `3da010d64150fc3ecea6d7275e46f85983b58b54` had already stopped at patch
 0003. The current strict application again succeeds for 0001 and 0002
@@ -134,7 +135,7 @@ The canary's optional upstream-ready lane compares the existing upstream
 error regression, stock native fallback and instrumented execution on
 independent builds. The integrated patch 0020 also transports qualified
 error metadata and preserves the refusal and cleanup contract. Those
-responsibilities and the approved 48-patch tree remain in use.
+responsibilities and the 48-patch prefix of the current series remain in use.
 
 Any future extraction or rebase must repeat the header and binary
 identity checks, functional positive and negative controls, relevant

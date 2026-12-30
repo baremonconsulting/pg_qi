@@ -4,16 +4,16 @@
 [`qi_select_provider.h`](../../src/include/pg_qi/qi_select_provider.h). The stock pg_duckdb 1.2.3 release lacks this
 interface. The downstream development series targets pg_duckdb 1.2.3.
 
-- The 48 patches start at upstream v1.2.3 (`b4ef0b46f024fddbf537d744bff7ebc73a497047`). They retain the
+- The 49 patches start at upstream v1.2.3 (`b4ef0b46f024fddbf537d744bff7ebc73a497047`). They retain the
   qualified local-read contract and integrate it with upstream main-thread dispatch and scan cleanup. The
   former query-text lifetime patch is covered by the upstream reader's owned query text. The common adaptation
   also carries the proved TOAST relation through the shared conversion helper and checks cleanup before fallback.
-  The final three patches add optional stage timings, separate instance-class evidence, and
-  private-instance shutdown handling from the extended provider series.
-- The applied tree is `fc92310d38b2a60d44cc802d05fb1e5e2750c31e`, pinned in
+  The extended provider series adds stage timings, separate instance-class evidence,
+  private-instance shutdown handling and the versioned cooperative private-attempt budget.
+- The applied tree is `022fb5dfb61d04c8869c0c4e32fb6715bc38b279`, pinned in
   [deps/pg_duckdb.env](../../deps/pg_duckdb.env). Embedded DuckDB remains v2.0.1
   (`8d78114e90a53823803660bf821f6073ac87da8c`).
-- The provider attests `pg_duckdb.local_select.35`. Its copy of the interface,
+- The provider attests `pg_duckdb.local_select.36`. Its copy of the interface,
   `include/pgduckdb/qi_select_provider.h`, must be identical to pg_qi's. The qualified suite checks this.
   Calibration and evidence remain bound to the exact binaries, so the new provider tree requires its own
   qualification and site calibration.

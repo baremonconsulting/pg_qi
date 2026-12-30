@@ -85,7 +85,11 @@ typedef enum QiSelectRefusal
      * An approved private materialization met a stored value it could not
      * read or convert before exposing rows. PostgreSQL may not need it.
      */
-    QI_SELECT_REFUSAL_SOURCE_COMPLETION
+    QI_SELECT_REFUSAL_SOURCE_COMPLETION,
+    /* A budget-aware proposal stopped before approval or observable work. */
+    QI_SELECT_REFUSAL_TIME,
+    /* An approved private materialisation stopped at its time budget. */
+    QI_SELECT_REFUSAL_TIME_COMPLETION
 } QiSelectRefusal;
 
 typedef struct QiSelectResources
@@ -348,5 +352,38 @@ struct QiSelectProvider
      */
     const char *const *engine_scans;
 };
+
+/*
+ * The budget-aware adoption interface is separately versioned so the original
+ * provider registry and its ABI remain usable by earlier routers. A provider
+ * registers its own callback for the exact provider registration. The budget
+ * and argument are borrowed for this synchronous call only; the predicate is
+ * nonthrowing, runs on the backend thread, and never changes PG interrupts.
+ *
+ * A positive predicate before approval permits TIME with no scans. After an
+ * approved private materialisation it permits TIME_COMPLETION only after
+ * discarding the private result and releasing its resources. Streaming uses
+ * the preparation budget until approval and then its existing error contract.
+ */
+#define QI_SELECT_BUDGET_PROVIDERS_SLOT "pg_qi.select_budget_providers.1"
+#define QI_SELECT_BUDGET_PROVIDER_VERSION 1U
+#define QI_SELECT_BUDGET_POLICY_VERSION 1U
+
+typedef struct QiSelectBudget
+{
+    bool (*expired)(void *argument);
+    void *argument;
+} QiSelectBudget;
+
+typedef struct QiSelectBudgetProvider
+{
+    unsigned int version;
+    unsigned int size;
+    const struct QiSelectBudgetProvider *next_provider;
+    const QiSelectProvider *provider;
+    void *(*adopt)(const QiSelectRequest *request, const QiSelectResources *grant,
+                   const QiSelectBudget *budget, QiSelectVote vote, void *argument,
+                   QiSelectProviderReceipt *receipt);
+} QiSelectBudgetProvider;
 
 #endif
