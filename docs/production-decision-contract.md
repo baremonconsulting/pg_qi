@@ -89,9 +89,12 @@ adoption callback for the exact provider registration and loaded image, using
 `pg_qi.select_budget_providers.1` alongside provider ABI 14.
 
 All preparation attempts for one decision share a one-second monotonic
-allowance starting at the first site reservation. Before approval, an active
+allowance starting before the first site reservation. Before approval, an active
 PostgreSQL statement or transaction deadline also leaves the largest native
 completion upper bound of that site's windows and 100 ms for cleanup.
+The router checks this reserve before the site reservation and again after
+it returns. Subsequent proposals retain the remaining preparation allowance,
+including time spent between proposals.
 At a private materialisation's final vote, the matched provider completion
 upper bound is the total attempt budget, including already spent preparation
 time. It must be positive and at most five seconds. The remaining provider
@@ -105,7 +108,10 @@ materialised result committed. Exhausted preparation refuses before any scan.
 An approved private result stopped at a budget checkpoint is discarded and its
 resources released before native execution. Real PostgreSQL timeout,
 cancellation, source errors and cleanup failures follow their existing error
-contract. The search stops on budget expiry, including when a later provider
+contract. When an observed PostgreSQL interrupt initiates cleanup, PostgreSQL
+processes that interrupt after the provider unwinds even if cleanup reports
+an additional error. A cleanup error on the budget-refusal path remains an
+error. The search stops on budget expiry, including when a later provider
 would otherwise be eligible. A streaming decision uses the preparation
 allowance until approval and then its committed-path error contract.
 

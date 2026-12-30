@@ -83,12 +83,49 @@ def functional(socket):
         query(wire, "SET qi_select_test.hide_duckdb_registration=on")
         query(wire, "SET qi_select_test.alternate_provider=on")
         query(wire, "SET qi_select_test.alternate_values=on")
-        query(wire, "SET qi_select_test.alternate_budget_unavailable=on")
-        assert one_value(wire, "SELECT 7") == b"7"
-        evidence(wire, "postgresql", "budget_contract", 0)
-        query(wire, "RESET qi_select_test.alternate_budget_unavailable")
+        for fault in ("missing", "short_tail", "duplicate"):
+            query(wire, "SET qi_select_test.alternate_budget_fault=" + fault)
+            assert one_value(wire, "SELECT 7") == b"7"
+            evidence(wire, "postgresql", "budget_contract", 0)
+        query(wire, "RESET qi_select_test.alternate_budget_fault")
         assert one_value(wire, "SELECT 7") == b"7"
         evidence(wire, "test_engine", "selected", 0)
+
+    # Insufficient time must veto even the site reservation. A smaller fitted
+    # window can use a real active deadline if its entire reserve still fits.
+    with connect(socket, timeout=30) as wire:
+        configure(wire)
+        assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"0"
+        query(wire, "SET statement_timeout='1s'")
+        assert result_messages(query(wire, SUBJECT)) == expected
+        evidence(wire, "postgresql", "deadline", 0)
+        assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"0"
+        query(wire, "SET qi_select_test.short_budget_window=on")
+        query(wire, "SET statement_timeout='4s'")
+        assert result_messages(query(wire, SUBJECT)) == expected
+        evidence(wire, "duckdb", "selected", 1)
+        assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
+        assert one_value(wire, "SHOW statement_timeout") == b"4s"
+        if major >= 17:
+            query(wire, "SET transaction_timeout='1s'")
+            assert result_messages(query(wire, SUBJECT)) == expected
+            evidence(wire, "postgresql", "deadline", 0)
+            assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
+            assert one_value(wire, "SHOW statement_timeout") == b"4s"
+            assert one_value(wire, "SHOW transaction_timeout") == b"1s"
+
+    # The first provider declines before the shortened preparation deadline,
+    # then its audit takes the remaining time. No later provider can restart it.
+    with connect(socket, timeout=30) as wire:
+        configure(wire)
+        query(wire, "SET qi_select_test.short_budget_window=on")
+        query(wire, "SET qi_select_test.alternate_provider=on")
+        query(wire, "SET log_min_messages=debug1")
+        query(wire, "SET statement_timeout='3s'")
+        query(wire, "SET qi_select_test.budget_between_proposals_ms=650")
+        assert result_messages(query(wire, SUBJECT)) == expected
+        assert evidence(wire, "postgresql", "provider_budget", 0)["proposals"] == "1"
+        assert one_value(wire, "SHOW qi_select_test.budget_reserve_calls") == b"1"
 
     # A materialisation that times out must retain the original RR snapshot and
     # release the capacity slot before the original transaction ends.
@@ -122,6 +159,13 @@ def functional(socket):
         query(wire, "SET statement_timeout='4s'")
         assert_error(send(wire, sql(SUBJECT)), b"57014")
         expect_failure(wire, b"57014")
+        # A real interrupt that initiated cleanup keeps its PostgreSQL
+        # error even when the private scan's cleanup also fails.
+        query(wire, "SET qi_select_test.fail_candidate_cleanup=on")
+        assert_error(send(wire, sql(SUBJECT)), b"57014")
+        expect_failure(wire, b"57014")
+        assert one_value(wire, "SHOW qi_select_test.cleanup_fault_seen") == b"on"
+        query(wire, "RESET qi_select_test.fail_candidate_cleanup")
         query(wire, "RESET statement_timeout")
         query(wire, "RESET qi_select_test.budget_delay_ms")
         query(wire, "RESET qi_select_test.short_budget_window")
@@ -162,6 +206,8 @@ def functional(socket):
         evidence(wire, "duckdb", "selected", 1)
     return {"pre_vote_expiry": "PASS", "private_time_completion": "PASS",
             "cleanup_error": "XX002", "budget_capability": "PASS", "snapshot_and_capacity": "PASS",
+            "deadline_arithmetic_and_reserve": "PASS", "cross_provider_expiry": "PASS",
+            "interrupt_with_cleanup_error": "57014",
             "statement_timeout": "57014", "cancel": "57014",
             "transaction_timeout": "25P04" if major >= 17 else "NOT_RUN_PG16"}
 

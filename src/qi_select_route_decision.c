@@ -454,10 +454,11 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
         qi_select_audit_proposal(execution);
         return;
     }
-    if (!qi_select_budget_start(&proposal))
+    CHECK_FOR_INTERRUPTS();
+    if (!qi_select_budget_start(&proposal) || !qi_select_budget_prepare(&proposal))
     {
-        qi_select_audit_proposal(execution);
-        return;
+        execution->benefit = QI_GATE_VETO;
+        goto decline;
     }
     CHECK_FOR_INTERRUPTS();
     execution->attempts++;

@@ -1,4 +1,4 @@
-From b00f9c5d197bccd98cdc33557f9d659280764624 Mon Sep 17 00:00:00 2001
+From 2fd2d3624fc3fd469260c5e15297d70b49bb8d51 Mon Sep 17 00:00:00 2001
 From: Baremon Consulting <baremonconsulting@gmail.com>
 Date: Wed, 30 Dec 2026 09:40:52 +0000
 Subject: [PATCH] Bound qualified private read attempts cooperatively
@@ -6,11 +6,11 @@ Subject: [PATCH] Bound qualified private read attempts cooperatively
 ---
  include/pgduckdb/pgduckdb_local_read.h   |   4 +-
  include/pgduckdb/pgduckdb_local_read.hpp |   2 +
- include/pgduckdb/qi_select_provider.h    |  39 ++++-
- src/pgduckdb_local_read.cpp              | 209 ++++++++++++++++++++++-
+ include/pgduckdb/qi_select_provider.h    |  39 +++-
+ src/pgduckdb_local_read.cpp              | 227 +++++++++++++++++++++--
  src/scan/postgres_scan.cpp               |   1 +
  src/scan/postgres_table_reader.cpp       |   1 +
- 6 files changed, 245 insertions(+), 11 deletions(-)
+ 6 files changed, 258 insertions(+), 16 deletions(-)
 
 diff --git a/include/pgduckdb/pgduckdb_local_read.h b/include/pgduckdb/pgduckdb_local_read.h
 index 2ad2d2e..2df923e 100644
@@ -96,7 +96,7 @@ index 388ed04..65253dd 100644
 +
  #endif
 diff --git a/src/pgduckdb_local_read.cpp b/src/pgduckdb_local_read.cpp
-index 26c6b0f..7d64048 100644
+index 26c6b0f..0ac93ca 100644
 --- a/src/pgduckdb_local_read.cpp
 +++ b/src/pgduckdb_local_read.cpp
 @@ -194,6 +194,58 @@ struct LocalReadInterruptHoldoff {
@@ -203,7 +203,7 @@ index 26c6b0f..7d64048 100644
  Adopt(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot, LocalReadPlanVote vote,
 -      void *argument, PgDuckdbLocalReadProbeResult *output, const bool *streaming, const void **failed_plan) {
 +      void *argument, PgDuckdbLocalReadProbeResult *output, const bool *streaming, const void **failed_plan,
-+      const QiSelectBudget *budget) {
++      const QiSelectBudget *budget, volatile bool *interrupt_observed) {
 +	LocalReadBudgetScope budget_scope(budget);
  	*output = {};
  	output->status = PGDUCKDB_LOCAL_READ_CONTEXT;
@@ -257,7 +257,7 @@ index 26c6b0f..7d64048 100644
  	auto cursor = duckdb::make_uniq<PgDuckdbLocalReadCursor>();
  	SetLocalReadRelations(context, native_proof.relations);
  	auto choice = duckdb::make_shared_ptr<LocalReadAdoption>(snapshot, *query, values, origins, std::move(bound_slots),
-@@ -1661,11 +1746,18 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1661,15 +1746,34 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		*output = choice->receipt;
  		output->no_shared_transaction = !shared || !shared->context->transaction.HasActiveTransaction();
  	};
@@ -277,7 +277,23 @@ index 26c6b0f..7d64048 100644
  		cursor->result.reset();
  		connection.reset();
  		choice->CheckCleanup();
-@@ -1682,10 +1774,20 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 	};
++	const auto interrupt_completion = [&](bool close_result) -> PgDuckdbLocalReadCursor * {
++		// Remember the interrupt already observed, even if cleanup reports an error.
++		*interrupt_observed = true;
++		budget_scope.Suspend();
++		teardown = true;
++		connection->Interrupt();
++		if (close_result) {
++			cursor->result->Close();
++		}
++		discard_attempt();
++		return nullptr;
++	};
+ 	const auto resource_completion = [&]() -> PgDuckdbLocalReadCursor * {
+ 		discard_attempt();
+ 		copy_receipt();
+@@ -1682,10 +1786,20 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		output->status = PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION;
  		return declined;
  	};
@@ -298,18 +314,17 @@ index 26c6b0f..7d64048 100644
  		cursor->result = connection->Submit(std::move(statement));
  		if (stage_hooks && choice->execution_started_ns != 0) {
  			const uint64 elapsed = stage_hooks->clock_ns() - choice->execution_started_ns;
-@@ -1694,7 +1796,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1694,8 +1808,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		config.get_result_collector = nullptr;
  		copy_receipt();
  		if (LocalReadInterruptPending()) {
-+			budget_scope.Suspend();
-+			teardown = true;
- 			connection->Interrupt();
-+			discard_attempt();
- 			return nullptr;
+-			connection->Interrupt();
+-			return nullptr;
++			return interrupt_completion(false);
  		}
  		if (!choice->plan_token) {
-@@ -1713,6 +1818,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+ 			if (!cursor->result->HasError()) {
+@@ -1713,6 +1826,7 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  			cursor->result->ThrowError();
  		}
  		choice->CheckCleanup();
@@ -317,7 +332,7 @@ index 26c6b0f..7d64048 100644
  		if (streaming && *streaming) {
  			cursor->stream = duckdb::make_uniq<duckdb::QueryResultStream<>>(std::move(cursor->result));
  			cursor->stream_buffer = connection->context->GetExecutor().GetResultBuffer();
-@@ -1726,6 +1832,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1726,6 +1840,10 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  			bool finished = false;
  			while (!LocalReadInterruptPending()) {
  				ServiceLocalReadSignals();
@@ -328,7 +343,7 @@ index 26c6b0f..7d64048 100644
  				const auto state = [&] {
  					LocalReadDuckdbCall call;
  					return cursor->result->ExecuteTask();
-@@ -1736,21 +1846,30 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1736,21 +1854,25 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  				}
  				if (state == duckdb::QueryResultState::NO_TASKS_AVAILABLE ||
  				    state == duckdb::QueryResultState::BLOCKED) {
@@ -339,12 +354,10 @@ index 26c6b0f..7d64048 100644
  				}
  			}
  			if (LocalReadInterruptPending()) {
-+				budget_scope.Suspend();
-+				teardown = true;
- 				connection->Interrupt();
- 				cursor->result->Close();
-+				discard_attempt();
- 				return nullptr;
+-				connection->Interrupt();
+-				cursor->result->Close();
+-				return nullptr;
++				return interrupt_completion(true);
  			}
  			if (cursor->result->HasError()) {
  				cursor->result->ThrowError();
@@ -359,7 +372,7 @@ index 26c6b0f..7d64048 100644
  			connection.reset();
  			choice->CheckCleanup();
  		}
-@@ -1759,6 +1878,32 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
+@@ -1759,6 +1881,29 @@ Adopt(Query *query, const List *values, const List *origins, Oid relation, Snaps
  		const auto type = duckdb::ErrorData(error).Type();
  		const bool source_value = TakeLocalReadSourceValueError();
  		const bool lock_unavailable = TakeLocalReadLockUnavailable();
@@ -368,10 +381,7 @@ index 26c6b0f..7d64048 100644
 +		}
 +		// An actual PostgreSQL timeout or cancel is processed after unwinding the DuckDB call.
 +		if (type == duckdb::ExceptionType::INTERRUPT && LocalReadInterruptPending()) {
-+			budget_scope.Suspend();
-+			connection->Interrupt();
-+			discard_attempt();
-+			return nullptr;
++			return interrupt_completion(false);
 +		}
 +		if (budget_scope.stopped && !LocalReadInterruptPending() &&
 +		    (type == duckdb::ExceptionType::INTERRUPT ||
@@ -404,7 +414,7 @@ index 26c6b0f..7d64048 100644
  	output->committed = true;
  	return cursor.release();
  }
-@@ -1795,9 +1945,23 @@ static void Close(PgDuckdbLocalReadCursor *cursor) noexcept;
+@@ -1795,9 +1945,31 @@ static void Close(PgDuckdbLocalReadCursor *cursor) noexcept;
  static PgDuckdbLocalReadCursor *
  AdoptLocalRead(Query *query, const List *values, const List *origins, Oid relation, Snapshot snapshot,
                 LocalReadPlanVote vote, void *argument, PgDuckdbLocalReadProbeResult *output,
@@ -414,6 +424,8 @@ index 26c6b0f..7d64048 100644
 +               const bool *streaming = nullptr, const void **failed_plan = nullptr,
 +               const QiSelectBudget *budget = nullptr) {
 +	PgDuckdbLocalReadCursor *volatile cursor = nullptr;
++	volatile bool interrupt_observed = false;
++	volatile bool *const interrupting = &interrupt_observed;
 +	auto *const previous_budget = local_read_budget;
 +
 +	// Restore the borrowed per-call pointer even if a PostgreSQL error
@@ -421,17 +433,23 @@ index 26c6b0f..7d64048 100644
 +	PG_TRY();
 +	{
 +		cursor = InvokeCPPFuncWithSqlstate(Adopt, query, values, origins, relation, snapshot, vote, argument,
-+		                                 output, streaming, failed_plan, budget);
++		                                 output, streaming, failed_plan, budget, interrupting);
 +	}
 +	PG_FINALLY();
 +	{
 +		local_read_budget = previous_budget;
++		// DuckDB has unwound. If an actual interrupt initiated teardown,
++		// process it even when teardown subsequently reported an error.
++		// Otherwise let the original error propagate with its SQLSTATE.
++		if (interrupt_observed && LocalReadInterruptPending()) {
++			CHECK_FOR_INTERRUPTS();
++		}
 +	}
 +	PG_END_TRY();
  	if (LocalReadInterruptPending()) {
  		if (cursor) {
  			Close(cursor);
-@@ -2625,10 +2789,18 @@ QualifiedOperationModules(const QiSelectProvider &provider) {
+@@ -2625,10 +2797,18 @@ QualifiedOperationModules(const QiSelectProvider &provider) {
  }
  
  static void *
@@ -452,7 +470,7 @@ index 26c6b0f..7d64048 100644
  	constexpr uint32_t unsupported =
  	    QI_SELECT_SCROLL | QI_SELECT_HOLD | QI_SELECT_POSITIONED |
  	    QI_SELECT_SUBTRANSACTION | QI_SELECT_ROLE_CHANGED;
-@@ -2655,6 +2827,10 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+@@ -2655,6 +2835,10 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
  	if (bindings.refused) {
  		return nullptr;
  	}
@@ -463,7 +481,7 @@ index 26c6b0f..7d64048 100644
  	const bool streaming = !nested && request->fetch_count == 0 && !query->hasAggs;
  	QualifiedReadVote approval = {provider, *request, *grant, vote, argument, *receipt, streaming,
  	                             bindings.operations, bindings.slots};
-@@ -2662,7 +2838,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+@@ -2662,7 +2846,7 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
  	receipt->refusal = QI_SELECT_REFUSAL_NONE;
  	const void *failed_plan = nullptr;
  	auto *cursor = AdoptLocalRead(query, bindings.slots, bindings.origins, InvalidOid, request->snapshot,
@@ -472,7 +490,7 @@ index 26c6b0f..7d64048 100644
  	if (cursor && cursor->stream) {
  		cursor->declared_stream_peak_bytes = approval.stream_peak_bytes;
  	}
-@@ -2681,11 +2857,19 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
+@@ -2681,11 +2865,19 @@ AdoptQualified(const QiSelectRequest *request, const QiSelectResources *grant,
  		case PGDUCKDB_LOCAL_READ_UNPROVED_SELECT: receipt->refusal = QI_SELECT_REFUSAL_SEMANTICS; break;
  		case PGDUCKDB_LOCAL_READ_RESOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_RESOURCE_COMPLETION; break;
  		case PGDUCKDB_LOCAL_READ_SOURCE_COMPLETION: receipt->refusal = QI_SELECT_REFUSAL_SOURCE_COMPLETION; break;
@@ -492,7 +510,7 @@ index 26c6b0f..7d64048 100644
  static bool
  NextQualified(void *cursor, TupleTableSlot *slot, ScanDirection direction) {
  	if (!ScanDirectionIsForward(direction)) {
-@@ -2736,7 +2920,7 @@ QualifiedReadProvider() {
+@@ -2736,7 +2928,7 @@ QualifiedReadProvider() {
  	static QiSelectProvider provider = {
  	    QI_SELECT_PROVIDER_VERSION, sizeof(QiSelectProvider), nullptr, PG_VERSION_NUM,
  	    "pg_duckdb", "duckdb", provider_build, engine_build,
@@ -501,7 +519,7 @@ index 26c6b0f..7d64048 100644
  	    NextQualified, QualifiedScanCount, CloseQualified, false, nullptr, QualifiedNestedCarrier,
  	    engine_scans,
  	};
-@@ -2775,6 +2959,10 @@ RegisterPgDuckdbLocalReadProbe(void) {
+@@ -2775,6 +2967,10 @@ RegisterPgDuckdbLocalReadProbe(void) {
  	*find_rendezvous_variable(PGDUCKDB_LOCAL_TYPES_SLOT) = &catalog;
  	auto **providers = find_rendezvous_variable(QI_SELECT_PROVIDERS_SLOT);
  	auto &provider = pgduckdb::QualifiedReadProvider();
@@ -512,7 +530,7 @@ index 26c6b0f..7d64048 100644
  	qi_loaded_build_id(reinterpret_cast<const void *>(pgduckdb::AdoptQualified),
  	                   const_cast<char *>(provider.build));
  	qi_loaded_build_id(reinterpret_cast<const void *>(duckdb::DuckDB::SourceID),
-@@ -2783,4 +2971,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
+@@ -2783,4 +2979,7 @@ RegisterPgDuckdbLocalReadProbe(void) {
  	catalog.engine_build = provider.engine_build;
  	provider.next_provider = static_cast<const QiSelectProvider *>(*providers);
  	*providers = &provider;

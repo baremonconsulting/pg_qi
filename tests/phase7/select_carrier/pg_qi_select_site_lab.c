@@ -23,6 +23,7 @@
 #include "pg_qi/pgduckdb_local_read.h"
 #include "pg_qi/qi_loaded_build_id.h"
 #include "pg_qi/qi_select_route.h"
+#include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
 #include "storage/ipc.h"
@@ -87,6 +88,9 @@ static bool release_fault_seen;
 static bool fail_candidate_cleanup;
 static int budget_delay_ms;
 static int budget_pre_vote_ms;
+static int budget_between_proposals_ms;
+static uint64 budget_reserve_calls;
+static char *budget_reserve_calls_guc;
 static bool budget_delay_seen;
 static char *budget_delay_seen_guc;
 static bool short_budget_window;
@@ -112,7 +116,22 @@ static bool stale_operation;
 static bool stale_function;
 static bool function_enabled;
 static bool alternate_provider_enabled;
-static bool alternate_budget_unavailable;
+typedef enum AlternateBudgetFault
+{
+    ALTERNATE_BUDGET_VALID,
+    ALTERNATE_BUDGET_MISSING,
+    ALTERNATE_BUDGET_SHORT_TAIL,
+    ALTERNATE_BUDGET_DUPLICATE
+} AlternateBudgetFault;
+
+static int alternate_budget_fault;
+static const struct config_enum_entry alternate_budget_fault_options[] = {
+    {"none", ALTERNATE_BUDGET_VALID, false},
+    {"missing", ALTERNATE_BUDGET_MISSING, false},
+    {"short_tail", ALTERNATE_BUDGET_SHORT_TAIL, false},
+    {"duplicate", ALTERNATE_BUDGET_DUPLICATE, false},
+    {NULL, 0, false},
+};
 static bool alternate_values_enabled;
 static bool alternate_no_result_binary;
 static bool alternate_stream_without_resume;
@@ -226,6 +245,11 @@ check_lease_context(void *argument)
 static void
 fail_audit_log(ErrorData *error)
 {
+    if (budget_between_proposals_ms > 0 && error->elevel == DEBUG1 &&
+        error->message != NULL &&
+        strstr(error->message, "pg_qi SELECT proposal provider=test_alternative") != NULL &&
+        strstr(error->message, "reason=plan") != NULL)
+        pg_usleep((long) budget_between_proposals_ms * 1000L);
     if (fail_start_audit && error->elevel == DEBUG1 && error->message != NULL &&
         strstr(error->message, "pg_qi SELECT failed stage=start") != NULL)
     {
@@ -360,6 +384,7 @@ reserve(const QiSelectRequest *request, QiSelectResources *grant, QiSelectSiteRe
     struct rlimit limit;
     SelectTestLease *lease;
 
+    budget_reserve_calls++;
     if (request->context & QI_SELECT_NESTED)
     {
         static const char *const names[] = {
@@ -875,6 +900,9 @@ assign_short_budget_window(bool value, void *extra)
     fixture_windows[0].intervals.first_row = bounds;
     fixture_windows[0].intervals.completion = bounds;
     fixture_windows[0].intervals.partial = bounds;
+    alternate_window.intervals.first_row = bounds;
+    alternate_window.intervals.completion = bounds;
+    alternate_window.intervals.partial = bounds;
 }
 
 static void
@@ -937,17 +965,54 @@ static QiSelectBudgetProvider alternate_budget_provider = {
     .provider = &alternate_provider,
     .adopt = alternate_adopt_budget,
 };
+static QiSelectBudgetProvider alternate_budget_tail;
+static const QiSelectBudgetProvider *alternate_budget_next;
 
 static void
-assign_alternate_budget_unavailable(bool unavailable, void *extra)
+assign_alternate_budget_fault(int fault, void *extra)
 {
-    alternate_budget_provider.adopt = unavailable ? NULL : alternate_adopt_budget;
+    alternate_budget_provider.adopt = fault == ALTERNATE_BUDGET_MISSING ? NULL : alternate_adopt_budget;
+    alternate_budget_provider.next_provider = alternate_budget_next;
+    if (fault == ALTERNATE_BUDGET_SHORT_TAIL || fault == ALTERNATE_BUDGET_DUPLICATE)
+    {
+        alternate_budget_tail = alternate_budget_provider;
+        if (fault == ALTERNATE_BUDGET_SHORT_TAIL)
+            alternate_budget_tail.size = offsetof(QiSelectBudgetProvider, next_provider);
+        alternate_budget_provider.next_provider = &alternate_budget_tail;
+    }
 }
 
 static const char *
 show_budget_delay_seen(void)
 {
     return budget_delay_seen ? "on" : "off";
+}
+
+static const char *
+show_budget_reserve_calls(void)
+{
+    static char buffer[32];
+
+    snprintf(buffer, sizeof(buffer), UINT64_FORMAT, budget_reserve_calls);
+    return buffer;
+}
+
+static void
+check_budget_deadline_arithmetic(void)
+{
+    uint64 result;
+
+    if (!qi_select_budget_deadline_limit(130, 10, 100, 20, 40, true, &result) || result != 40 ||
+        qi_select_budget_deadline_limit(129, 10, 100, 20, 40, true, &result) ||
+        !qi_select_budget_deadline_limit(129, 10, 100, 20, 40, false, &result) || result != 39 ||
+        qi_select_budget_deadline_limit(110, 10, 100, 20, 40, false, &result) ||
+        qi_select_budget_deadline_limit(109, 10, 100, 20, 40, false, &result) ||
+        qi_select_budget_deadline_limit(5, 10, 100, 20, 40, false, &result) ||
+        qi_select_budget_deadline_limit(130, 10, 100, 40, 40, false, &result) ||
+        !qi_select_budget_deadline_limit(PG_UINT64_MAX, 1, PG_UINT64_MAX - 2,
+                                         PG_UINT64_MAX - 1, PG_UINT64_MAX, true, &result) ||
+        result != PG_UINT64_MAX)
+        elog(ERROR, "SELECT budget deadline arithmetic failed");
 }
 
 static QiBenefitWindow
@@ -1016,6 +1081,7 @@ _PG_init(void)
     void **budget_providers = find_rendezvous_variable(QI_SELECT_BUDGET_PROVIDERS_SLOT);
     void **operations = find_rendezvous_variable(PGDUCKDB_LOCAL_OPERATOR_SLOT);
 
+    check_budget_deadline_arithmetic();
     fixture_windows[0] = fixture_window("fixture-idle", 1,
         (QiBenefitLatencyBounds) {2100000000ULL, 6500000000ULL, 0, 1600000000ULL});
     fixture_windows[1] = fixture_window("fixture-contended", 2,
@@ -1049,7 +1115,8 @@ _PG_init(void)
     alternate_provider.next_provider = duckdb_provider;
     future_provider.next_provider = &alternate_provider;
     *providers = &future_provider;
-    alternate_budget_provider.next_provider = *budget_providers;
+    alternate_budget_next = *budget_providers;
+    alternate_budget_provider.next_provider = alternate_budget_next;
     *budget_providers = &alternate_budget_provider;
     DefineCustomBoolVariable("qi_select_test.fail_scan", NULL, NULL, &fail_scan,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
@@ -1075,14 +1142,19 @@ _PG_init(void)
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomIntVariable("qi_select_test.budget_pre_vote_ms", NULL, NULL, &budget_pre_vote_ms,
                             0, 0, 5000, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomIntVariable("qi_select_test.budget_between_proposals_ms", NULL, NULL,
+                            &budget_between_proposals_ms, 0, 0, 5000, PGC_SUSET, 0,
+                            NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.short_budget_window", NULL, NULL,
                              &short_budget_window, false, PGC_SUSET, 0, NULL,
                              assign_short_budget_window, NULL);
     DefineCustomStringVariable("qi_select_test.budget_delay_seen", NULL, NULL, &budget_delay_seen_guc,
                                "", PGC_INTERNAL, 0, NULL, NULL, show_budget_delay_seen);
-    DefineCustomBoolVariable("qi_select_test.alternate_budget_unavailable", NULL, NULL,
-                             &alternate_budget_unavailable, false, PGC_SUSET, 0, NULL,
-                             assign_alternate_budget_unavailable, NULL);
+    DefineCustomStringVariable("qi_select_test.budget_reserve_calls", NULL, NULL, &budget_reserve_calls_guc,
+                               "", PGC_INTERNAL, 0, NULL, NULL, show_budget_reserve_calls);
+    DefineCustomEnumVariable("qi_select_test.alternate_budget_fault", NULL, NULL,
+                             &alternate_budget_fault, ALTERNATE_BUDGET_VALID, alternate_budget_fault_options,
+                             PGC_SUSET, 0, NULL, assign_alternate_budget_fault, NULL);
     DefineCustomBoolVariable("qi_select_test.fail_run", NULL, NULL, &fail_run,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.double_fault", NULL, NULL, &double_fault,

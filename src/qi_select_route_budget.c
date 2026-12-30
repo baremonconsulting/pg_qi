@@ -32,7 +32,7 @@ qi_select_budget_registration(const QiSelectProvider *provider)
     for (; entry != NULL; entry = entry->next_provider)
     {
         if (entry->size < offsetof(QiSelectBudgetProvider, provider))
-            break;
+            return NULL;
         if (entry->version != QI_SELECT_BUDGET_PROVIDER_VERSION ||
             entry->size != sizeof(*entry) || entry->provider != provider)
             continue;
@@ -129,11 +129,11 @@ qi_select_budget_start(QiSelectProposal *proposal)
     if (!execution->budget_started)
     {
         execution->budget_started_ns = qi_stage_clock_ns();
+        execution->budget_limit_ns = QI_SELECT_PREPARATION_NS;
         execution->budget_started = true;
     }
     proposal->budget_active = true;
-    execution->budget_limit_ns = QI_SELECT_PREPARATION_NS;
-    execution->budget_reserve_ns = 0;
+    /* A previous proposal may already have tightened preparation time. */
     if (qi_select_budget_reached(proposal))
         return qi_select_budget_veto(execution, "provider_budget");
     return true;
@@ -219,12 +219,9 @@ qi_select_budget_limit(QiSelectProposal *proposal, uint64 limit, uint64 native,
     if (active)
     {
         sampling = elapsed - before;
-        if (available <= sampling || available - sampling <= reserve)
+        if (!qi_select_budget_deadline_limit(available, sampling, reserve, elapsed,
+                                             limit, require_full, &limit))
             return qi_select_budget_veto(execution, "deadline");
-        available -= sampling + reserve;
-        if (require_full && limit - elapsed > available)
-            return qi_select_budget_veto(execution, "deadline");
-        limit = elapsed + Min(limit - elapsed, available);
     }
     execution->budget_limit_ns = limit;
     return true;
@@ -239,7 +236,8 @@ qi_select_budget_prepare(QiSelectProposal *proposal)
     /* At this point any of the site's windows may turn out to apply. */
     for (unsigned int i = 0; i < site->window_count; i++)
         native = Max(native, site->windows[i].intervals.completion.postgres_high_ns);
-    return qi_select_budget_limit(proposal, QI_SELECT_PREPARATION_NS, native, false);
+    return qi_select_budget_limit(proposal, proposal->execution->budget_limit_ns,
+                                  native, false);
 }
 
 bool

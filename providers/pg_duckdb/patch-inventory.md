@@ -5,7 +5,7 @@
 The accepted source is pg_duckdb v1.2.3 at
 `b4ef0b46f024fddbf537d744bff7ebc73a497047`. Applying the 49 files in
 [`patches/`](patches/) in their numeric order reproduces Git tree
-`22a59ec212f474634a29901d355be15fba667282`. DuckDB is v2.0.1 at
+`b779bb954b681e9b96ec5d88a700d01ac1e80d5b`. DuckDB is v2.0.1 at
 `8d78114e90a53823803660bf821f6073ac87da8c`, with release archive SHA-256
 `e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e`.
 The provider interface version is 14 and the attestation is
@@ -99,7 +99,7 @@ and the main commit below. The patch file identifies the individual paths.
 The latest stable release was v1.2.3. Upstream main was
 `0562a536ecabdac67f4fdf0e181fd5145095ffd1` (tree
 `26c12a43196d2b11bfd4ce69d0d0dc34c40c4b9e`), sixteen commits ahead of
-that release, with the same DuckDB gitlink. Seventeen downstream patches
+that release, with the same DuckDB gitlink. Eighteen downstream patches
 share files with those upstream changes. The earlier comparison at
 `3da010d64150fc3ecea6d7275e46f85983b58b54` had already stopped at patch
 0003. The current strict application again succeeds for 0001 and 0002
