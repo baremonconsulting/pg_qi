@@ -75,6 +75,17 @@ distributions failed the interval-margin gate and retain collecting evidence.
 Each successful experimental fit is bound to its own seal and evidence. General mutable sites and grouped SELECT require their own
 qualification.
 
+The [PQ-107 measured result](qualification-results/9566788f.md) records the
+exact runtime's independent six-window reference fit, a controlled prior
+behavioural reproduction and 56 paired experimental requests. Four actual
+slow successes exceeded the fitted upper bound, followed by ten native
+pre-scan refusals and cooldown-separated recovery in both calibrated SQL
+forms. The completion feedback history is bounded and backend-local. Every
+recovery attempt uses the same independent fit. The observation measures a
+server-side lower bound on whole-client completion. Current native benefit,
+provider attribution and broader latency claims require their own paired
+evidence. The previous monitored qualification retains its original identity.
+
 ## Historical qualified scope
 
 | Area | Qualified evaluation scope | Contract or evidence |

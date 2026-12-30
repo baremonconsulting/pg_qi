@@ -783,7 +783,10 @@ region and all ordinary eligibility, resource and budget checks. Two
 consecutive completed trials within ninety percent of the fitted upper bound
 restore ordinary eligibility for that context. Each trial consumes one of
 four recovery attempts, and a refusal, error or incomplete run supplies no
-recovery credit. If four trials fail to produce two consecutive healthy
+recovery credit. Successful receipt reporting precedes the final completion
+observation. If that reporting raises an error, the consumed attempt and
+cleared healthy credit remain, with the cooldown anchored to admission.
+If four trials fail to produce two consecutive healthy
 completions, the key stays suppressed until independent calibration evidence
 changes or the backend clears its local state. The original fitted bounds
 remain authoritative.
@@ -798,7 +801,9 @@ other invocations remain governed by their existing routing contracts.
 The observed duration is an empirical lower bound, which excludes client
 transport and later statement completion. The policy supplies a local
 operational veto. Independent qualification governs wider latency and benefit
-claims and the admission of new regions.
+claims and the admission of new regions. The
+[PQ-107 measured result](qualification-results/9566788f.md) records the
+independent fitted reference experiment and functional controls.
 
 ## Reason-code rules
 

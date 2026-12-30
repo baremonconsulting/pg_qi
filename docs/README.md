@@ -61,6 +61,9 @@
 - [Distribution applicability (PQ-106)](qualification-results/113d78c4.md)
   records measured region matches, independent data seals, reference
   delegations and native drift refusals, with the reproducible distribution lab.
+- [Repeated slow delegations (PQ-107)](qualification-results/9566788f.md)
+  records the independently fitted completion bounds, controlled slow-success
+  and native comparison requests, suppression and recovery evidence.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for
