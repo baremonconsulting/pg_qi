@@ -29,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   cooldown boundaries, budget regressions and reset with injected clocks.
 - Use PostgreSQL 19's renamed system-clock selector for checked routing
   intervals and exercise its independence from optional TSC instrumentation.
+- Verify current QIB-06 routing receipts, including calibrated private
+  completion retries and declared spill, with fresh execution sequences.
+  Preserve historical report evaluation. Apply the exact 90-percent recovery
+  headroom and correct PGXS budget dependencies.
+  [Integrated qualification](docs/qualification-results/d599f796.md)
 
 ## [0.1.0-beta.1] - 2026-12-03
 

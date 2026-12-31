@@ -786,7 +786,8 @@ seconds. A single healthy observation does not erase the first strike.
 After the cooldown, a single trial remains subject to the same independently validated
 region and all ordinary eligibility, resource and budget checks. Two
 consecutive completed trials within ninety percent of the fitted upper bound
-restore ordinary eligibility for that context. Each trial consumes one of
+restore ordinary eligibility for that context. The integer nanosecond limit
+is rounded down. Each trial consumes one of
 four recovery attempts, and a refusal, error or incomplete run supplies no
 recovery credit. Successful receipt reporting precedes the final completion
 observation. If that reporting raises an error, the consumed attempt and
