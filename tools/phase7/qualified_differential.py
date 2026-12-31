@@ -120,12 +120,12 @@ def sample(socket, case, mode, files, calibration):
         query(wire, f"SET default_transaction_read_only={'on' if case.read_only else 'off'}")
         wait_single(wire)
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
+        observed_configuration = observe_configuration(wire, work_mem_kb, configuration)
         query(wire, f"SET pg_qi.routing_mode={mode}")
         settings = {name: one_value(wire, f"SHOW {name}").decode() for name in (
             "pg_qi.enabled", "pg_qi.routing_mode", "duckdb.force_execution", "duckdb.log_pg_explain",
             "pg_qi.qualified_evidence_version", "qi_select_test.data_seal", "qi_select_test.connections",
             "plan_cache_mode", "default_transaction_read_only")}
-        observed_configuration = observe_configuration(wire, work_mem_kb, configuration)
         capacity_before = one_value(wire, "SHOW qi_select_test.capacity").decode()
         before = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
         if case.form == "literal":
