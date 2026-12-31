@@ -55,6 +55,19 @@ claims remain subject to a passing exact-candidate qualification. The
 separate diagnostic results describe the observed stock variability and
 loaded-layer costs within their recorded conditions.
 
+The [PQ-100 integrated qualification](qualification-results/d599f796.md)
+records measured source `d599f79628a24d0926b52c8a5a471f2860d0ae5e` with the
+49-patch provider tree. The unmonitored qualification, fitted-site differential
+and incremental point-read gate passed. Both complete QIB-06 confirmations
+passed 12 of 13 gates and failed the absolute p99 overhead bound in the
+same four-client cooler-cache `off` cell. The observed deltas were +153.160 µs
+and +162.097 µs against the 50 µs limit. The current schema 3 verifies complete
+routing receipts and calibrated private completion retries. All historical
+report outcomes retain their original scope. The current complete QIB-06
+outcome is **FAIL** and the cause of the tail excess remains open. Any broader
+measured claim requires its own passing qualification under the applicable
+unchanged gates.
+
 The [PQ-105 measured result](qualification-results/fe38c6a4.md) records the
 exact 49-patch provider tree and unmonitored qualification of source
 `fe38c6a49d7ffe42b7ffff529e835ce76857e3ac`. It includes a bounded private-attempt

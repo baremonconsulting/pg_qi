@@ -301,7 +301,8 @@ qi_select_feedback_finish(QiSelectExecution *execution, bool complete)
 			 * Require headroom and two consecutive healthy, fully checked
 			 * probes.
 			 */
-			if (complete && elapsed <= high - high / 10)
+			/* Round the 90-percent limit down without overflowing. */
+			if (complete && elapsed <= high - (high / 10 + (high % 10 != 0)))
 			{
 				entry->healthy = observation->prior_healthy + 1;
 				if (entry->healthy >= QI_FEEDBACK_HEALTHY_PROBES)

@@ -13,7 +13,8 @@ BLOCKS_PER_CELL = 12
 MEMORY_MAX = 8 * 1024 ** 3
 DUCKDB_MAX_MIB = 768
 SPILL_MAX_MIB = 512
-RUN_SCHEMA = 2
+RUN_SCHEMA = 3
+PREVIOUS_RUN_SCHEMA = 2
 LEGACY_RUN_SCHEMA = 1
 BASELINE_SETTINGS = ("shared_preload_libraries", "session_preload_libraries", "local_preload_libraries",
                      "pg_qi.enabled", "pg_qi.routing_mode", "duckdb.force_execution",

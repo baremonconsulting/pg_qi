@@ -67,6 +67,9 @@
 - [Checked monotonic feedback (PQ-107 refinement)](qualification-results/5e8e7c3f.md)
   records the injected-clock regressions, corrected time contract and the
   separate exact-runtime functional and measured qualification.
+- [Integrated qualification and review (PQ-100)](qualification-results/d599f796.md)
+  records the updated receipt verifier, precise recovery threshold and
+  two complete QIB-06 outcomes with their measured claim limits.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for

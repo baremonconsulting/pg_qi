@@ -325,6 +325,35 @@ check_wall_independence(void)
 }
 
 static void
+check_fractional_headroom(void)
+{
+	QiBenefitWindow window = window_a;
+	QiSelectCalibration calibration = calibration_a;
+	FeedbackCase key = key_a;
+	const uint64 healthy = 9 * SECOND / 10;
+
+	window.intervals.completion.duckdb_high_ns = SECOND + 1;
+	calibration.windows = &window;
+	key.calibration = &calibration;
+	key.window = &window;
+	reset_at(150 * SECOND);
+	run(&key, 2 * SECOND, true);
+	run(&key, 2 * SECOND, true);
+	veto(&key, "slow_recent", "fractional headroom candidate is suppressed");
+
+	/* The first probe exceeds exact ninety-percent headroom by one ns. */
+	set_clock(stamp() + 30 * SECOND);
+	run(&key, healthy + 1, true);
+	set_clock(stamp() + 30 * SECOND);
+	run(&key, healthy, true);
+	veto(&key, "slow_recent", "fractional headroom does not credit the first probe");
+	set_clock(stamp() + 30 * SECOND);
+	run(&key, healthy, true);
+	run(&key, SECOND / 10, true);
+	puts("exact fractional recovery headroom PASS");
+}
+
+static void
 check_latch_and_identity(void)
 {
 	FeedbackCase changed_seal = key_a;
@@ -486,6 +515,7 @@ main(void)
 {
 	check_clock_source();
 	check_wall_independence();
+	check_fractional_headroom();
 	check_latch_and_identity();
 	check_full_history();
 	check_invalid_feedback();

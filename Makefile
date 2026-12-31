@@ -66,6 +66,7 @@ $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): \
     src/include/pg_qi/qi_select_route_decision_internal.h \
     src/include/pg_qi/qi_select_route_provider_internal.h \
     src/include/pg_qi/qi_select_route_site_internal.h \
+    src/include/pg_qi/qi_select_route_budget_internal.h \
     src/include/pg_qi/qi_select_route_feedback_internal.h \
     src/include/pg_qi/qi_select_route_receipt_internal.h \
     src/include/pg_qi/qi_pgss_context.h \

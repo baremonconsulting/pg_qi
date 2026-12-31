@@ -16,6 +16,10 @@ from .contract import ANALYTIC, MODES
 
 # The pilot's short-read latency limits: name, percentile, relative limit (percent) and absolute limit (ns).
 OVERHEAD_LIMITS = (("p95", .95, 15, 25000), ("p99", .99, 20, 50000))
+OBSERVED_RECEIPT_FIELDS = {"sequence", "engine", "eligible", "safe", "beneficial", "provider_scans",
+                           "reason", "delivery", "proposals", "invocation", "protocol", "provider",
+                           "plan", "profile"}
+COMPLETION_REFUSALS = ("resource_completion", "source_data", "time_completion")
 
 
 def percentile(rows, metric, fraction):
@@ -53,11 +57,70 @@ def receipt_fields(raw):
     return fields
 
 
-def check_receipt(mode, clients, request, selected, calibration):
-    if selected.get("engine") != "duckdb":
+def check_receipt_sequence(row, fields, sequences, location):
+    if "sequence" in fields:
+        sequence = int(fields["sequence"])
+        if sequence <= sequences.get(row["worker"], 0):
+            raise ValueError(f"stale execution receipt in {location}")
+        sequences[row["worker"]] = sequence
+
+
+def valid_receipt_shape(mode, request, evidence):
+    """Prove the actual V1 receipt shape for the frozen routing modes."""
+    raw = request.get("receipt", "")
+    if mode == "postgresql":
+        return raw == ""
+    if mode in ("off", "shadow"):
+        return raw == "none"
+    if mode != "qualified":
+        return False
+    if raw.startswith("not_observed;"):
+        return (set(evidence) == {"engine", "reason"} and len(raw.split(";")) == 3
+                and evidence["engine"] == "postgresql"
+                and evidence["reason"] in ("explain", "executor", "side_effects", "downstream",
+                                           "uncalibrated", "capture", "provider"))
+    if not raw.startswith("sequence=") or any("=" not in token for token in raw.split(";")):
+        return False
+    if set(evidence) not in (OBSERVED_RECEIPT_FIELDS, OBSERVED_RECEIPT_FIELDS | {"workload"}):
+        return False
+    numbers = [evidence[name] for name in ("sequence", "provider_scans", "proposals", "plan")]
+    if not all(value.isascii() and value.isdecimal() for value in numbers):
+        return False
+    try:
+        sequence, scans, proposals, plan = map(int, numbers)
+    except ValueError:
+        return False
+    if (numbers != list(map(str, (sequence, scans, proposals, plan)))
+            or not 0 < sequence < 2**64 or not 0 <= plan < 2**64 or scans >= 2**32 or proposals >= 2**32
+            or (scans > 0 and plan == 0)
+            or not evidence["reason"] or not evidence["profile"] or not evidence["provider"]
+            or evidence["eligible"] not in ("pass", "unknown") or evidence["safe"] not in ("pass", "unknown")
+            or evidence["beneficial"] not in ("pass", "veto", "unknown", "not_evaluated")
+            or evidence["invocation"] not in ("simple", "custom_bind", "generic_bind", "cursor", "sql_execute",
+                                              "spi", "other") or evidence["protocol"] not in ("text", "binary", "mixed")):
+        return False
+    if evidence.get("engine") == "duckdb":
+        return proposals > 0 and scans > 0 and evidence.get("delivery") == "materialized"
+    if evidence["engine"] != "postgresql" or evidence["delivery"] != "native" or evidence["reason"] == "selected":
+        return False
+    if scans == 0:
+        return True
+    # Only an approved private analytic materialisation may have scanned
+    # before a native completion retry. A pre-admission refusal has no scans.
+    return (request["kind"] in ANALYTIC and proposals > 0 and evidence.get("provider") == "pg_duckdb"
+            and evidence["reason"] in COMPLETION_REFUSALS
+            and all(evidence.get(gate) == "pass" for gate in ("eligible", "safe", "beneficial")))
+
+
+def check_receipt(mode, clients, request, selected, calibration, *, strict=False):
+    delegated = selected.get("engine") == "duckdb"
+    if strict and not valid_receipt_shape(mode, request, selected):
+        return delegated, True
+    scanned = strict and int(selected.get("provider_scans", "0")) > 0
+    if not delegated and not scanned:
         return False, selected.get("engine") not in (None, "postgresql")
     if mode != "qualified" or request["kind"] not in ANALYTIC:
-        return True, True
+        return delegated, True
     form = request["kind"].split("_", 1)[1]
     try:
         profile_id = selected["profile"]
@@ -65,33 +128,36 @@ def check_receipt(mode, clients, request, selected, calibration):
         if schema == PROFILE_SCHEMA:
             profile = calibration["windows"][profile_id]
             if profile["form"] != form:
-                return True, True
+                return delegated, True
             expected_profile = (f"{group_name(form, profile['instance'], profile['sessions'])}-"
                                 f"{calibration['sample_sha256'][:16]}")
         elif schema is None:
             profile = calibration["profiles"][form]
             expected_profile = f"{form}-{calibration['sample_sha256'][:16]}"
         else:
-            return True, True
-        workload = list(map(int, selected["workload"].split(",")))
+            return delegated, True
+        axes = selected["workload"].split(",")
+        if strict and not all(value.isascii() and value.isdecimal() for value in axes):
+            return delegated, True
+        workload = list(map(int, axes))
         scans = int(selected["provider_scans"])
         sequence = int(selected["sequence"])
         concurrent = workload[calibration["axes"].index("concurrent_queries")]
     except (IndexError, KeyError, ValueError):
-        return True, True
+        return delegated, True
     proved = (
         profile_id == expected_profile
         and selected.get("provider") == "pg_duckdb"
         and all(selected.get(field) == "pass" for field in ("eligible", "safe", "beneficial"))
-        and selected.get("reason") == "selected"
+        and (selected.get("reason") == "selected" if delegated else selected.get("reason") in COMPLETION_REFUSALS)
         and scans >= 1 and sequence > 0 and concurrent == clients
         and len(workload) == len(profile["lower"]) == len(profile["upper"])
         and all(low <= measured <= high for low, measured, high in zip(profile["lower"], workload, profile["upper"]))
     )
-    return True, not proved
+    return delegated, not proved
 
 
-def focused(corpus, visits, cells, identity=None):
+def focused(corpus, visits, cells, identity=None, calibration=None):
     """PQ-89: the pilot's short-read overhead rule on a focused run of the chosen cells.
 
     Every visit must be one the confirmation plans for these cells, in its frozen order and cache cohort. Each cell
@@ -111,11 +177,18 @@ def focused(corpus, visits, cells, identity=None):
         if native is not None and mode != "postgresql":
             for row, reference in zip(visit["requests"], native["requests"], strict=True):
                 parity_failures += any(row.get(field) != reference.get(field) for field in fields)
+        sequences = {}
         for row in visit["requests"]:
             # As in the confirmation: DuckDB may run only qualified analytic reads, and no other engine may appear.
-            engine = receipt_fields(row.get("receipt", "")).get("engine")
-            unexpected_delegations += (engine not in (None, "postgresql", "duckdb") or engine == "duckdb"
-                                       and (mode != "qualified" or row["kind"] not in ANALYTIC))
+            evidence = receipt_fields(row.get("receipt", ""))
+            if calibration is not None:
+                check_receipt_sequence(row, evidence, sequences, f"{clients}/{cache}/{index}/{mode}/{row['index']}")
+                _, invalid = check_receipt(mode, clients, row, evidence, calibration, strict=True)
+                unexpected_delegations += invalid
+            else:
+                engine = evidence.get("engine")
+                unexpected_delegations += (engine not in (None, "postgresql", "duckdb") or engine == "duckdb"
+                                           and (mode != "qualified" or row["kind"] not in ANALYTIC))
         residency = visit["cache_prepared_ppm"]
         if not (residency >= 900000 if cache == "warm" else 500000 <= residency < 900000):
             raise ValueError(f"wrong cache cohort in {clients}/{cache}/{index}/{mode}")
@@ -204,7 +277,7 @@ def stop_status(controls, expected_seal=None):
     return stop_verdict(observation, expected_seal)
 
 
-def summarize(corpus, observed, calibration, controls, identity=None):
+def summarize(corpus, observed, calibration, controls, identity=None, *, strict_receipts=False):
     visits = contract.validate_visits(corpus, observed, identity)
 
     effects = collections.defaultdict(list)
@@ -245,22 +318,20 @@ def summarize(corpus, observed, calibration, controls, identity=None):
                     if any(row[field] != control[i][field] for field in fields):
                         parity_failures += 1
                 evidence = receipt_fields(row.get("receipt", ""))
-                if "sequence" in evidence:
-                    sequence = int(evidence["sequence"])
-                    if sequence <= sequences.get(row["worker"], 0):
-                        raise ValueError(f"stale execution receipt in {clients}/{cache}/{index}/{mode}/{i}")
-                    sequences[row["worker"]] = sequence
+                check_receipt_sequence(row, evidence, sequences, f"{clients}/{cache}/{index}/{mode}/{i}")
                 if mode == "qualified" and evidence.get("engine") not in ("postgresql", "duckdb"):
                     missing_receipts += 1
-                delegated, false = check_receipt(mode, clients, row, evidence, calibration)
+                delegated, false = check_receipt(mode, clients, row, evidence, calibration,
+                                                 strict=strict_receipts)
                 false_accepts += false
+                native_scan = not delegated and evidence.get("provider_scans", "0") != "0"
                 if delegated:
                     engagements[clients, cache, row["kind"]] += 1
-                    if not false:
-                        workload = evidence["workload"].split(",")
-                        largest_spill_grant = max(largest_spill_grant, int(workload[calibration["axes"].index("spill_bytes")]))
-                elif evidence.get("provider_scans", "0") != "0":
+                elif native_scan:
                     postgres_with_scans += 1
+                if not false and (delegated or (strict_receipts and native_scan)):
+                    workload = evidence["workload"].split(",")
+                    largest_spill_grant = max(largest_spill_grant, int(workload[calibration["axes"].index("spill_bytes")]))
                 if mode == "qualified" and not delegated:
                     refusals[clients, cache, row["kind"], evidence.get("reason", "unknown")] += 1
                 if mode == "qualified" and clients == 1 and cache == "warm" and row["kind"] in ANALYTIC:
@@ -468,7 +539,7 @@ def sealed_report(directory, expected_sha256):
     files = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl", "controls.json")
     contract.check_seal(directory, json.loads(seal.read_text()), files)
     manifest = json.loads((directory / "manifest.json").read_text())
-    if (manifest["schema"] not in (contract.LEGACY_RUN_SCHEMA, contract.RUN_SCHEMA) or manifest["purpose"] != "confirmation"
+    if (manifest["schema"] not in (contract.LEGACY_RUN_SCHEMA, contract.PREVIOUS_RUN_SCHEMA, contract.RUN_SCHEMA) or manifest["purpose"] != "confirmation"
             or contract.file_sha256(directory / "corpus.json") != manifest["corpus"]
             or contract.file_sha256(directory / "calibration.json") != manifest["calibration"]):
         raise ValueError("sealed inputs differ from the run manifest")
@@ -478,9 +549,9 @@ def sealed_report(directory, expected_sha256):
     report = summarize(
         corpus, visits, calibration,
         json.loads((directory / "controls.json").read_text()),
-        contract.object_sha256(manifest),
+        contract.object_sha256(manifest), strict_receipts=manifest["schema"] == contract.RUN_SCHEMA,
     )
-    if manifest["schema"] == contract.RUN_SCHEMA:
+    if manifest["schema"] in (contract.PREVIOUS_RUN_SCHEMA, contract.RUN_SCHEMA):
         report.update(qualification_detail(corpus, visits, calibration, manifest))
         if report["baseline_identity"]["status"] != "PASS":
             report["observed_gate_status"] = report["status"]

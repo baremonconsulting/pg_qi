@@ -145,4 +145,16 @@ includes median, p95 and p99 deltas plus the paired block median changes.
 An invalid actual baseline or loaded-stack identity leaves the attempt
 unqualified, with the original observed gate outcomes retained. Historical
 sealed runs remain readable under their original report schema. Their
-recorded identities and results retain their original scope.
+recorded identities and results retain their original scope. Run schema 3
+also verifies the V1 execution receipt for every mode. A stock request has
+no router receipt, and the passive `off` and `shadow` arms record `none`.
+A qualified decision records its actual scan count, sequence and proposal
+count; a `not_observed` native receipt has no decision fields. Only qualified
+analytical completion refusals (`resource_completion`, `source_data` or
+`time_completion`) can report provider scans followed by native execution.
+Those attempts must prove the same calibrated profile and workload as a
+successful delegation, and their declared spill contributes to the existing
+spill gate. The report applies the existing false-accept gate to invalid
+receipts. Current smoke and focused runs also require fresh receipts per
+worker and the same routing evidence.
+Schemas 1 and 2 replay their original evaluation rules.
