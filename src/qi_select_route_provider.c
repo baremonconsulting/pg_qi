@@ -13,6 +13,7 @@
 #include "nodes/value.h"
 #include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "pg_qi/qi_select_route_site_internal.h"
 #include "utils/memutils.h"
 
@@ -380,7 +381,11 @@ qi_select_release(QiSelectExecution *execution)
 {
     void *cursor = execution->cursor;
     void *lease = execution->lease;
+    bool measure = qi_stage_current != NULL &&
+        (cursor != NULL || lease != NULL || execution->proposal_memory != NULL);
 
+    if (measure)
+        qi_stage_cleanup_begin(execution->desc);
     execution->cursor = NULL;
     execution->lease = NULL;
     qi_select_provider_depth++;
@@ -411,6 +416,8 @@ qi_select_release(QiSelectExecution *execution)
         PG_END_TRY(_lease);
     }
     PG_END_TRY();
+    if (measure)
+        qi_stage_cleanup_end(execution->desc);
 }
 
 bool

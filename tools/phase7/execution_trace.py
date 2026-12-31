@@ -251,13 +251,13 @@ def read_record(records, name, reader, issues):
 
 
 class Trace:
-    def __init__(self, complete, issues, identity_values, receipt):
+    def __init__(self, complete, issues, identity_values, receipt, version=1, identity_fields=IDENTITY_FIELDS):
         self.complete = complete
         self.events = []
-        self.metadata = {"schema_version": 1, "diagnostic": True,
+        self.metadata = {"schema_version": version, "diagnostic": True,
                          "status": "complete" if complete else "incomplete", "issues": issues}
         if complete:
-            self.metadata["identity"] = dict(zip(IDENTITY_FIELDS, identity_values))
+            self.metadata["identity"] = dict(zip(identity_fields, identity_values))
             self.metadata["outcome"] = receipt.outcome
         self.process(1, "pg_qi correlated diagnostic" if complete else "pg_qi incomplete diagnostic")
         self.thread(1, 1, "Diagnostic status")
@@ -341,8 +341,267 @@ class Trace:
         return {"traceEvents": self.events, "displayTimeUnit": "ns", "otherData": self.metadata}
 
 
+
+# Schema 2 is a single producer's actual ExecutorRun record. Its namespace is
+# independent of the V3 shadow event sequence used by schema 1.
+EXECUTION_KEY = ("cid", "g", "run")
+EXECUTION_IDS = set("""
+    query_id receipt_plan plan_fingerprint native_structure provider_structure
+    runtime_identity calibration_stack_id profile_id valid_from_us expires_at_us
+    cache_ppm concurrency workers monitor
+""".split())
+EXECUTION_OFFSETS = set("""
+    decision_ns route_end_ns executor_start_ns executor_end_ns restore_start_ns
+    first_row_ns run_ns adopt_start_ns adopt_end_ns cleanup_start_ns cleanup_end_ns
+""".split())
+EXECUTION_TOTALS = set("""
+    planner_ns adopt_total_ns cleanup_total_ns failed_attempt_ns provider_ns
+    transport_ns materialise_ns delivery_ns
+""".split())
+EXECUTION_FIELDS = set(EXECUTION_KEY) | EXECUTION_IDS | EXECUTION_OFFSETS | EXECUTION_TOTALS | set("""
+    version source state sqlstate receipt_sequence engine reason delivery eligible safe beneficial
+    provider_scans proposals invocation protocol native_plan provider_plan stats_confident limits_verified
+    wall_start_us clock adopt_calls cleanup_calls fallback_reason native_rerun
+""".split())
+EXECUTION_REASONS = DECISION_REASONS | UNOBSERVED_REASONS | {"native_executor", "na"}
+I64_MAX = 2**63 - 1
+
+
+def execution_identity(record):
+    if (not isinstance(record, dict) or set(record) != set(EXECUTION_KEY)
+            or not isinstance(record["cid"], str) or not CID.fullmatch(record["cid"])):
+        raise ValueError("invalid execution identity")
+    uint(record["g"], 1)
+    uint(record["run"], 1)
+    return tuple(record[key] for key in EXECUTION_KEY)
+
+
+def optional_uint(value, maximum=U64_MAX):
+    if value == "na":
+        return None
+    result = uint(value)
+    if result > maximum:
+        raise ValueError("integer outside producer bounds")
+    return result
+
+
+def read_execution(raw):
+    """Validate intrinsic provenance and typed values without trusting free text."""
+    raw = bounded_text(raw, 3071)
+    if raw in {"none", "denied"}:
+        raise NoEvidence()
+    v = pairs(raw)
+    if set(v) != EXECUTION_FIELDS or v["version"] != "2" or v["source"] != "executor_run":
+        raise ValueError("unsupported execution evidence")
+    key = execution_identity({name: v[name] for name in EXECUTION_KEY})
+    state = known(v["state"], {"decision", "unobserved", "continuation", "failed", "missing"})
+    if not SQLSTATE.fullmatch(v["sqlstate"]) or (state == "failed") != (v["sqlstate"] != "00000"):
+        raise ValueError("inconsistent SQLSTATE")
+    known(v["engine"], {"postgresql", "duckdb", "unknown", "other", "na"})
+    known(v["reason"], EXECUTION_REASONS)
+    known(v["delivery"], {"native", "streaming", "materialized", "na"})
+    known(v["eligible"], {"pass", "unknown", "na"})
+    known(v["safe"], {"pass", "unknown", "na"})
+    known(v["beneficial"], {"pass", "veto", "unknown", "not_evaluated", "na"})
+    known(v["invocation"], {"simple", "custom_bind", "generic_bind", "cursor", "sql_execute", "spi", "other", "na"})
+    known(v["protocol"], {"text", "binary", "mixed", "na"})
+    for name in ("native_plan", "provider_plan"):
+        known(v[name], {"redacted", "na"})
+    for name in ("stats_confident", "limits_verified"):
+        known(v[name], {"on", "off", "na"})
+    for name in EXECUTION_IDS | {"provider_scans", "proposals"}:
+        optional_uint(v[name])
+    optional_uint(v["cache_ppm"], 1_000_000)
+    optional_uint(v["monitor"], 5)
+    if (v["provider_plan"] == "redacted") != (v["plan_fingerprint"] != "na"):
+        raise ValueError("inconsistent candidate plan evidence")
+    if (v["valid_from_us"] != "na" and v["expires_at_us"] != "na"
+            and uint(v["valid_from_us"]) > uint(v["expires_at_us"])):
+        raise ValueError("invalid calibration window")
+    if (not re.fullmatch(r"0|-?[1-9][0-9]{0,18}", v["wall_start_us"])
+            or not -2**63 <= int(v["wall_start_us"]) <= I64_MAX):
+        raise ValueError("invalid wall correlation time")
+    sequence = uint(v["receipt_sequence"])
+    fallback = known(v["fallback_reason"], FALLBACK_REASONS | {"na"})
+    rerun = known(v["native_rerun"], {"no", "not_started", "completed", "incomplete"})
+    if (fallback == "na") != (rerun == "no"):
+        raise ValueError("inconsistent fallback evidence")
+    if state == "decision":
+        if not sequence or any(v[name] == "na" for name in (*GATES, "engine", "reason", "delivery",
+                                                            "provider_scans", "proposals", "invocation", "protocol")):
+            raise ValueError("missing decision receipt evidence")
+        if uint(v["adopt_calls"]) != uint(v["proposals"]):
+            raise ValueError("provider call count differs from the fresh receipt")
+        if v["reason"] in FEEDBACK_REASONS and (v["provider_scans"] != "0" or
+                not uint(v["proposals"], 1) or v["receipt_plan"] == "na" or
+                (v["eligible"], v["safe"], v["beneficial"], v["delivery"], rerun) !=
+                ("pass", "pass", "veto", "native", "no")):
+            raise ValueError("completion feedback veto lacks a pre-scan decision")
+        if v["reason"] == "selected" or fallback != "na" or v["reason"] in FEEDBACK_REASONS:
+            if (not uint(v["adopt_calls"], 1) or v["receipt_plan"] == "na" or
+                    (v["reason"] not in FEEDBACK_REASONS and any(v[gate] != "pass" for gate in GATES))):
+                raise ValueError("missing candidate decision evidence")
+            if v["receipt_plan"] != v["plan_fingerprint"]:
+                raise ValueError("candidate identity mismatch")
+        if v["reason"] == "selected":
+            if v["delivery"] == "native" or rerun != "no":
+                raise ValueError("invalid provider delivery")
+            outcome = "selected"
+        elif v["delivery"] != "native":
+            raise ValueError("unexpected provider delivery")
+        elif fallback != "na":
+            if rerun != "completed":
+                raise ValueError("native rerun did not complete")
+            outcome = "fallback"
+        else:
+            if v["reason"] in FALLBACK_REASONS:
+                raise ValueError("fallback evidence missing")
+            outcome = "native_refusal" if v["engine"] == "postgresql" else "unrouted"
+    else:
+        if sequence or any(v[name] != "na" for name in (*GATES, "delivery", "provider_scans", "receipt_plan",
+                                                            "invocation", "protocol")):
+            raise ValueError("unattributed decision receipt")
+        if state != "unobserved" and v["engine"] != "na":
+            raise ValueError("unattributed engine")
+        outcome = "cancelled" if v["sqlstate"] == "57014" else state
+    clock = known(v["clock"], {"monotonic", "unavailable"})
+    times = {name: optional_uint(v[name], I64_MAX) for name in EXECUTION_OFFSETS | EXECUTION_TOTALS}
+    run = times["run_ns"]
+    if clock == "unavailable":
+        if any(value is not None for value in times.values()):
+            raise ValueError("timestamps without a valid clock")
+    elif run is None:
+        raise ValueError("missing run boundary")
+    elif any(value is not None and value > run for name, value in times.items() if name != "planner_ns"):
+        raise ValueError("timing outside run boundary")
+    if times["materialise_ns"] is not None and (times["provider_ns"] is None or times["materialise_ns"] > times["provider_ns"]):
+        raise ValueError("materialisation outside provider duration")
+    ordered = [times[name] for name in ("decision_ns", "route_end_ns", "executor_start_ns", "executor_end_ns",
+                                        "restore_start_ns", "run_ns") if times[name] is not None]
+    if ordered != sorted(ordered):
+        raise ValueError("regressed phase boundary")
+    for phase in ("adopt", "cleanup"):
+        calls = uint(v[phase + "_calls"])
+        start, end, total = (times[phase + suffix] for suffix in ("_start_ns", "_end_ns", "_total_ns"))
+        if (not calls and any(value is not None for value in (start, end, total))
+                or end is not None and (start is None or end < start)
+                or total is not None and (end is None or total < end - start or total > run or
+                                          (calls == 1 and total != end - start))):
+            raise ValueError("invalid call boundaries")
+    route_end = times["route_end_ns"]
+    if route_end is not None and any(times[name] is not None and times[name] > route_end
+                                     for name in ("adopt_start_ns", "adopt_end_ns", "adopt_total_ns")):
+        raise ValueError("adoption outside the routing boundary")
+    failed = times["failed_attempt_ns"]
+    if failed is not None and (fallback == "na" or times["adopt_end_ns"] is None
+                               or failed != times["adopt_end_ns"] - times["adopt_start_ns"]):
+        raise ValueError("unattributed failed attempt")
+    first = times["first_row_ns"]
+    if first is not None and (times["executor_start_ns"] is None or first < times["executor_start_ns"]
+                              or (times["executor_end_ns"] is not None and first > times["executor_end_ns"])):
+        raise ValueError("first row outside executor")
+    return key, v, times, outcome
+
+
+def actual_span(trace, tid, name, start, end, placement, pid=1, **args):
+    trace.thread(pid, tid, name)
+    if start is None or end is None:
+        trace.instant(pid, tid, name, "stage", observed=False, placement=placement)
+    else:
+        trace.events.append({"name": name, "cat": "pg_qi.stage", "ph": "X", "pid": pid, "tid": tid,
+                             "ts": start / 1000, "dur": (end - start) / 1000,
+                             "args": dict(args, duration_ns=str(end - start), observed=True,
+                                          placement=placement, correlated=trace.complete)})
+
+
+def build_execution_trace(document):
+    issues = []
+    try:
+        if (set(document) - {"schema_version", "execution_evidence", "previous_identity", "benchmark"}
+                or type(document["schema_version"]) is not int or "previous_identity" not in document):
+            raise ValueError("capture contract")
+        key, v, t, outcome = read_execution(document["execution_evidence"])
+        previous = document["previous_identity"]
+        if previous is not None:
+            older = execution_identity(previous)
+            if older[:2] != key[:2] or int(older[2]) + 1 != int(key[2]):
+                issues.append("execution.stale_or_gap")
+        if v["state"] != "decision":
+            issues.append("execution." + v["state"])
+        if (v["clock"] == "unavailable" or any(t[name] is None for name in
+                ("route_end_ns", "executor_start_ns", "executor_end_ns", "restore_start_ns", "run_ns"))):
+            issues.append("execution.incomplete_timing")
+        if v["engine"] in {"unknown", "other", "na"}:
+            issues.append("execution.engine_unavailable")
+        if (outcome in {"selected", "fallback"} or v["reason"] in FEEDBACK_REASONS) and any(v[name] == "na" for name in
+                ("profile_id", "calibration_stack_id", "runtime_identity", "plan_fingerprint")):
+            issues.append("execution.calibration_or_plan_unavailable")
+        if outcome == "fallback" and (t["failed_attempt_ns"] is None or t["cleanup_total_ns"] is None):
+            issues.append("execution.fallback_timing_unavailable")
+        for phase in ("adopt", "cleanup"):
+            if uint(v[phase + "_calls"]) and any(t[phase + suffix] is None for suffix in
+                    ("_start_ns", "_end_ns", "_total_ns")):
+                issues.append("execution." + phase + "_timing_unavailable")
+        client = document.get("benchmark")
+        if client is not None:
+            if (not isinstance(client, dict) or set(client) != {"identity", "scheduled_ns", "send_ns", "first_row_ns", "completion_ns"}
+                    or execution_identity(client["identity"]) != key):
+                raise ValueError("benchmark identity")
+            scheduled, sent, completion = (uint(client[name]) for name in ("scheduled_ns", "send_ns", "completion_ns"))
+            first = None if client["first_row_ns"] is None else uint(client["first_row_ns"])
+            if not scheduled <= sent <= I64_MAX or completion > I64_MAX - sent or (first is not None and first > completion):
+                raise ValueError("invalid client interval")
+    except NoEvidence:
+        return Trace(False, ["execution.no_evidence"], None, None, version=2).document()
+    except (ValueError, KeyError, TypeError):
+        return Trace(False, ["execution.invalid"], None, None, version=2).document()
+    trace = Trace(not issues, issues, key, Receipt(v["state"], v, outcome), version=2,
+                  identity_fields=EXECUTION_KEY)
+    trace.thread(1, 2, "Actual execution evidence")
+    trace.instant(1, 2, "execution.outcome", "status", outcome=outcome, state=v["state"], sqlstate=v["sqlstate"],
+                  engine=v["engine"], reason=v["reason"], delivery=v["delivery"], provider_scans=v["provider_scans"],
+                  proposals=v["proposals"], invocation=v["invocation"], protocol=v["protocol"],
+                  eligible=v["eligible"], safe=v["safe"], beneficial=v["beneficial"],
+                  fallback_reason=v["fallback_reason"], native_rerun=v["native_rerun"])
+    trace.instant(1, 2, "execution.plan_and_calibration", "provenance", native_plan=v["native_plan"],
+                  provider_plan=v["provider_plan"], **{name: "unavailable" if v[name] == "na" else "redacted"
+                                                      for name in sorted(EXECUTION_IDS)})
+    trace.thread(1, 3, "Wall clock correlation (PostgreSQL epoch)")
+    trace.instant(1, 3, "execution.wall_start", "provenance", wall_start_us=v["wall_start_us"], placement="wall_only")
+    for tid, name, start, end in (
+            (10, "ExecutorRun", 0, t["run_ns"]), (11, "routing", 0, t["route_end_ns"]),
+            (12, "downstream ExecutorRun", t["executor_start_ns"], t["executor_end_ns"]),
+            (13, "route restore", t["restore_start_ns"], t["run_ns"]),
+            (14, "decision ready", 0, t["decision_ns"]), (15, "first accepted row", 0, t["first_row_ns"])):
+        actual_span(trace, tid, name, start, end, "run_relative", overlap=tid in {10, 14, 15})
+    for tid, phase in ((16, "adopt"), (17, "cleanup")):
+        actual_span(trace, tid, "last " + phase, t[phase + "_start_ns"], t[phase + "_end_ns"],
+                    "run_relative", overlap=True, calls=v[phase + "_calls"])
+    for tid, name in enumerate(sorted(EXECUTION_TOTALS), 20):
+        actual_span(trace, tid, name, 0, t[name], "duration_only", overlap=True)
+    if v["native_rerun"] != "no":
+        actual_span(trace, 30, "native rerun", t["executor_start_ns"], t["executor_end_ns"],
+                    "run_relative", overlap=True, status=v["native_rerun"])
+    disjoint = [t[name] for name in ("route_end_ns", "executor_start_ns", "executor_end_ns", "restore_start_ns", "run_ns")]
+    if all(value is not None for value in disjoint):
+        route, start, end, restore, run = disjoint
+        residual = run - (route + end - start + run - restore)
+    else:
+        residual = None
+    actual_span(trace, 31, "gap between measured phases", 0, residual, "duration_only", overlap=False)
+    if client is not None:
+        trace.process(2, "Benchmark client (independent monotonic origin)")
+        actual_span(trace, 1, "scheduled to send", 0, sent - scheduled, "client_relative", pid=2)
+        actual_span(trace, 2, "send to ReadyForQuery", sent - scheduled, sent - scheduled + completion,
+                    "client_relative", pid=2)
+        actual_span(trace, 3, "send to first DataRow", sent - scheduled,
+                    None if first is None else sent - scheduled + first, "client_relative", pid=2, overlap=True)
+    return trace.document()
+
 def build_trace(document):
     """Correlate only explicitly recorded identities, retaining unjoined diagnostics."""
+    if isinstance(document, dict) and document.get("schema_version") == 2:
+        return build_execution_trace(document)
     issues = []
     if (not isinstance(document, dict) or set(document) != {"schema_version", "records"}
             or type(document["schema_version"]) is not int or document["schema_version"] != 1

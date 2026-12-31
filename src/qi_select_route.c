@@ -16,6 +16,7 @@
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
 #include "pg_qi/qi_select_route_site_internal.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "tcop/pquery.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -193,6 +194,8 @@ qi_select_route_started(QueryDesc *desc, List *captured, bool outermost, int fla
             qi_select_note_unrouted(desc, engine_plan, outermost);
         if (outermost)
         {
+            if (qi_stage_measure)
+                qi_stage_note_unrouted(desc, reason, engine);
             snprintf(state, sizeof(state), "not_observed;reason=%s;engine=%s", reason, engine);
             qi_select_route_state(state);
         }
@@ -387,8 +390,12 @@ qi_select_route_run(QueryDesc *desc, ScanDirection direction, uint64 count,
      * savepoint does not change that answer.
      */
     if (execution->evaluated)
+    {
+        if (qi_stage_current != NULL)
+            qi_stage_continuation(desc);
         request.context = (request.context & ~QI_SELECT_POSITIONED) |
             (execution->request_context & QI_SELECT_POSITIONED);
+    }
     execution->top_level_run = (request.context & QI_SELECT_TOP_LEVEL) != 0;
     if (!execution->evaluated)
     {
@@ -396,6 +403,8 @@ qi_select_route_run(QueryDesc *desc, ScanDirection direction, uint64 count,
         execution->invocation = request.invocation;
         execution->request_context = request.context;
         qi_select_choose(execution, &request);
+        if (qi_stage_current != NULL)
+            qi_stage_decision_ready(desc);
         if (!execution->top_level_run)
             elog(DEBUG1, "pg_qi nested SELECT engine=%s reason=%s proposals=%u scans=%u",
                  execution->receipt.committed ? execution->provider->engine : execution->native_engine,
@@ -438,6 +447,8 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
         if (failure_sqlstate != 0 && qi_select_provider_depth == 0 && !qi_select_route_inside_engine() &&
             desc != NULL && desc->operation == CMD_SELECT && qi_select_route_enabled())
         {
+            if (qi_stage_current != NULL)
+                qi_stage_failure(desc, "native_executor");
             qi_select_note_failure(outermost || qi_select_unrouted_client_started(desc), failure_sqlstate, "run",
                                    "native_executor", "none");
             qi_select_trace_failure(outermost, failure_sqlstate, "run", "native_executor", "none", false);
@@ -450,6 +461,8 @@ qi_select_route_restore(QueryDesc *desc, QiSelectExecution *previous, bool outer
         const char *provider = execution->provider == NULL ? "none" : execution->provider->name;
         bool committed = execution->receipt.committed;
 
+        if (qi_stage_current != NULL)
+            qi_stage_failure(desc, reason);
         execution->exhausted = true;
         execution->report_run = false;
         /* As on success, the client's receipt also covers a nested run of an executor the client started. */

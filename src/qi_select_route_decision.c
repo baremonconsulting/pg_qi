@@ -20,6 +20,7 @@
 #include "pg_qi/qi_pgss_context.h"
 #include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_decision_internal.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "pg_qi/qi_select_route_feedback_internal.h"
 #include "pg_qi/qi_select_route_provider_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
@@ -366,6 +367,8 @@ qi_select_route_vote(const QiSelectCandidate *candidate, void *argument)
                                              execution->calibration->window_count,
                                              &execution->workload, &profile);
     execution->benefit_evidence = profile != NULL ? profile->evidence_id : NULL;
+    if (qi_stage_current != NULL)
+        qi_stage_candidate(execution, candidate, profile);
     execution->benefit = cost.state == QI_BENEFIT_PASS ? QI_GATE_PASS :
         cost.state == QI_BENEFIT_VETO ? QI_GATE_VETO : QI_GATE_UNKNOWN;
     if (execution->benefit != QI_GATE_PASS)
@@ -459,6 +462,8 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     execution->feedback_veto = false;
     execution->receipt = (QiSelectProviderReceipt) {0};
     execution->calibration = site;
+    if (qi_stage_current != NULL)
+        qi_stage_proposal(execution);
 
     if (!qi_pgss_execution_matches(execution) || !qi_pgss_calibration_matches(site))
     {
@@ -513,8 +518,12 @@ qi_select_propose(QiSelectExecution *execution, const QiSelectRequest *request,
     CHECK_FOR_INTERRUPTS();
     execution->reason = "provider";
     execution->proposals++;
+    if (qi_stage_current != NULL)
+        qi_stage_attempt_begin(execution->desc);
     execution->cursor = budget_provider->adopt(request, &proposal.grant, &budget,
                                               qi_select_route_vote, &proposal, &execution->receipt);
+    if (qi_stage_current != NULL)
+        qi_stage_attempt_end(execution->desc);
     CHECK_FOR_INTERRUPTS();
     completion_refusal = qi_select_completion_refusal(execution->receipt.refusal);
     if (!qi_select_same_snapshot(request) || CurrentResourceOwner != owner ||
@@ -562,6 +571,8 @@ decline:
     if (!qi_select_same_snapshot(request) || CurrentResourceOwner != owner ||
         GetCurrentTransactionNestLevel() != nest_level)
         elog(ERROR, "SELECT provider %s changed the native execution context", provider->name);
+    if (qi_stage_current != NULL && qi_select_completion_refusal(execution->receipt.refusal))
+        qi_stage_fallback_ready(execution->desc, qi_select_refusal_name(execution->receipt.refusal));
     if (qi_select_budget_reached(&proposal) && !proposal.approved)
     {
         execution->reason = "provider_budget";

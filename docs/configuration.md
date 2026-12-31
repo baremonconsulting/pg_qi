@@ -36,7 +36,7 @@ for the remaining settings, attribution and native refusal rules.
 |---|---|---|---|
 | `pg_qi.enabled` | `superuser` | `on` | Enables pg_qi policy evaluation. |
 | `pg_qi.routing_mode` | `superuser` | `off` | Selects the routing mode. |
-| `pg_qi.measure_select_stages` | `superuser` | `off` | Collects optional timings for client SELECT execution in this backend. |
+| `pg_qi.measure_select_stages` | `superuser` | `off` | Collects optional timings and correlated actual-execution evidence for client SELECT runs in this backend. |
 | `pg_qi.spill_distinct_threshold` | `superuser` | `5.5` | DISTINCT workload threshold for shadow spill estimates. |
 | `pg_qi.spill_group_threshold` | `superuser` | `4` | Grouping threshold for shadow spill estimates. |
 | `pg_qi.spill_sort_threshold` | `superuser` | `2.5` | Sort threshold for shadow spill estimates. |
@@ -68,6 +68,7 @@ The installation also defines settings omitted from `pg_settings` and
 | `pg_qi.qualified_evidence` | `internal` | Qualified execution receipt. A fresh superuser session returns `none` before its first qualifying read. |
 | `pg_qi.select_stage_timings` | `internal` | Last opt-in SELECT stage observation in this backend. |
 | `pg_qi.select_budget_timings` | `internal` | Version 1 opt-in routing and subsequent execution durations for the same SELECT run and receipt. |
+| `pg_qi.select_execution_evidence` | `internal` | Version 2 opt-in actual-run decision and timing projection, with its own correlation identity and explicit missing evidence (superuser only). |
 | `pg_qi.qualified_plan_id` | `internal` | Backend-local counter of completed, attributable qualified plans for the protocol audit. A prepared reuse can keep this counter while reporting a new execution receipt. |
 | `pg_qi.decision_snapshot` | `internal` | Atomic V3 observation with separately versioned P0 and SELECT records. |
 | `pg_qi.plan_features`, `pg_qi.stats_confidence`, `pg_qi.profile_evidence`, `pg_qi.benefit_evidence`, `pg_qi.spill_evidence`, `pg_qi.select_evidence` | `internal` | Private supporting evidence. Correlate records by their event identity. |
@@ -114,9 +115,16 @@ completion clocks also include protocol, transport outside PostgreSQL's
 receiver and application overhead. Compare them on a paired diagnostic
 run and account for overlapping intervals before computing residual time.
 
-The [offline execution trace](execution-trace.md) exports recorded timings,
-the V1 execution receipt and the V3 shadow snapshot when their correlation
-identity is available.
+For a reviewer, `SHOW pg_qi.select_execution_evidence` provides the bounded
+version 2 projection from the actual client ExecutorRun under the same
+measurement setting. It includes a distinct backend/run key, attributed
+execution receipt, observed plan and calibration identities, checked
+monotonic boundaries and explicit missing fields. Read the record on the
+same connection immediately after the normal request, and compare the prior
+and current key. An instrumented EXPLAIN ANALYZE can change eligibility.
+The [offline execution trace](execution-trace.md) documents the actual-run
+workflow, redaction, interval semantics, diagnostic overhead experiment and
+historical V1/V3 correlation format.
 
 ## Shadow snapshots
 

@@ -375,6 +375,8 @@ for stream in streams:
 assert not any("WARNING:  pg_duckdb local stream" in line for line in lines)
 print("Nested routing audit identifies each user statement and omits provider-internal scans")
 PY
+PYTHONPATH="$site/../../..${PYTHONPATH:+:$PYTHONPATH}" python3 "$site/qualified_diagnostics.py" "$output/socket" "$output/diagnostics" \
+    --pairs "${QI_SELECT_DIAGNOSTIC_PAIRS:-1}" --noop-pairs "${QI_SELECT_DIAGNOSTIC_NOOP_PAIRS:-2}" | tee "$output/diagnostics.txt"
 # auto_explain loaded before pg_qi and logging every statement. A delegated materialisation runs DuckDB's PostgreSQL
 # scan inside pg_qi's ExecutorRun hook, before auto_explain's, so auto_explain logs that scan as a top-level
 # statement, and its ExecutorEnd reads the scan's query text.

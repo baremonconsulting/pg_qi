@@ -474,12 +474,18 @@ done:
 #else
     PlannedStmt *volatile planned_stmt = NULL;
     uint64 stage_started = 0;
+    uint64 stage_generation = 0;
+    Oid stage_role = InvalidOid;
+    Oid stage_session_role = InvalidOid;
 
     if (qi_stage_measure && parse->commandType == CMD_SELECT &&
         pg_qi_shadow_planner_depth == 0 && qi_context_carrier_allowed(query_string))
     {
-        qi_stage_reset();
+        qi_stage_clear();
         stage_started = qi_stage_clock_ns();
+        stage_generation = qi_stage_generation_id();
+        stage_role = GetUserId();
+        stage_session_role = GetSessionUserId();
     }
 
     pg_qi_shadow_planner_depth++;
@@ -496,7 +502,9 @@ done:
         pg_qi_shadow_planner_depth--;
     }
     PG_END_TRY();
-    if (stage_started != 0 && planned_stmt != NULL)
+    if (stage_started != 0 && planned_stmt != NULL && qi_stage_measure &&
+        stage_generation == qi_stage_generation_id() && stage_role == GetUserId() &&
+        stage_session_role == GetSessionUserId())
         qi_stage_note_plan((PlannedStmt *) planned_stmt, stage_started,
                            query_string == debug_query_string);
     return (PlannedStmt *) planned_stmt;

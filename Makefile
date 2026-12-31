@@ -29,7 +29,7 @@ OBJS += src/qi_classify.o src/qi_reenter.o src/qi_diag.o
 DATA += sql/pg_qi_spike_test--0.0.1.sql
 REGRESS = pg_qi_basic
 else
-OBJS += $(QI_SELECT_ROUTE_OBJS) src/qi_stage_timing.o
+OBJS += $(QI_SELECT_ROUTE_OBJS) src/qi_stage_timing.o src/qi_execution_evidence.o
 REGRESS = pg_qi_shadow
 endif
 
@@ -71,5 +71,9 @@ $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): \
     src/include/pg_qi/qi_pgss_context.h \
     src/include/pg_qi/qi_loaded_build_id.h src/include/pg_qi/qi_decision_v2.h
 src/pg_qi.o src/pg_qi.bc: src/include/pg_qi/qi_pgss_context.h
-src/qi_stage_timing.o src/qi_stage_timing.bc: src/include/pg_qi/qi_stage_timing.h src/include/pg_qi/qi_select_provider.h
+src/qi_stage_timing.o src/qi_stage_timing.bc src/qi_execution_evidence.o src/qi_execution_evidence.bc: \
+    src/include/pg_qi/qi_stage_timing.h src/include/pg_qi/qi_stage_timing_internal.h \
+    src/include/pg_qi/qi_select_provider.h src/include/pg_qi/qi_select_route.h \
+    src/include/pg_qi/qi_select_route_internal.h \
+    src/include/pg_qi/qi_benefit_model.h src/include/pg_qi/qi_decision_v2.h
 src/qi_benefit_model.o src/qi_benefit_model.bc $(QI_SELECT_ROUTE_OBJS) $(QI_SELECT_ROUTE_OBJS:.o=.bc): src/include/pg_qi/qi_benefit_model.h

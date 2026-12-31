@@ -27,6 +27,7 @@
 #include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
+#include "portability/instr_time.h"
 #include "storage/ipc.h"
 #include "storage/lwlock.h"
 #include "storage/proc.h"
@@ -149,6 +150,7 @@ static const struct config_enum_entry alternate_budget_fault_options[] = {
     {NULL, 0, false},
 };
 static bool alternate_values_enabled;
+static bool alternate_max_fingerprint;
 static bool alternate_no_result_binary;
 static bool alternate_stream_without_resume;
 static bool alternate_bad_plan;
@@ -746,7 +748,8 @@ alternate_adopt_budget(const QiSelectRequest *request, const QiSelectResources *
         nodes, node_count, alternate_missing_source_value ? &source : NULL,
         alternate_missing_source_value ? 1 : 0, 1, 1};
     candidate = (QiSelectCandidate) {
-        .request = request, .provider = &alternate_provider, .plan_token = plan, .plan_fingerprint = 1,
+        .request = request, .provider = &alternate_provider, .plan_token = plan,
+        .plan_fingerprint = alternate_max_fingerprint ? PG_UINT64_MAX : UINT64CONST(1),
         .proofs = QI_SELECT_REQUIRED_PROOFS,
         .contexts = QI_SELECT_TOP_LEVEL | QI_SELECT_NESTED | QI_SELECT_PORTAL | QI_SELECT_PARTIAL |
             QI_SELECT_SCROLL | QI_SELECT_HOLD | QI_SELECT_READ_ONLY | QI_SELECT_TRANSACTION |
@@ -1343,6 +1346,8 @@ _PG_init(void)
     DefineCustomBoolVariable("qi_select_test.alternate_provider", NULL, NULL, &alternate_provider_enabled,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.alternate_values", NULL, NULL, &alternate_values_enabled,
+                             false, PGC_SUSET, 0, NULL, NULL, NULL);
+    DefineCustomBoolVariable("qi_select_test.alternate_max_fingerprint", NULL, NULL, &alternate_max_fingerprint,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
     DefineCustomBoolVariable("qi_select_test.alternate_positioned", NULL, NULL, &alternate_positioned,
                              false, PGC_SUSET, 0, NULL, NULL, NULL);
