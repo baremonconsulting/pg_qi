@@ -280,6 +280,7 @@ src/include/pg_qi/qi_shadow_p0.h	AGPL-3.0-only	First-party core/supporting code 
 src/include/pg_qi/qi_snapshot.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_spill.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_stage_timing.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/include/pg_qi/qi_stage_timing_internal.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/include/pg_qi/qi_stats_confidence.h	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/pg_qi.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_benefit.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -293,6 +294,7 @@ src/qi_decision_v2.c	AGPL-3.0-only	First-party core/supporting code or configura
 src/qi_delegation.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_detector.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_diag.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+src/qi_execution_evidence.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_explain_guard.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_lifecycle.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 src/qi_pgss_context.c	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -392,6 +394,7 @@ tests/phase7/select_carrier/pg_qi_select_site_lab.c	AGPL-3.0-only	First-party co
 tests/phase7/select_carrier/protocol.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_budget.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_capabilities.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tests/phase7/select_carrier/qualified_diagnostics.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_feedback.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tests/phase7/select_carrier/qualified_instance_exit.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
@@ -500,6 +503,8 @@ tools/phase7/select_site/check-seal.sh	AGPL-3.0-only	First-party core/supporting
 tools/phase7/select_site/check-server-log.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/comparison-heap-proof.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/comparison-heap.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/diagnostics.sh	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
+tools/phase7/select_site/diagnostics_experiment.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/distributions/README.md	Existing Apache-2.0 grant for Baremon-owned material; original terms	Data, fixtures or documentation; original terms preserved
 tools/phase7/select_site/distributions/fixtures.py	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected
 tools/phase7/select_site/distributions/fixtures.sql	AGPL-3.0-only	First-party core/supporting code or configuration; existing third-party grants unaffected

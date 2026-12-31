@@ -8,6 +8,7 @@
 #include "miscadmin.h"
 #include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_select_route_receipt_internal.h"
+#include "pg_qi/qi_stage_timing.h"
 #include "utils/guc.h"
 
 /* The version of the receipt's fields and reason codes. */
@@ -144,6 +145,8 @@ qi_select_report(const QiSelectExecution *execution)
              execution->delivery == QI_SELECT_STREAMING ? "streaming" : "materialized",
              execution->proposals, invocation, protocol, provider, execution->plan_fingerprint,
              profile != NULL && strcspn(profile, ";\r\n") == strlen(profile) ? profile : "none");
+    if (qi_stage_current != NULL)
+        qi_stage_receipt(execution, qi_select_route_sequence, invocation, protocol);
     if (!execution->workload_measured)
         return;
     strlcat(qi_select_route_receipt, ";workload=", sizeof(qi_select_route_receipt));
