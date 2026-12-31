@@ -408,11 +408,15 @@ def check_smoke(visits, calibration):
         if not all(verify(backend) for backend in visit["backend_observations"]):
             raise ValueError(f"smoke did not establish the actual {mode} baseline or loaded configuration")
     for mode, rows in results.items():
-        checks = [report.check_receipt(mode, 1, row, report.receipt_fields(row.get("receipt", "")), calibration)
-                  for row in rows]
-        if any(invalid for _, invalid in checks):
-            raise ValueError(f"unexpected engine or missing attestation in {mode}")
-        selections[mode] = sum(delegated for delegated, _ in checks)
+        sequences = {}
+        selections[mode] = 0
+        for row in rows:
+            fields = report.receipt_fields(row.get("receipt", ""))
+            report.check_receipt_sequence(row, fields, sequences, f"smoke/{mode}/{row['index']}")
+            delegated, invalid = report.check_receipt(mode, 1, row, fields, calibration, strict=True)
+            if invalid:
+                raise ValueError(f"unexpected engine or missing attestation in {mode}")
+            selections[mode] += delegated
     if selections["qualified"] == 0:
         raise ValueError("smoke requires a witnessed DuckDB execution")
     return selections
@@ -491,7 +495,7 @@ def replay(pilot, build, site, output, smoke, resume, stages, cells=None, attemp
             os.fsync(stream.fileno())
             visits.append(evidence)
     if cells:
-        result = report.focused(corpus, visits, cells, identity)
+        result = report.focused(corpus, visits, cells, identity, json.loads((output / "calibration.json").read_text()))
         if stages:
             result["phase_comparison"] = stage_comparison(visits)
         contract.write_json(output / "focused.json", result)

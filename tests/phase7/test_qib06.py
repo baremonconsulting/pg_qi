@@ -321,5 +321,209 @@ class FocusedOverheadTest(unittest.TestCase):
         self.assertEqual(run.run_purpose(True, False, None), "smoke")
 
 
+class ReceiptGateTest(unittest.TestCase):
+    """The current sealed matrix must prove the native/provider receipt contract."""
+
+    def setUp(self):
+        self.corpus = fixture()
+        self.visits = timed(observations(self.corpus), self.latency)
+        seal = "a" * 64
+        sample = "b" * 64
+        windows = {}
+        for form in ("literal", "bind"):
+            name = f"{report.group_name(form, 'fresh', 1)}-{sample[:16]}"
+            windows[name] = {"form": form, "instance": "fresh", "sessions": 1,
+                             "lower": [1, 0], "upper": [1, 0]}
+        self.calibration = {"schema": report.PROFILE_SCHEMA, "sample_sha256": sample,
+                            "data_seal_sha256": seal, "axes": ["concurrent_queries", "spill_bytes"],
+                            "windows": windows}
+        stock = dict.fromkeys(contract.BASELINE_SETTINGS)
+        stock.update(dict.fromkeys(contract.BASELINE_SETTINGS[:3], ""))
+        for visit in self.visits:
+            mode = visit["mode"]
+            settings = stock if mode == "postgresql" else {
+                **stock, "shared_preload_libraries": "pg_duckdb,/site,pg_qi",
+                "pg_qi.enabled": "on", "pg_qi.routing_mode": mode,
+                "duckdb.force_execution": "off", "qi_select_test.data_seal": seal,
+            }
+            visit["memory_peak_bytes"] = 1024
+            visit["backend_observations"] = [
+                {"pid": 100 + worker, "cpu_affinity": [0, 1, 2, 3], "settings": settings,
+                 "mapped_extension_libraries": [] if mode == "postgresql" else ["pg_qi.so"],
+                 "maps_status": "read", "rss_hwm_kib": 1024, "wchar": 0}
+                for worker in range(visit["clients"])
+            ]
+            for row in visit["requests"]:
+                row.update(row_count=1, rows_sha256="c" * 64, types=[23], transaction="I")
+                if mode == "postgresql":
+                    continue
+                if mode in ("off", "shadow"):
+                    row["receipt"] = "none"
+                elif visit["clients"] == 1 and visit["cache"] == "warm" and row["kind"] in contract.ANALYTIC:
+                    form = row["kind"].split("_", 1)[1]
+                    name = f"{report.group_name(form, 'fresh', 1)}-{sample[:16]}"
+                    row["receipt"] = (f"sequence={row['index'] + 1};engine=duckdb;eligible=pass;safe=pass;"
+                                      f"beneficial=pass;provider_scans=1;reason=selected;delivery=materialized;"
+                                      f"proposals=1;invocation={'simple' if form == 'literal' else 'custom_bind'};"
+                                      f"protocol=text;provider=pg_duckdb;plan=1;profile={name};workload=1,0")
+                else:
+                    row["receipt"] = "not_observed;reason=uncalibrated;engine=postgresql"
+        cancellation = dict(status="PASS", delegated_scan=True, sent=True, session_recovered=True,
+                            sqlstate="57014", elapsed_ms=1.0)
+        selected = {"engine": "duckdb", "provider_scans": "1"}
+        self.controls = {"cancellations": [cancellation] * 12,
+                         "stop": dict(status="PASS", elapsed_seconds=1.0, stack_identity_matches=True,
+                                      awaiting_bind=True, portal_closed=True, portal_receipt=selected,
+                                      native_restore={"engine": "postgresql"}, restored=selected,
+                                      data_seal=dict.fromkeys(("initial", "stopped", "restored"), seal))}
+
+    @staticmethod
+    def latency(visit, row):
+        if row["kind"] not in contract.ANALYTIC:
+            return 100_000
+        if visit["mode"] == "qualified" and visit["clients"] == 1 and visit["cache"] == "warm":
+            return 500_000
+        return 1_000_000
+
+    def sealed_result(self, schema=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            contract.write_json(root / "corpus.json", self.corpus)
+            contract.write_json(root / "calibration.json", self.calibration)
+            manifest = {"schema": contract.RUN_SCHEMA if schema is None else schema,
+                        "purpose": "confirmation", "host": {"cpu_affinity": [0, 1, 2, 3]},
+                        "corpus": contract.file_sha256(root / "corpus.json"),
+                        "calibration": contract.file_sha256(root / "calibration.json")}
+            contract.write_json(root / "manifest.json", manifest)
+            identity = contract.object_sha256(manifest)
+            with (root / "visits.jsonl").open("w") as stream:
+                for visit in self.visits:
+                    stream.write(json.dumps({**visit, "run": identity}) + "\n")
+            contract.write_json(root / "controls.json", self.controls)
+            files = ("manifest.json", "corpus.json", "calibration.json", "visits.jsonl", "controls.json")
+            contract.write_json(root / "seal.json", contract.seal(root, files))
+            return report.sealed_report(root, contract.file_sha256(root / "seal.json"))
+
+    def row(self, mode, kind):
+        visit = next(v for v in self.visits if v["mode"] == mode and v["cache"] == "cool")
+        return next(r for r in visit["requests"] if r["kind"] == kind)
+
+    def native_receipt(self, sequence, scans=0, reason="capacity"):
+        profile = next(name for name, window in self.calibration["windows"].items() if window["form"] == "bind")
+        return (f"sequence={sequence};engine=postgresql;eligible=pass;safe=pass;beneficial=pass;"
+                f"provider_scans={scans};reason={reason};delivery=native;proposals=1;invocation=custom_bind;"
+                f"protocol=text;provider=pg_duckdb;plan=1;profile={profile};workload=1,0")
+
+    def test_complete_sealed_report_rejects_invalid_native_scan_receipts(self):
+        self.assertEqual(self.sealed_result()["status"], "PASS")
+        cases = (("postgresql", "object", 1, "resource_completion"),
+                 ("off", "object", 1, "resource_completion"),
+                 ("shadow", "object", 1, "resource_completion"),
+                 ("qualified", "object", 1, "resource_completion"),
+                 ("qualified", "analytic_bind", 1, "stats_unconfident"),
+                 ("qualified", "object", None, "capacity"))
+        for mode, kind, scans, reason in cases:
+            with self.subTest(mode=mode, kind=kind, scans=scans, reason=reason):
+                row = self.row(mode, kind)
+                prior = row.get("receipt")
+                raw = self.native_receipt(row["index"] + 1, scans or 0, reason)
+                if scans is None:
+                    raw = raw.replace(";provider_scans=0", "")
+                row["receipt"] = raw
+                result = self.sealed_result()
+                if prior is None:
+                    del row["receipt"]
+                else:
+                    row["receipt"] = prior
+                self.assertEqual(result["gates"]["false_accepts"], "FAIL")
+                self.assertEqual(result["status"], "FAIL")
+
+    def test_qualified_analytic_completion_fallback_is_valid(self):
+        row = self.row("qualified", "analytic_bind")
+        row["receipt"] = self.native_receipt(row["index"] + 1, 1, "time_completion")
+        result = self.sealed_result()
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["postgresql_results_after_provider_scan"], 1)
+
+    def test_completion_fallback_requires_calibrated_provider_work(self):
+        row = self.row("qualified", "analytic_bind")
+        raw = self.native_receipt(row["index"] + 1, 1, "time_completion")
+        profile = report.receipt_fields(raw)["profile"]
+        for invalid in (raw.replace(profile, "missing-profile"), raw.replace(";workload=1,0", ""),
+                        raw.replace("workload=1,0", "workload=1,536870913"),
+                        raw.replace(";invocation=custom_bind", ""), raw.replace(";protocol=text", ""),
+                        raw.replace(";plan=1", "")):
+            with self.subTest(receipt=invalid):
+                row["receipt"] = invalid
+                self.assertEqual(self.sealed_result()["gates"]["false_accepts"], "FAIL")
+        # Even a grant within a supplied profile must satisfy the pilot's spill bound.
+        excessive = 536870913
+        self.calibration["windows"][profile]["upper"][1] = excessive
+        row["receipt"] = raw.replace("workload=1,0", f"workload=1,{excessive}")
+        result = self.sealed_result()
+        self.assertEqual(result["duckdb_maximum_declared_spill_bytes"], excessive)
+        self.assertEqual(result["gates"]["duckdb_spill_write_observation"], "FAIL")
+
+    def test_scans_require_an_attested_plan_fingerprint(self):
+        visit = next(v for v in self.visits if v["mode"] == "qualified" and v["clients"] == 1
+                     and v["cache"] == "warm")
+        row = next(r for r in visit["requests"] if r["kind"] == "analytic_bind")
+        for raw in (row["receipt"], self.native_receipt(row["index"] + 1, 1, "time_completion")):
+            with self.subTest(receipt=raw):
+                row["receipt"] = raw.replace(";plan=1;", ";plan=0;")
+                self.assertEqual(self.sealed_result()["gates"]["false_accepts"], "FAIL")
+
+    def test_native_receipt_requires_scan_and_proposal_evidence(self):
+        row = self.row("qualified", "object")
+        raw = self.native_receipt(row["index"] + 1)
+        row["receipt"] = raw
+        self.assertEqual(self.sealed_result()["status"], "PASS")
+        for invalid in (raw.replace(";proposals=1", ""),
+                        "not_observed;reason=uncalibrated;engine=postgresql;provider_scans=1"):
+            with self.subTest(receipt=invalid):
+                row["receipt"] = invalid
+                self.assertEqual(self.sealed_result()["gates"]["false_accepts"], "FAIL")
+
+    def test_smoke_checks_the_same_receipt_contract(self):
+        visits = [next(v for v in self.visits if v["mode"] == mode and v["clients"] == 1
+                       and v["cache"] == "warm") for mode in contract.MODES]
+        self.assertEqual(run.check_smoke(visits, self.calibration),
+                         {"postgresql": 0, "off": 0, "shadow": 0, "qualified": 10})
+        shadow = next(v for v in visits if v["mode"] == "shadow")
+        shadow["requests"][0]["receipt"] = self.native_receipt(1, 1, "time_completion")
+        with self.assertRaisesRegex(ValueError, "unexpected engine or missing attestation in shadow"):
+            run.check_smoke(visits, self.calibration)
+
+    def test_smoke_rejects_stale_receipt_sequence(self):
+        visits = [next(v for v in self.visits if v["mode"] == mode and v["clients"] == 1
+                       and v["cache"] == "warm") for mode in contract.MODES]
+        qualified = next(v for v in visits if v["mode"] == "qualified")
+        first, second = [r for r in qualified["requests"] if r["kind"] == "analytic_bind"][:2]
+        second["receipt"] = first["receipt"]
+        with self.assertRaisesRegex(ValueError, "stale execution receipt"):
+            run.check_smoke(visits, self.calibration)
+
+    def test_current_focused_run_checks_the_same_receipt_contract(self):
+        visits = [v for v in self.visits if v["cache"] == "cool"]
+        for ordinal, visit in enumerate(visits):
+            visit["ordinal"] = ordinal
+        self.assertTrue(report.focused(self.corpus, visits, COOL, IDENTITY, self.calibration)["valid"])
+        row = self.row("qualified", "object")
+        row["receipt"] = self.native_receipt(row["index"] + 1, 1, "time_completion")
+        result = report.focused(self.corpus, visits, COOL, IDENTITY, self.calibration)
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["unexpected_delegations"], 1)
+
+    def test_current_focused_run_rejects_stale_receipt_sequence(self):
+        visits = [v for v in self.visits if v["cache"] == "cool"]
+        for ordinal, visit in enumerate(visits):
+            visit["ordinal"] = ordinal
+        qualified = next(v for v in visits if v["mode"] == "qualified" and v["clients"] == 1)
+        first, second = [r for r in qualified["requests"] if r["kind"] == "analytic_bind"][:2]
+        first["receipt"] = second["receipt"] = self.native_receipt(first["index"] + 1, 1, "time_completion")
+        with self.assertRaisesRegex(ValueError, "stale execution receipt"):
+            report.focused(self.corpus, visits, COOL, IDENTITY, self.calibration)
+
+
 if __name__ == "__main__":
     unittest.main()
