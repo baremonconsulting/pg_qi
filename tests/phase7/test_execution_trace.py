@@ -471,6 +471,9 @@ class ActualExecutionTraceTest(unittest.TestCase):
             verify_sample(dict(row, enabled=False, pair=True), False)
         with self.assertRaises(ValueError):
             verify_sample(dict(row, enabled=False, client=dict(row["client"], first_row_ns=None)), False)
+        for update in ({"rows": -1}, {"transaction": "invalid"}, {"protocol_sha256": "invalid"}, {"rows": True}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                verify_sample(dict(row, enabled=False, result=dict(row["result"], **update)), False)
 
 
 if __name__ == "__main__":

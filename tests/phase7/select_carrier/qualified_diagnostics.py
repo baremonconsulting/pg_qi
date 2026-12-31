@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import random
+import re
 import statistics
 import struct
 import time
@@ -204,6 +205,13 @@ def verify_sample(row, qualified):
         raise ValueError("missing or unexpected qualified execution receipt")
     if row["receipt"] != (receipt_fields(row["raw_receipt"]) if qualified else {}):
         raise ValueError("receipt fields differ from the raw receipt")
+    result = row["result"]
+    if (set(result) != {"sqlstate", "transaction", "rows", "protocol_sha256"} or
+            not isinstance(result["sqlstate"], str) or not re.fullmatch(r"[0-9A-Z]{5}", result["sqlstate"]) or
+            result["transaction"] not in {"I", "T", "E"} or type(result["rows"]) is not int or result["rows"] < 0 or
+            not isinstance(result["protocol_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", result["protocol_sha256"]) or
+            (result["sqlstate"] == "00000" and (result["transaction"] != "I" or result["rows"] != 1))):
+        raise ValueError("invalid diagnostic result metadata")
     client = row["client"]
     if set(client) != {"scheduled_ns", "send_ns", "first_row_ns", "completion_ns"}:
         raise ValueError("invalid benchmark client clock record")
