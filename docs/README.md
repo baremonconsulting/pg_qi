@@ -70,6 +70,10 @@
 - [Integrated qualification and review (PQ-100)](qualification-results/d599f796.md)
   records the updated receipt verifier, precise recovery threshold and
   two complete QIB-06 outcomes with their measured claim limits.
+- [I/O and memory configuration study](qualification-results/io-memory-study-2026-12-31.md)
+  compares native sort spill, service and queueing latency, actual qualified
+  routing, and general provider memory and scan settings, with recommendations
+  for tuning and requalification.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for
