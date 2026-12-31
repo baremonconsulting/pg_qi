@@ -430,9 +430,17 @@ def read_execution(raw):
         if not sequence or any(v[name] == "na" for name in (*GATES, "engine", "reason", "delivery",
                                                             "provider_scans", "proposals", "invocation", "protocol")):
             raise ValueError("missing decision receipt evidence")
-        if v["reason"] == "selected" or fallback != "na":
-            if not uint(v["proposals"], 1) or any(v[gate] != "pass" for gate in GATES) or v["receipt_plan"] == "na":
-                raise ValueError("missing approved candidate evidence")
+        if uint(v["adopt_calls"]) != uint(v["proposals"]):
+            raise ValueError("provider call count differs from the fresh receipt")
+        if v["reason"] in FEEDBACK_REASONS and (v["provider_scans"] != "0" or
+                not uint(v["proposals"], 1) or v["receipt_plan"] == "na" or
+                (v["eligible"], v["safe"], v["beneficial"], v["delivery"], rerun) !=
+                ("pass", "pass", "veto", "native", "no")):
+            raise ValueError("completion feedback veto lacks a pre-scan decision")
+        if v["reason"] == "selected" or fallback != "na" or v["reason"] in FEEDBACK_REASONS:
+            if (not uint(v["adopt_calls"], 1) or v["receipt_plan"] == "na" or
+                    (v["reason"] not in FEEDBACK_REASONS and any(v[gate] != "pass" for gate in GATES))):
+                raise ValueError("missing candidate decision evidence")
             if v["receipt_plan"] != v["plan_fingerprint"]:
                 raise ValueError("candidate identity mismatch")
         if v["reason"] == "selected":
@@ -464,8 +472,10 @@ def read_execution(raw):
             raise ValueError("timestamps without a valid clock")
     elif run is None:
         raise ValueError("missing run boundary")
-    elif any(value is not None and value > run for name, value in times.items() if name in EXECUTION_OFFSETS):
-        raise ValueError("timestamp outside run boundary")
+    elif any(value is not None and value > run for name, value in times.items() if name != "planner_ns"):
+        raise ValueError("timing outside run boundary")
+    if times["materialise_ns"] is not None and (times["provider_ns"] is None or times["materialise_ns"] > times["provider_ns"]):
+        raise ValueError("materialisation outside provider duration")
     ordered = [times[name] for name in ("decision_ns", "route_end_ns", "executor_start_ns", "executor_end_ns",
                                         "restore_start_ns", "run_ns") if times[name] is not None]
     if ordered != sorted(ordered):
@@ -475,8 +485,13 @@ def read_execution(raw):
         start, end, total = (times[phase + suffix] for suffix in ("_start_ns", "_end_ns", "_total_ns"))
         if (not calls and any(value is not None for value in (start, end, total))
                 or end is not None and (start is None or end < start)
-                or total is not None and (end is None or total < end - start or total > run)):
+                or total is not None and (end is None or total < end - start or total > run or
+                                          (calls == 1 and total != end - start))):
             raise ValueError("invalid call boundaries")
+    route_end = times["route_end_ns"]
+    if route_end is not None and any(times[name] is not None and times[name] > route_end
+                                     for name in ("adopt_start_ns", "adopt_end_ns", "adopt_total_ns")):
+        raise ValueError("adoption outside the routing boundary")
     failed = times["failed_attempt_ns"]
     if failed is not None and (fallback == "na" or times["adopt_end_ns"] is None
                                or failed != times["adopt_end_ns"] - times["adopt_start_ns"]):
@@ -518,11 +533,15 @@ def build_execution_trace(document):
             issues.append("execution.incomplete_timing")
         if v["engine"] in {"unknown", "other", "na"}:
             issues.append("execution.engine_unavailable")
-        if outcome in {"selected", "fallback"} and any(v[name] == "na" for name in
+        if (outcome in {"selected", "fallback"} or v["reason"] in FEEDBACK_REASONS) and any(v[name] == "na" for name in
                 ("profile_id", "calibration_stack_id", "runtime_identity", "plan_fingerprint")):
             issues.append("execution.calibration_or_plan_unavailable")
         if outcome == "fallback" and (t["failed_attempt_ns"] is None or t["cleanup_total_ns"] is None):
             issues.append("execution.fallback_timing_unavailable")
+        for phase in ("adopt", "cleanup"):
+            if uint(v[phase + "_calls"]) and any(t[phase + suffix] is None for suffix in
+                    ("_start_ns", "_end_ns", "_total_ns")):
+                issues.append("execution." + phase + "_timing_unavailable")
         client = document.get("benchmark")
         if client is not None:
             if (not isinstance(client, dict) or set(client) != {"identity", "scheduled_ns", "send_ns", "first_row_ns", "completion_ns"}

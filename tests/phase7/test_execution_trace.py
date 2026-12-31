@@ -428,15 +428,49 @@ class ActualExecutionTraceTest(unittest.TestCase):
     def test_rejects_malformed_and_contradictory_evidence(self):
         for update in ({"decision_ns": "90"}, {"cleanup_end_ns": "20"}, {"native_rerun": "completed"},
                        {"clock": "unavailable"}, {"provider_scans": "-1"}, {"profile_id": "PRIVATE_PAYLOAD_SENTINEL"},
-                       {"receipt_plan": "2"}, {"wall_start_us": "9223372036854775808"}):
+                       {"receipt_plan": "2"}, {"wall_start_us": "9223372036854775808"},
+                       {"materialise_ns": "200"}, {"provider_ns": "200"}, {"adopt_total_ns": "36"},
+                       {"adopt_end_ns": "60", "adopt_total_ns": "50"},
+                       {"adopt_calls": "0", "adopt_start_ns": "na", "adopt_end_ns": "na", "adopt_total_ns": "na"},
+                       {"engine": "postgresql", "reason": "slow_recent", "delivery": "native", "beneficial": "pass"}):
             with self.subTest(update=update):
                 fields = dict(actual_fields(), **update)
                 trace = build_trace(actual_capture(fields))
                 self.assertIn("execution.invalid", trace["otherData"]["issues"])
                 self.assertNotIn("PRIVATE_PAYLOAD_SENTINEL", json.dumps(trace))
+        for phase in ("adopt", "cleanup"):
+            fields = actual_fields()
+            fields[phase + "_end_ns"] = fields[phase + "_total_ns"] = "na"
+            self.assertIn("execution." + phase + "_timing_unavailable", build_trace(actual_capture(fields))["otherData"]["issues"])
+        fields = dict(actual_fields(), engine="postgresql", reason="slow_recent", delivery="native", beneficial="veto",
+                      provider_scans="0", provider_ns="na", materialise_ns="na", transport_ns="na")
+        self.assertEqual(build_trace(actual_capture(fields))["otherData"]["status"], "complete")
+        fields["profile_id"] = "na"
+        self.assertIn("execution.calibration_or_plan_unavailable", build_trace(actual_capture(fields))["otherData"]["issues"])
         document = actual_capture()
         document["execution_evidence"] += ";run=10"
         self.assertIn("execution.invalid", build_trace(document)["otherData"]["issues"])
+
+
+    def test_fixture_replay_requires_actual_qualified_receipt(self):
+        from tests.phase7.select_carrier.qualified_diagnostics import verify_pair, verify_sample
+        # A missing record with normal rows is valid for a routing-off control
+        # but cannot certify a qualified fixture's expected selected lane.
+        fields = actual_fields()
+        fields.update(state="missing", receipt_sequence="0", engine="na", reason="na", delivery="na",
+                      eligible="na", safe="na", beneficial="na", provider_scans="na", receipt_plan="na",
+                      invocation="na", protocol="na")
+        row = dict(scenario="literal", pair=0, client=dict(scheduled_ns=0, send_ns=1, first_row_ns=2, completion_ns=1000),
+                   result=dict(sqlstate="00000", transaction="I", rows=1, protocol_sha256="0" * 64),
+                   raw_receipt=None, receipt={}, record_fetch_ns=100, plain_show_ns=100, fetch_order="record_first")
+        off = dict(row, enabled=False, raw="none")
+        on = dict(row, enabled=True, raw=actual_capture(fields)["execution_evidence"])
+        with self.assertRaises(ValueError):
+            verify_pair(off, on)
+        with self.assertRaises(ValueError):
+            verify_sample(dict(row, enabled=False, pair=True), False)
+        with self.assertRaises(ValueError):
+            verify_sample(dict(row, enabled=False, client=dict(row["client"], first_row_ns=None)), False)
 
 
 if __name__ == "__main__":

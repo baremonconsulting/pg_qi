@@ -66,13 +66,16 @@ CI_MEASUREMENT_FILES = ("qualification-phases.tsv", "revisions.txt", "build_ids.
 CI_DIFFERENTIAL_FILES = ("exit.txt", "inputs.log", "binaries.sha256", "postmaster.log", "cleanup.log",
                          "seal-ready.txt", "corpus.json", "cases.jsonl", "report.json")
 CI_GATES = ("functional", "measured", "differential")
+CI_DIAGNOSTIC_FILES = ("plan.json", "summary.json", "samples.jsonl")
+
+
+def archive_has_source(path, relative):
+    with tarfile.open(path, "r:gz") as archive:
+        return any(member.name == relative or member.name.endswith("/" + relative) for member in archive)
 
 
 def archive_needs_measurement_seal(path):
-    with tarfile.open(path, "r:gz") as archive:
-        return any(member.name == "tools/phase7/select_site/site_measurement_seal.h" or
-                   member.name.endswith("/tools/phase7/select_site/site_measurement_seal.h")
-                   for member in archive)
+    return archive_has_source(path, "tools/phase7/select_site/site_measurement_seal.h")
 
 
 def archive_reservation_sources(path):
@@ -404,6 +407,9 @@ def collect(args):
     for suite in ("carrier", "provider", "qualified"):
         retain(qualification / suite, suite, ("suite.status", "exit.txt"))
     retain(qualification / "qualified", "qualified", ("budget-evidence.json", "binaries.sha256"))
+    diagnostics = qualification / "qualified/diagnostics"
+    examples = sorted(path.name for pattern in ("*-capture.json", "*-trace.json") for path in diagnostics.glob(pattern))
+    retain(diagnostics, "qualified/diagnostics", (*CI_DIAGNOSTIC_FILES, *examples))
     pgss = qualification / "pgss"
     if pgss.is_dir():
         paths = {path for pattern in ("**/*.json", "**/binaries.sha256",
@@ -567,6 +573,11 @@ def check_ci(args):
             not (directory / "pgss/result.txt").read_text().startswith("PGSS fixture PASS ")):
         raise ValueError("functional qualification failed or its source and evidence differ")
     result = {"gate": args.gate, "status": "PASS", "revision": args.revision, "origin": args.origin}
+    if archive_has_source(args.archive, "tests/phase7/select_carrier/qualified_diagnostics.py"):
+        from tests.phase7.select_carrier.qualified_diagnostics import SCENARIOS, verify_fixture
+        diagnostic_examples = (f"{case}-{kind}.json" for case in SCENARIOS for kind in ("capture", "trace"))
+        require_files(record, (f"qualified/diagnostics/{name}" for name in (*CI_DIAGNOSTIC_FILES, *diagnostic_examples)))
+        result["diagnostics"] = verify_fixture(directory / "qualified/diagnostics")
     if args.gate == "functional":
         return result
     if states["qualification"] != "PASS" or states["measurement"] != "PASS":

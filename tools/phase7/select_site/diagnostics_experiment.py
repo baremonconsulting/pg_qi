@@ -13,7 +13,7 @@ from sample import AMOUNT, SETTINGS, subject
 from session_load import await_sessions
 from tests.phase7.select_carrier.protocol import checked, connect, message, one_value, query, send, sql
 from tests.phase7.select_carrier.qualified_diagnostics import (
-    capture, exchange, raw_record, receipt_parity, assert_projection, summarise,
+    capture, exchange, raw_record, receipt_parity, assert_projection, summarise, timed_fetch, verify_sample,
 )
 from tools.phase7.qib06.report import receipt_fields
 
@@ -54,15 +54,10 @@ def read(output, calibration, heap, form, mode, enabled, pair, origin):
         query(wire, "SET pg_qi.measure_select_stages=" + ("on" if enabled else "off"))
         assert raw_record(wire) == "none"
         client, result = exchange(wire, payload, origin, time.monotonic_ns())
-        start = time.monotonic_ns()
-        raw = raw_record(wire)
-        fetch = time.monotonic_ns() - start
-        start = time.monotonic_ns()
-        one_value(wire, "SHOW server_version_num")
-        plain = time.monotonic_ns() - start
+        raw, fetch, plain, fetch_order = timed_fetch(wire, pair)
         receipt = one_value(wire, "SHOW pg_qi.qualified_evidence").decode() if mode == "qualified" else None
         return {"scenario": mode + "/" + form, "enabled": enabled, "pair": pair, "client": client,
-                "result": result, "record_fetch_ns": fetch, "plain_show_ns": plain, "raw": raw,
+                "result": result, "record_fetch_ns": fetch, "plain_show_ns": plain, "fetch_order": fetch_order, "raw": raw,
                 "raw_receipt": receipt, "receipt": receipt_fields(receipt) if receipt is not None else {},
                 "seal": one_value(wire, "SHOW qi_select_test.data_seal").decode(),
                 "capacity": one_value(wire, "SHOW qi_select_test.capacity").decode(), "affinity": list(affinity)}
@@ -70,6 +65,10 @@ def read(output, calibration, heap, form, mode, enabled, pair, origin):
 
 def check_pair(pair, calibration):
     off, on = pair[False], pair[True]
+    assert off["scenario"] == on["scenario"] and off["pair"] == on["pair"]
+    qualified = on["scenario"].startswith("qualified/")
+    for row in (off, on):
+        verify_sample(row, qualified)
     assert off["result"] == on["result"] and on["result"]["sqlstate"] == "00000", pair
     assert off["raw"] == "none" and on["raw"] != "none", pair
     for row in (off, on):
@@ -77,12 +76,18 @@ def check_pair(pair, calibration):
     value, document, trace = capture(on["raw"], benchmark=on["client"])
     assert value["clock"] == "monotonic" and int(value["run_ns"]) <= on["client"]["completion_ns"], on
     assert value["first_row_ns"] != "na", on
-    if on["raw_receipt"] is not None:
+    if qualified:
         assert receipt_parity(off["raw_receipt"]) == receipt_parity(on["raw_receipt"]), pair
         assert_projection(value, on["raw_receipt"])
         assert (value["engine"], value["reason"], value["provider_scans"]) == ("duckdb", "selected", "1"), pair
-        axes = on["receipt"]["workload"].split(",")
-        assert int(axes[8]) >= 900000 and axes[9] == "1", on
+        form = on["scenario"].split("/", 1)[1]
+        for row in (off, on):
+            receipt = row["receipt"]
+            window = calibration["windows"][receipt["profile"]]
+            assert (window["form"], window["instance"], window["sessions"]) == (form, "fresh", 1), row
+            axes = [int(axis) for axis in receipt["workload"].split(",")]
+            assert axes[8] >= 900000 and axes[9] == 1, row
+            assert all(lower <= value <= upper for lower, value, upper in zip(window["lower"], axes, window["upper"], strict=True)), row
         assert trace["otherData"]["status"] == "complete", trace["otherData"]
     else:
         assert value["state"] == "missing" and value["receipt_sequence"] == "0", on

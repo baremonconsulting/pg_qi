@@ -22,6 +22,10 @@ SHOW = "SHOW pg_qi.select_execution_evidence"
 CAPACITY = ("SELECT count(DISTINCT a), count(DISTINCT b), count(DISTINCT c), count(DISTINCT d)"
             " FROM cap_capacity_input")
 SEED = 10820261231
+EXPECTED = {"literal": ("duckdb", "selected", "1"), "bind": ("duckdb", "selected", "1"),
+            "refusal": ("postgresql", "calibration", "0"), "time_fallback": ("postgresql", "time_completion", "1"),
+            "resource_fallback": ("postgresql", "resource_completion", "1")}
+SCENARIOS = ("noop", "native", *EXPECTED)
 
 
 def raw_record(wire):
@@ -38,6 +42,20 @@ def capture(raw, previous=None, benchmark=None):
     trace = build_trace(document)
     assert "execution.invalid" not in trace["otherData"]["issues"], raw
     return values, document, trace
+
+
+def timed_fetch(wire, pair):
+    # Both are SHOW operations; neither starts another executor run. Balance
+    # their order independently of the subject's diagnostic on/off pair.
+    requests = [("record", SHOW), ("plain", "SHOW server_version_num")]
+    if pair % 2:
+        requests.reverse()
+    results = {}
+    for name, statement in requests:
+        start = time.monotonic_ns()
+        value = one_value(wire, statement).decode()
+        results[name] = (value, time.monotonic_ns() - start)
+    return results["record"][0], results["record"][1], results["plain"][1], requests[0][0] + "_first"
 
 
 def configure(wire, mode, enabled):
@@ -169,32 +187,51 @@ def fixture_read(socket, scenario, enabled, pair, origin):
             else "SELECT count(*) FROM cap_left WHERE k >= 2" if scenario == "literal" else "SELECT count(*) FROM cap_left")
         assert raw_record(wire) == "none"
         client, result = exchange(wire, request, origin, time.monotonic_ns())
-        start = time.monotonic_ns()
-        raw = raw_record(wire)
-        fetch = time.monotonic_ns() - start
-        start = time.monotonic_ns()
-        one_value(wire, "SHOW server_version_num")
-        plain = time.monotonic_ns() - start
+        raw, fetch, plain, fetch_order = timed_fetch(wire, pair)
         receipt = one_value(wire, "SHOW pg_qi.qualified_evidence").decode() if mode == "qualified" else None
         row = {"scenario": scenario, "enabled": enabled, "pair": pair, "client": client, "result": result,
-               "raw": raw, "record_fetch_ns": fetch, "plain_show_ns": plain,
+               "raw": raw, "record_fetch_ns": fetch, "plain_show_ns": plain, "fetch_order": fetch_order,
                "receipt": receipt_fields(receipt) if receipt is not None else {}, "raw_receipt": receipt}
         return row
 
 
+def verify_sample(row, qualified):
+    if type(row["pair"]) is not int or type(row["enabled"]) is not bool:
+        raise ValueError("invalid diagnostic pair identity")
+    if row["fetch_order"] != ("plain_first" if row["pair"] % 2 else "record_first"):
+        raise ValueError("unexpected evidence fetch order")
+    if qualified != (row["raw_receipt"] is not None):
+        raise ValueError("missing or unexpected qualified execution receipt")
+    if row["receipt"] != (receipt_fields(row["raw_receipt"]) if qualified else {}):
+        raise ValueError("receipt fields differ from the raw receipt")
+    client = row["client"]
+    if set(client) != {"scheduled_ns", "send_ns", "first_row_ns", "completion_ns"}:
+        raise ValueError("invalid benchmark client clock record")
+    scheduled, sent, first, complete = (client[name] for name in ("scheduled_ns", "send_ns", "first_row_ns", "completion_ns"))
+    if (any(type(value) is not int or value < 0 for value in (scheduled, sent, complete,
+             row["record_fetch_ns"], row["plain_show_ns"])) or scheduled > sent or sent + complete >= 2**63 or
+            (first is not None and (type(first) is not int or not 0 <= first <= complete)) or
+            (row["result"]["sqlstate"] == "00000" and row["result"]["rows"] > 0 and first is None)):
+        raise ValueError("invalid benchmark client interval")
+
+
 def verify_pair(off, on):
+    if not __debug__:
+        raise ValueError("diagnostic test assertions must be enabled")
+    assert off["scenario"] == on["scenario"] and off["pair"] == on["pair"] and not off["enabled"] and on["enabled"]
+    qualified = on["scenario"] in EXPECTED
+    for row in (off, on):
+        verify_sample(row, qualified)
     assert off["result"] == on["result"] and on["result"]["sqlstate"] == "00000", (off, on)
     assert off["raw"] == "none", off
     values, document, trace = capture(on["raw"], benchmark=on["client"])
     assert int(values["run_ns"]) <= on["client"]["completion_ns"], on
     assert values["clock"] == "monotonic" and values["native_plan"] == "redacted"
     assert values["first_row_ns"] != "na" and values["sqlstate"] == "00000"
-    if on["raw_receipt"] is not None:
+    if qualified:
         assert receipt_parity(off["raw_receipt"]) == receipt_parity(on["raw_receipt"]), (off, on)
         assert_projection(values, on["raw_receipt"])
-        expected = {"literal": "selected", "bind": "selected", "refusal": "calibration",
-                    "time_fallback": "time_completion", "resource_fallback": "resource_completion"}[on["scenario"]]
-        assert values["reason"] == expected, on
+        assert tuple(values[name] for name in ("engine", "reason", "provider_scans")) == EXPECTED[on["scenario"]], on
         assert trace["otherData"]["status"] == "complete", trace["otherData"]
     else:
         assert values["state"] == "missing" and values["provider_scans"] == "na" and values["receipt_sequence"] == "0"
@@ -207,7 +244,7 @@ def fixture_benchmark(socket, output, pairs, noop_pairs):
     rows = []
     examples = set()
     with (output / "samples.jsonl").open("x") as stream:
-        for scenario in ("noop", "native", "literal", "bind", "refusal", "time_fallback", "resource_fallback"):
+        for scenario in SCENARIOS:
             count = noop_pairs if scenario == "noop" else pairs
             orders = [[False, True] if i % 2 == 0 else [True, False] for i in range(count)]
             rng.shuffle(orders)
@@ -302,11 +339,80 @@ def lifetime(socket):
         v, _, _ = capture(raw_record(wire))
         assert v["state"] == "continuation" and v["planner_ns"] == "na" and v["receipt_sequence"] == "0", v
         query(wire, "ROLLBACK")
+        # A portal created and run by nested code may publish its first V1
+        # receipt on a later client FETCH. That publication is not a new vote.
+        query(wire, "BEGIN READ ONLY")
+        query(wire, "DO $$ DECLARE r int; c refcursor := 'diagnostic_nested'; BEGIN "
+                    "OPEN c NO SCROLL FOR SELECT k FROM cap_left WHERE k <= 2; FETCH c INTO r; END $$")
+        before = one_value(wire, "SHOW pg_qi.qualified_evidence")
+        assert len(data_rows(query(wire, "FETCH ALL FROM diagnostic_nested"))) == 1
+        after = one_value(wire, "SHOW pg_qi.qualified_evidence")
+        v, _, _ = capture(raw_record(wire))
+        assert after != before and after.startswith(b"sequence="), (before, after)
+        legacy = receipt_fields(one_value(wire, "SHOW pg_qi.select_stage_timings").decode())
+        assert v["state"] == "continuation" and v["receipt_sequence"] == "0" and v["planner_ns"] == "na", v
+        assert legacy["receipt_sequence"] == receipt_fields(after.decode())["sequence"], legacy
+        query(wire, "ROLLBACK")
+        # The alternative provider is a lab fixture whose legal fingerprint
+        # can span the complete uint64 domain. Its custom engine stays redacted.
+        query(wire, "SET qi_select_test.hide_duckdb_registration=on")
+        query(wire, "SET qi_select_test.alternate_provider=on")
+        query(wire, "SET qi_select_test.alternate_values=on")
+        query(wire, "SET qi_select_test.alternate_max_fingerprint=on")
+        assert one_value(wire, "SELECT 7") == b"7"
+        v, _, trace = capture(raw_record(wire))
+        underlying = receipt_fields(one_value(wire, "SHOW pg_qi.qualified_evidence").decode())
+        assert underlying["reason"] == "selected" and underlying["plan"] == str(2**64 - 1), underlying
+        assert v["receipt_plan"] == v["plan_fingerprint"] == underlying["plan"], v
+        assert v["engine"] == "other" and "execution.engine_unavailable" in trace["otherData"]["issues"]
         query(wire, "DISCARD ALL")
         assert raw_record(wire) == "none"
     return {"freshness": "PASS", "error": "PASS", "role_reset": "PASS", "generic_reverse_bind": "PASS",
             "partial_continuation": "PASS", "nested_first_reader": "PASS", "native_failure_reason": "PASS",
-            "toggle_and_discard": "PASS", "explain_only": "PASS"}
+            "nested_created_first_receipt": "PASS", "uint64_max_fingerprint": "PASS", "toggle_and_discard": "PASS", "explain_only": "PASS"}
+
+
+def verify_fixture(directory):
+    """Replay the current fixture evidence gate from its raw synthetic samples."""
+    if not __debug__:
+        raise ValueError("diagnostic replay assertions must be enabled")
+    plan = json.loads((directory / "plan.json").read_text())
+    report = json.loads((directory / "summary.json").read_text())
+    if (plan["schema_version"] != 1 or plan["seed"] != SEED or plan["scenarios"] != list(SCENARIOS) or report["schema_version"] != 1 or report["seed"] != SEED or
+            type(plan["pairs"]) is not int or type(plan["noop_pairs"]) is not int or
+            not 1 <= plan["pairs"] <= 100 or not 1 <= plan["noop_pairs"] <= 1000 or
+            plan["pairs"] != report["planned_pairs"] or plan["noop_pairs"] != report["planned_noop_pairs"]):
+        raise ValueError("diagnostic fixture plan differs from its summary")
+    rows = [json.loads(line) for line in (directory / "samples.jsonl").read_text().splitlines()]
+    grouped = {}
+    for row in rows:
+        key = (row["scenario"], row["pair"], row["enabled"])
+        if key in grouped or type(row["enabled"]) is not bool or type(row["pair"]) is not int:
+            raise ValueError("duplicate or invalid diagnostic sample")
+        grouped[key] = row
+    expected = {(scenario, pair, enabled) for scenario in SCENARIOS
+                for pair in range(plan["noop_pairs"] if scenario == "noop" else plan["pairs"])
+                for enabled in (False, True)}
+    order = []
+    rng = random.Random(SEED)
+    for scenario in SCENARIOS:
+        count = plan["noop_pairs"] if scenario == "noop" else plan["pairs"]
+        orders = [[False, True] if i % 2 == 0 else [True, False] for i in range(count)]
+        rng.shuffle(orders)
+        order.extend((scenario, pair, enabled) for pair, lanes in enumerate(orders) for enabled in lanes)
+    if (set(grouped) != expected or list(grouped) != order or report["cells"] != summarise(rows)):
+        raise ValueError("diagnostic sample coverage, order or distributions differ")
+    for scenario, pair, enabled in sorted(expected):
+        if enabled:
+            document, trace = verify_pair(grouped[scenario, pair, False], grouped[scenario, pair, True])
+            if pair == 0 and (document != json.loads((directory / f"{scenario}-capture.json").read_text()) or
+                    trace != json.loads((directory / f"{scenario}-trace.json").read_text())):
+                raise ValueError("diagnostic example differs from its raw sample")
+    controls = {"freshness", "error", "role_reset", "generic_reverse_bind", "partial_continuation", "nested_first_reader",
+                "native_failure_reason", "nested_created_first_receipt", "uint64_max_fingerprint", "toggle_and_discard", "explain_only"}
+    if report["lifetime"] != dict.fromkeys(controls, "PASS"):
+        raise ValueError("diagnostic lifetime controls failed or are missing")
+    return {"samples": len(rows), "scenarios": list(SCENARIOS), "lifetime": report["lifetime"]}
 
 
 def main():
@@ -320,7 +426,7 @@ def main():
     args.output.mkdir(mode=0o700)
     (args.output / "plan.json").write_text(json.dumps({"schema_version": 1, "seed": SEED,
         "pairs": args.pairs, "noop_pairs": args.noop_pairs,
-        "scenarios": ["noop", "native", "literal", "bind", "refusal", "time_fallback", "resource_fallback"]}, indent=2) + "\n")
+        "scenarios": list(SCENARIOS)}, indent=2) + "\n")
     report = {"schema_version": 1, "seed": SEED, "planned_pairs": args.pairs, "planned_noop_pairs": args.noop_pairs,
               "fixture": "controlled qualified provider lab; diagnostic samples are excluded from qualification",
               "cells": fixture_benchmark(args.socket, args.output, args.pairs, args.noop_pairs),

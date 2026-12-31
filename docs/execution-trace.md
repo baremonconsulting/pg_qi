@@ -68,7 +68,8 @@ arithmetic overflow invalidates the run's timing projection. The collector
 keeps one backend-local record, one active run slot, and at most 64 outstanding
 planner samples and 64 bound executor samples. Optional allocation failure
 drops the sample. Role/reset/toggle boundaries invalidate old results, and
-read access is restricted to the generating principal and session superuser.
+read access requires superuser privileges and the same generating effective
+and session identities.
 The raw record is at most 3,071 bytes. Use local authorised evidence for
 investigations involving opaque query, plan or calibration fingerprints.
 
@@ -121,14 +122,16 @@ metadata and hashes, SQLSTATE, transaction status, gate/engine/reason,
 provider scan count, plan and profile, and categorical workload evidence.
 The bounded recorder and exporter also exercise errors, role/reset/toggle,
 reverse-order Bind, continuation, nested-first portal use and stale evidence.
-The suite records actual captures under its `diagnostics/` directory; injected
-completion refusals belong to the controlled fixture.
+The suite records actual captures under its `diagnostics/` directory. CI
+retains and checksum-verifies the synthetic fixture samples, captures and
+traces and replays the fixture gate from the raw records. Injected completion
+refusals belong to the controlled fixture.
 
 The following fields are from a single actual run of each controlled fixture
 scenario during development of this projection. Identifiers are omitted in
 this public summary. The full local record and its redacted trace are produced
-by the test. All times are nanoseconds, and these individual observations
-illustrate the format, not a latency distribution.
+by the test. All times are nanoseconds. These individual observations
+illustrate the format; the separate benchmark supplies latency distributions.
 
 | Actual engine | Receipt reason | Provider scans | `run_ns` | `first_row_ns` | `failed_attempt_ns` | Native rerun |
 |---|---|---:|---:|---:|---:|---|
@@ -152,7 +155,7 @@ fresh backends under the warm-cache, one-session reference profile. It
 retains raw samples, actual local captures and redacted traces, and empirical
 per-cell distributions. Native queries and a cheap no-op SELECT have
 separate cells; the reviewer-record fetch and plain SHOW round trips are
-measured separately from the subject. Counts, missing records, errors,
+measured separately from the subject with balanced fetch order. Counts, missing records, errors,
 refusals and fallback outcomes are kept. First-row and completion latency
 and paired differences are reported from the comparable raw samples; p95
 and p99 are descriptive nearest-rank quantiles, whose resolution depends
