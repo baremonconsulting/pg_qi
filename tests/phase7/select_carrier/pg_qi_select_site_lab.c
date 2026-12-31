@@ -27,6 +27,7 @@
 #include "pg_qi/qi_select_route_budget_internal.h"
 #include "pg_qi/qi_stats_confidence.h"
 #include "port/atomics.h"
+#include "portability/instr_time.h"
 #include "storage/ipc.h"
 #include "storage/lwlock.h"
 #include "storage/proc.h"
