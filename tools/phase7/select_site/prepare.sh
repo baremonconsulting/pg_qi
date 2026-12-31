@@ -38,6 +38,16 @@ chmod 700 "$dir"
 printf 'Measurement evidence %s\n' "$dir" >&2
 data_root="$dir/bench"
 cp "$template"/{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,site_measurement_seal.h,seal_binding.py,comparison-heap-proof.sql,seal-catalog.sql,seal-identity.sql,wait-seal.sh,check-server-log.sh,stop-sealed.sh,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,run-all.sh,check-lifecycle.sh,check-instances.sh,check-replacement.sh,check-gates.sh,check-pgss.sh,check-seal.sh,fit-protocol.txt,point-reads.sh,point-reads.py,point-reads.json} "$dir/"
+# Resolve the requested profile once in the private measurement directory.
+# Its copied header remains the source of the compiled site scope.
+work_mem_kb=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$dir" python3 - "$dir" "${PGQI_SITE_WORK_MEM_KB:-}" <<'PY'
+from pathlib import Path
+import sys
+from measurement_plan import configure_site
+
+print(configure_site(Path(sys.argv[1]), sys.argv[2]))
+PY
+)
 mkdir -m 700 "$dir/socket" "$dir/include"
 cp -r "$qi/src/include/pg_qi" "$dir/include/"
 
@@ -82,6 +92,24 @@ mkdir -p "$variant/third_party"
         "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$data_root/socket" postgres \
             -c 'CREATE EXTENSION pg_stat_statements' >>"$data_root/setup.log" 2>&1
     fi
+    # Freeze effective memory/I/O settings before any timed measurement.
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$dir:$qi/tests/phase7/select_carrier" \
+        python3 - "$dir" "$data_root/socket" "$work_mem_kb" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+from measurement_plan import observe_configuration, work_mem_setting
+from protocol import connect, query
+
+directory, socket = map(Path, sys.argv[1:3])
+work_mem_kb = int(sys.argv[3])
+expected = json.loads(os.environ["PGQI_EXPECTED_PROFILE_JSON"]) if "PGQI_EXPECTED_PROFILE_JSON" in os.environ else None
+with connect(socket) as wire:
+    query(wire, "SET " + work_mem_setting(work_mem_kb))
+    configuration = observe_configuration(wire, work_mem_kb, expected)
+(directory / "profile-configuration.json").write_text(json.dumps(configuration, indent=2, sort_keys=True) + "\n")
+PY
     # Verify the logical data independently of the loader, and capture the exact
     # statistics that the subsequent phases must retain. There is one setup
     # client and no concurrent maintenance or writers.
@@ -124,6 +152,7 @@ read -r valid_from expires_at < <(python3 -c 'import time; n = int((time.time() 
 } >"$dir/build_ids.h"
 printf 'PREFIX=%q\nDATA=%q\nQI_SRC=%q\nVARIANT_PROVIDER=%q\n' \
     "$prefix" "$data_root/data" "$qi" "$variant/pg_duckdb.so" >"$dir/env.sh"
+printf 'export PGQI_MEASURED_WORK_MEM_KB=%q\n' "$work_mem_kb" >>"$dir/env.sh"
 printf 'MONITOR_TRACK=%q\nMONITOR_PLANNING=%q\nMONITOR_SUFFIX=%q\nMONITOR_OPTIONS=%q\nMONITOR_BINARY=%q\n' \
     "$monitor_track" "$monitor_planning" "$monitor_suffix" "$monitor_options" "$monitor_binary" >>"$dir/env.sh"
 {

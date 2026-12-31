@@ -37,6 +37,9 @@ assert outcome["status"] == "PASS"
 assert outcome["calibration_sha256"] == hashlib.sha256(calibration).hexdigest()
 assert outcome["confirmation_sha256"] == hashlib.sha256(confirmation).hexdigest()
 profile = json.loads(calibration)
+assert profile.get("work_mem_kb", 4096) == 4096, "distribution experiment uses the original 4 MB profile"
+if "postgres_configuration" in profile:
+    assert json.loads((root / "profile-configuration.json").read_text()) == profile["postgres_configuration"]
 assert read_binding(root)["binding_sha256"] == profile["data_seal_sha256"]
 print(json.dumps(confirm(profile, json.loads(confirmation)), indent=2))
 PY
@@ -149,6 +152,9 @@ for distribution in low skew null; do
     data="$variant/data"
     cp -a --reflink=auto "$paired" "$data"
     cp "$base/"{Makefile,qi_measured_site.c,site_affinity.h,site_scope.h,site_measurement_seal.h,seal_binding.py,seal-catalog.sql,seal-identity.sql,wait-seal.sh,check-server-log.sh,stop-sealed.sh,measurement_plan.py,margin_evidence.py,session_load.py,measure.py,fit.py,report.py,gates.py,cache-files.sql,fixture-windows.h,run.sh,check-gates.sh,point-reads.sh,point-reads.py,point-reads.json,fit-protocol.txt,build_ids.h,prepared-binaries.sha256,revisions.txt} "$variant/"
+    if [[ -f "$base/profile-configuration.json" ]]; then
+        cp "$base/profile-configuration.json" "$variant/"
+    fi
     cp -a "$base/include" "$variant/"
     printf 'Experimental distribution %s; exact binaries of the original reference attempt.\n' "$distribution" >>"$variant/revisions.txt"
     printf 'PREFIX=%q\nDATA=%q\nQI_SRC=%q\nVARIANT_PROVIDER=%q\n' \

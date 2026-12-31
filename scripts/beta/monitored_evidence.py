@@ -144,6 +144,8 @@ def replay_decision(source, site, phase, recorded_exit):
     files = ["seal-binding.json"]
     if phase == "fit":
         files += ["training-samples.json", "validation-samples.json", "fixture-windows.h"]
+        if (site / "profile-configuration.json").is_file():
+            files.append("profile-configuration.json")
         outputs = ("calibration.json", "windows.h")
     else:
         files += ["calibration.json", "confirmation-samples.json"]
@@ -266,6 +268,11 @@ def verify_points(site, spec):
                     lanes = {lane: stats(values) for lane, values in latency.items()}
                     record = {"lanes": lanes, "block_medians_us": blocks}
                     record.update({name: overhead(blocks, lanes, *pair) for name, pair in comparisons.items()})
+                    if "postgres_configuration" in report:
+                        record["plan_class"] = {"kind": "literal"} if form == "simple" else {
+                            "kind": "custom_bind", "generic_plans": 0,
+                            "custom_plans": method["blocks"] * method["reads_per_block"] * (1 + len(lanes_in_order)),
+                        }
                     runs.append(record)
                 aggregate = {name: {metric: median(run[name][metric] for run in runs)
                                     for metric in runs[0][name]} for name in comparisons}

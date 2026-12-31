@@ -15,6 +15,7 @@ from tests.phase7.select_carrier.protocol import batch, checked, connect, data_r
 
 from . import report, run
 from .report import stop_verdict
+from ..select_site.measurement_plan import calibration_configuration, calibration_work_mem, observe_configuration
 
 
 def receipt(wire):
@@ -29,11 +30,12 @@ def sqlstate(replies):
     return "00000"
 
 
-def configure(wire, mode):
-    for setting in run.SETTINGS:
+def configure(wire, mode, calibration):
+    for setting in run.session_settings(calibration):
         query(wire, "SET " + setting)
     query(wire, "SET pg_qi.routing_mode=" + mode)
     query(wire, "SET duckdb.force_execution=off")
+    return observe_configuration(wire, calibration_work_mem(calibration), calibration_configuration(calibration))
 
 
 @contextmanager
@@ -48,10 +50,10 @@ def control_client(socket):
         time.sleep(.005)
 
 
-def cancelled_read(socket, log):
+def cancelled_read(socket, log, calibration):
     statement = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(run.SMOKE_THRESHOLD)
     with control_client(socket) as (wire, target), log.open("rb") as witness:
-        configure(wire, "qualified")
+        configuration = configure(wire, "qualified", calibration)
         query(wire, "SET duckdb.log_pg_explain=on")
         query(wire, "SET log_min_messages=notice")
         prefix = f"[{target}]".encode()
@@ -84,9 +86,11 @@ def cancelled_read(socket, log):
             state = sqlstate(replies)
             elapsed = (finish - started) / 1e6
             recovered = one_value(wire, "SELECT 1") == b"1"
+            observe_configuration(wire, calibration_work_mem(calibration), configuration)
             correct = sent and elapsed >= 0 and state == "57014" and recovered
             return {"status": "PASS" if correct else "FAIL", "elapsed_ms": elapsed,
-                    "sent": sent, "sqlstate": state, "session_recovered": recovered, "delegated_scan": True}
+                    "sent": sent, "sqlstate": state, "session_recovered": recovered, "delegated_scan": True,
+                    "postgres_configuration": configuration}
 
 
 def backend_writes(pid):
@@ -94,13 +98,14 @@ def backend_writes(pid):
     return int(fields["wchar"])
 
 
-def stop_and_restore(socket, before, checksums, expected_seal=None):
+def stop_and_restore(socket, before, checksums, expected_seal, calibration):
     seals = {}
+    configurations = []
     threshold = run.SMOKE_THRESHOLD
     literal = run.ANALYTIC.format(amount=run.AMOUNT + "::numeric") + str(threshold)
     bound = run.ANALYTIC.format(amount="$2") + "$1"
     with control_client(socket) as (wire, pid):
-        configure(wire, "qualified")
+        configurations.append(configure(wire, "qualified", calibration))
         start_writes = backend_writes(pid)
         rows = data_rows(query(wire, literal))
         literal_writes = backend_writes(pid) - start_writes
@@ -110,7 +115,7 @@ def stop_and_restore(socket, before, checksums, expected_seal=None):
         if initial.get("engine") != "duckdb" or initial.get("provider_scans") != "1":
             return {"status": "NOT_RUN", "reason": "qualified control did not select DuckDB", "receipt": initial}
     with control_client(socket) as (wire, pid):
-        configure(wire, "qualified")
+        configurations.append(configure(wire, "qualified", calibration))
         query(wire, "BEGIN READ ONLY")
         parse = message(b"P", b"stop_sample\0" + bound.encode() + b"\0" + struct.pack("!HII", 2, 20, 1700))
         numeric = run.AMOUNT.encode()
@@ -139,20 +144,22 @@ def stop_and_restore(socket, before, checksums, expected_seal=None):
             seals["stopped"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
     with control_client(socket) as (wire, _):
         assert one_value(wire, "SHOW pg_qi.routing_mode") == b"off"
-        configure(wire, "qualified")
+        configurations.append(configure(wire, "qualified", calibration))
         assert one_value(wire, "SELECT 1") == b"1"
         native_restore = receipt(wire)
         assert data_rows(query(wire, literal)) == rows
         restored = receipt(wire)
         if expected_seal is not None:
             seals["restored"] = one_value(wire, "SHOW qi_select_test.data_seal").decode()
+        observe_configuration(wire, calibration_work_mem(calibration), configurations[-1])
     intact = before == run.command("sha256sum", *checksums)
     elapsed = (time.monotonic_ns() - started) / 1e9
     observation = {"elapsed_seconds": elapsed, "accepted_portal": report.one_scan(portal), "portal_closed": True,
                    "awaiting_bind": awaiting_bind, "stack_identity_matches": intact,
                    "native_restore": native_restore, "restored": restored,
                    "all_writes_during_isolated_qualified_read": {"literal": literal_writes, "bind": bind_writes},
-                   "initial_receipt": initial, "portal_receipt": portal}
+                   "initial_receipt": initial, "portal_receipt": portal,
+                   "postgres_configurations": configurations}
     if expected_seal is not None:
         observation["data_seal"] = seals
     return {"status": stop_verdict(observation, expected_seal), **observation}
@@ -196,14 +203,15 @@ def collect(pilot, prefix, site, logs):
     log = logs / f"controls-{uuid.uuid4().hex[:8]}.log"
     checksums = [bin_dir / "postgres", *(Path(lib) / component for component in ("pg_qi.so", "pg_duckdb.so", "libduckdb.so")),
                  site, site.parent / "calibration.json"]
-    expected_seal = json.loads((site.parent / "calibration.json").read_text()).get("data_seal_sha256")
+    calibration = json.loads((site.parent / "calibration.json").read_text())
+    expected_seal = calibration.get("data_seal_sha256")
     if expected_seal is not None:
         checksums.append(site.parent / "seal-binding.json")
     before = run.command("sha256sum", *checksums)
     with run.server(pilot, prefix, site, "qualified", 1, log) as (socket, _):
         run.prepare_cache(run.relation_paths(pilot), "warm")
-        stop = attempt(stop_and_restore, socket, before, checksums, expected_seal)
-        cancellations = [attempt(cancelled_read, socket, log) for _ in range(12)]
+        stop = attempt(stop_and_restore, socket, before, checksums, expected_seal, calibration)
+        cancellations = [attempt(cancelled_read, socket, log, calibration) for _ in range(12)]
     times = sorted(row["elapsed_ms"] for row in cancellations if "elapsed_ms" in row)
     p95 = times[math.ceil(.95 * len(times)) - 1] if times else None
     spill = source_spill_evidence(prefix)

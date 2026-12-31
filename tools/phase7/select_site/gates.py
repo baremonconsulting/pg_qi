@@ -11,7 +11,9 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from measurement_plan import backend_affinity, calibration_affinity
+from measurement_plan import (DEFAULT_WORK_MEM_KB, backend_affinity, calibration_affinity,
+                              calibration_configuration, calibration_work_mem, observe_configuration,
+                              with_work_mem, work_mem_setting)
 from protocol import batch, checked, connect, data_rows, message, one_value, query, send, sql
 from session_load import Background, await_sessions
 
@@ -48,7 +50,11 @@ BOUND = (b"\0bench\0" + struct.pack("!HHHHIqI", 2, 1, 0, 2, 8, 580001, len(AMOUN
 directory = Path(sys.argv[1])
 data = Path(os.environ["PGQI_BENCH_DATA"])
 page_buffer = bytearray(4 * 1024 * 1024)
-cpu_affinity = calibration_affinity(json.loads((directory / "calibration.json").read_text()))
+calibration = json.loads((directory / "calibration.json").read_text())
+cpu_affinity = calibration_affinity(calibration)
+work_mem_kb = calibration_work_mem(calibration)
+configuration = calibration_configuration(calibration)
+SETTINGS = with_work_mem(SETTINGS, work_mem_kb)
 if cpu_affinity is None:
     raise ValueError("live gates need the calibration's backend CPU affinity")
 cpu_count = len(cpu_affinity)
@@ -67,6 +73,7 @@ def prepare(wire, routing):
         raise ValueError(f"backend affinity {observed_affinity} differs from calibration {cpu_affinity}")
     for setting in SETTINGS:
         query(wire, "SET " + setting)
+    observe_configuration(wire, work_mem_kb, configuration)
     query(wire, "SET pg_qi.routing_mode=" + routing)
 
 
@@ -157,7 +164,7 @@ def wait_alone(observer):
 
 with connect(directory / "socket") as wire:
     files = [data / name.decode() for (name,) in data_rows(query(wire, (directory / "cache-files.sql").read_text()))]
-report = {"cpu_affinity": cpu_affinity}
+report = {"cpu_affinity": cpu_affinity, "postgres_configuration": configuration}
 
 # Control: with one connected session the calibrated region selects DuckDB.
 time.sleep(0.2)
@@ -170,6 +177,33 @@ with connect(directory / "socket") as wire:
     assert (facts["engine"], facts["reason"]) == ("duckdb", "selected"), facts
     assert workload[CONCURRENT_QUERIES] == 1, facts
     report["control"] = facts
+
+# A distinct measured work_mem profile must reject the old scope before a
+# provider scan. Restore the exact profile in a new session for later gates.
+if work_mem_kb != DEFAULT_WORK_MEM_KB:
+    warm(files)
+    with connect(directory / "socket") as wire:
+        prepare(wire, "qualified")
+        await_sessions(wire, 1)
+        query(wire, "SET " + work_mem_setting(DEFAULT_WORK_MEM_KB))
+        changed = observe_configuration(wire, DEFAULT_WORK_MEM_KB)
+        assert changed == {**configuration, "work_mem": [str(DEFAULT_WORK_MEM_KB), "kB"]}, changed
+        query(wire, "SET duckdb.log_pg_explain=on")
+        query(wire, "SET client_min_messages=notice")
+        replies = checked(send(wire, sql(SUBJECT)), b"I")
+        raw = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
+        if raw == "not_observed;reason=uncalibrated;engine=postgresql":
+            # The changed native cost may reject the plan even before the site
+            # gets its opportunity to check the work_mem scope.
+            refusal = {"engine": "postgresql", "reason": "uncalibrated"}
+        else:
+            refusal = dict(field.split("=", 1) for field in raw.split(";"))
+            assert (refusal["engine"], refusal["reason"], refusal["proposals"], refusal["provider_scans"]) == (
+                "postgresql", "site_scope", "0", "0"), raw
+        assert data_rows(replies) == reference and not any(
+            kind == b"N" and b"(PGDuckDB/PostgresTableReader)" in payload for kind, payload in replies), raw
+        report["work_mem_refusal"] = {"configuration": changed, "receipt": refusal, "raw_receipt": raw,
+                                      "provider_scan_notices": 0}
 
 # The same control in the pilot's cooler cohort (PQ-88). Every window was fitted with the relation resident, so the
 # read stays outside them and keeps PostgreSQL's plan, with the same rows.

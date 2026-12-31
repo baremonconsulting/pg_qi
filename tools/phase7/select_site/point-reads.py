@@ -12,6 +12,7 @@ from statistics import median, quantiles
 from time import perf_counter_ns
 
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
+from measurement_plan import calibration_configuration, calibration_work_mem, observe_configuration, with_work_mem
 
 directory = Path(sys.argv[1])
 socket_directory = Path(sys.argv[2])
@@ -20,10 +21,13 @@ spec = json.loads(spec_text)
 assert spec["comparison"] == {"scope": "incremental_loaded_stack", "baseline_lane": "loaded_off"}
 limits = spec["limits"]
 method = spec["method"]
-SETTINGS = (
+calibration = json.loads((directory / "calibration.json").read_text())
+work_mem_kb = calibration_work_mem(calibration)
+configuration = calibration_configuration(calibration)
+SETTINGS = with_work_mem((
     "max_parallel_workers_per_gather=0", "work_mem='4MB'", "jit=off", "default_transaction_read_only=on",
     "plan_cache_mode=force_custom_plan", "duckdb.force_execution=off",
-)
+), work_mem_kb)
 # Each lane's settings, applied in this order. Routing is switched off before pg_qi is disabled or enabled.
 LANES = {
     "loaded_off": ("pg_qi.routing_mode=off", "pg_qi.enabled=off"),
@@ -83,6 +87,8 @@ def overhead(blocks, lanes, lane, baseline):
 rng = random.Random(20261130)
 report = {"limits": limits, "spec_sha256": hashlib.sha256(spec_text).hexdigest(), "runs": method["runs"],
           "comparison": spec["comparison"], "results": {}, "violations": []}
+if configuration is not None:
+    report["postgres_configuration"] = configuration
 samples = gzip.open(directory / "point-read-samples.csv.gz", "wt", compresslevel=6)
 samples.write("run,cell,block,position,lane,read,key,latency_us\n")
 for kind, (statement, types, keys) in QUERIES.items():
@@ -99,6 +105,7 @@ for kind, (statement, types, keys) in QUERIES.items():
             with connect(socket_directory) as wire:
                 for setting in SETTINGS:
                     query(wire, "SET " + setting)
+                observe_configuration(wire, work_mem_kb, configuration)
                 if protocol == "bind":
                     parse = message(b"P", b"point\0" + statement.encode() + b"\0" + struct.pack("!H", len(types)) +
                                     b"".join(struct.pack("!I", oid) for oid in types))
@@ -140,12 +147,24 @@ for kind, (statement, types, keys) in QUERIES.items():
                                         raise ValueError(f"missing native point-read refusal evidence: {receipt}")
                                 decisions[outcome] = decisions.get(outcome, 0) + 1
                         blocks[-1][lane] = median(latency[lane][before:])
+                observe_configuration(wire, work_mem_kb, configuration)
+                if protocol == "bind":
+                    generic, custom = data_rows(query(wire, "SELECT generic_plans, custom_plans FROM "
+                                                        "pg_prepared_statements WHERE name='point'"))[0]
+                    expected = len(sequence) * (1 + len(LANES))
+                    if (int(generic), int(custom)) != (0, expected):
+                        raise ValueError(f"point-read Bind did not execute all {expected} custom plans")
+                    plan_class = {"kind": "custom_bind", "generic_plans": int(generic), "custom_plans": int(custom)}
+                else:
+                    plan_class = {"kind": "literal"}
             assert rows["loaded_off"] == rows["observing"] == rows["routed"], (name, run)
             stats = {lane: statistics(latency[lane]) for lane in LANES}
             runs.append({"lanes": stats, "block_medians_us": blocks,
                          "overhead": overhead(blocks, stats, "routed", "loaded_off"),
                          "overhead_over_observing": overhead(blocks, stats, "routed", "observing"),
                          "observing_over_loaded_off": overhead(blocks, stats, "observing", "loaded_off")})
+            if configuration is not None:
+                runs[-1]["plan_class"] = plan_class
         aggregate = {
             comparison: {statistic: median(run[comparison][statistic] for run in runs)
                          for statistic in ("median_us", "median_ratio", "p99_us", "pooled_median_us",

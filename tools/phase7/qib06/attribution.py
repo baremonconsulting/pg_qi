@@ -21,6 +21,7 @@ from tests.phase7.select_carrier.protocol import checked, connect, message, one_
 
 from . import contract, run
 from .contract import ANALYTIC
+from ..select_site.measurement_plan import calibration_configuration, calibration_work_mem, observe_configuration
 
 
 @dataclass(frozen=True)
@@ -97,12 +98,14 @@ def summarize(samples, rounds):
     return {"configurations": configurations, "layers": layers}
 
 
-def session(socket, config, requests):
+def session(socket, config, requests, calibration):
     completions = []
     results = []
     with connect(socket, timeout=120) as wire:
-        for setting in run.SETTINGS:
+        for setting in run.session_settings(calibration):
             query(wire, "SET " + setting)
+        work_mem_kb = calibration_work_mem(calibration)
+        configuration = observe_configuration(wire, work_mem_kb, calibration_configuration(calibration))
         if config.layers != "stock":
             query(wire, "SET duckdb.force_execution=off")
         if config.mode:
@@ -121,6 +124,7 @@ def session(socket, config, requests):
                 one_value(wire, "SHOW pg_qi.qualified_evidence")
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
         identity = run.backend_identity(wire, pid)
+        identity["postgres_configuration"] = observe_configuration(wire, work_mem_kb, configuration)
     return completions, identity, contract.object_sha256(results)
 
 
@@ -142,7 +146,8 @@ def measure(pilot, build, site, output, cycles):
     requests = [request for block in corpus["blocks"] for request in block["queries"] if request[0] not in ANALYTIC]
     files = run.relation_paths(pilot)
     calibration = site.parent / "calibration.json"
-    expected_seal = json.loads(calibration.read_text()).get("data_seal_sha256")
+    profile = json.loads(calibration.read_text())
+    expected_seal = profile.get("data_seal_sha256")
     affinity = sorted(os.sched_getaffinity(0))
     manifest = {
         "purpose": "pq89-layer-attribution",
@@ -152,7 +157,7 @@ def measure(pilot, build, site, output, cycles):
         "cache": "warm",
         "cycles": cycles,
         "configurations": [config.__dict__ for config in CONFIGURATIONS],
-        "postgres_session_settings": list(run.SETTINGS),
+        "postgres_session_settings": list(run.session_settings(profile)),
         "cpu_affinity": affinity,
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in [pilot / "relations.tsv", *files])),
         "driver": {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))},
@@ -173,7 +178,7 @@ def measure(pilot, build, site, output, cycles):
                 with run.server(pilot, build / "prefix", site, config.server_mode(), 1, log,
                                 preload=config.preload(site)) as (socket, _):
                     initial, prepared = run.prepare_cache(files, "warm")
-                    completions, identity, result_digest = session(socket, config, requests)
+                    completions, identity, result_digest = session(socket, config, requests, profile)
                 stream.write(json.dumps({"cycle": cycle, "position": position, "configuration": name,
                                          "cache_initial_ppm": initial, "cache_prepared_ppm": prepared,
                                          "completion_ns": completions, "backend": identity,

@@ -6,6 +6,9 @@ combination of one or four clients and warm or cooler cache. Each block has
 80 point reads from the synthetic PQ-62 trace, 10 ranges derived from the
 traced edge keys, and 10 analytical reads split between literal and typed Bind.
 The analytical data and calibration come from the separate measured site.
+For a separately fitted 64 MB work_mem site, the pilot derives its session setting from that site's calibration.
+Its frozen manifest and actual backends record matching memory and I/O settings in all four modes. The workload,
+resource limits, controls and original performance limits remain the same.
 
 The stock `postgresql` arm runs the same fixture with empty preloads.
 Each timed backend records its actual preload and extension settings and,

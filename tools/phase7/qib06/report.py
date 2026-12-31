@@ -11,6 +11,7 @@ from statistics import median
 
 from ..select_site.measurement_plan import PROFILE_SCHEMA, group_name
 from . import contract
+from ..select_site.measurement_plan import calibration_configuration, calibration_work_mem, work_mem_setting
 from .contract import ANALYTIC, MODES
 
 
@@ -406,6 +407,13 @@ def summarize(corpus, observed, calibration, controls, identity=None, *, strict_
         "analytic_paired_completion": status(ratio_bound is not None and ratio_bound < 1, ratio_bound is not None),
         "cancellation": cancellation_status(controls), "stop_restore": stop_status(controls, calibration.get("data_seal_sha256")),
     }
+    configuration = calibration_configuration(calibration)
+    if configuration is not None:
+        if gates["cancellation"] == "PASS" and any(
+                row.get("postgres_configuration") != configuration for row in controls["cancellations"]):
+            gates["cancellation"] = "NOT_RUN"
+        if gates["stop_restore"] == "PASS" and controls["stop"].get("postgres_configurations") != [configuration] * 3:
+            gates["stop_restore"] = "NOT_RUN"
     overall = "FAIL" if "FAIL" in gates.values() else "NOT_RUN" if "NOT_RUN" in gates.values() else "PASS"
     return {
         "status": overall, "gates": gates, "completed_visits": len(visits), "expected_visits": len(visits),
@@ -446,9 +454,13 @@ def qualification_detail(corpus, observed, calibration, manifest):
     visits = contract.validate_visits(corpus, observed, contract.object_sha256(manifest))
     expected_affinity = manifest["host"]["cpu_affinity"]
     expected_seal = calibration.get("data_seal_sha256")
+    configuration = calibration_configuration(calibration)
     problems = []
     if not expected_seal or not expected_affinity:
         problems.append({"reason": "missing independently bound seal or backend CPU scope"})
+    if configuration is not None and (manifest.get("postgres_configuration") != configuration or
+            manifest.get("postgres_session_settings", []).count(work_mem_setting(calibration_work_mem(calibration))) != 1):
+        problems.append({"reason": "run manifest differs from the fitted memory/I/O profile"})
     worker_counts = collections.Counter()
     per_visit = []
     cells = collections.defaultdict(list)
@@ -460,6 +472,9 @@ def qualification_detail(corpus, observed, calibration, manifest):
         if len({backend.get("pid") for backend in backends}) != clients or any(not backend.get("pid") for backend in backends):
             problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
                              "reason": "backend identity count differs"})
+        if configuration is not None and {backend.get("worker") for backend in backends} != set(range(clients)):
+            problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                             "reason": "prepared-plan evidence lacks the actual timed workers"})
         for backend in backends:
             worker_counts[mode] += 1
             valid = (contract.stock_baseline_valid(backend) if mode == "postgresql" else
@@ -468,6 +483,18 @@ def qualification_detail(corpus, observed, calibration, manifest):
                 problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
                                  "pid": backend.get("pid"), "configuration_valid": valid,
                                  "cpu_affinity": backend.get("cpu_affinity")})
+            if configuration is not None and (backend.get("postgres_configuration") != configuration or
+                                              backend.get("postgres_configuration_after") != configuration):
+                problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                                 "pid": backend.get("pid"), "reason": "actual memory/I/O settings differ from calibration"})
+            if configuration is not None:
+                worker = backend.get("worker")
+                expected = {name: [0, sum(row["kind"] == name and row["worker"] == worker
+                                         for row in visit["requests"])] for name in contract.REQUEST_SIZES
+                            if name != "analytic_literal"}
+                if backend.get("prepared_plan_counts") != expected:
+                    problems.append({"clients": clients, "cache": cache, "block": index, "mode": mode,
+                                     "pid": backend.get("pid"), "reason": "actual prepared plan classes differ"})
         rows = visit["requests"]
         short = [row for row in rows if row["kind"] not in ANALYTIC]
         analytic = [row for row in rows if row["kind"] in ANALYTIC]

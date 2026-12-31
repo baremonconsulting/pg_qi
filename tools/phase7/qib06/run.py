@@ -25,6 +25,8 @@ from tests.phase7.select_carrier import protocol
 from tests.phase7.select_carrier.protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
 from . import contract, report
+from ..select_site.measurement_plan import (calibration_configuration, calibration_work_mem, observe_configuration,
+                                           scope_work_mem, site_configuration, with_work_mem)
 
 
 PAGE = os.sysconf("SC_PAGE_SIZE")
@@ -44,6 +46,10 @@ FORMAT = {20: "!q", 21: "!h", 23: "!i"}
 SETTINGS = ("default_transaction_read_only=on", "work_mem='4MB'", "jit=off",
             "enable_presorted_aggregate=off", "max_parallel_workers_per_gather=0",
             "plan_cache_mode=force_custom_plan")
+
+
+def session_settings(calibration):
+    return with_work_mem(SETTINGS, calibration_work_mem(calibration))
 
 
 def command(*args):
@@ -188,9 +194,11 @@ def backend_identity(wire, pid):
             "cpu_affinity": sorted(os.sched_getaffinity(pid))}
 
 
-def work(socket, mode, requests, worker, workers, synchronize, stages):
+def work(socket, mode, requests, worker, workers, synchronize, stages, calibration):
     with connect(socket, timeout=120) as wire:
-        for setting in SETTINGS:
+        work_mem_kb = calibration_work_mem(calibration)
+        configuration = calibration_configuration(calibration)
+        for setting in session_settings(calibration):
             query(wire, "SET " + setting)
         if mode != "postgresql":
             query(wire, "SET pg_qi.routing_mode=" + mode)
@@ -200,6 +208,7 @@ def work(socket, mode, requests, worker, workers, synchronize, stages):
             if stages:
                 query(wire, "SET pg_qi.measure_select_stages=on")
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
+        observed_configuration = observe_configuration(wire, work_mem_kb, configuration)
         for name, (statement, oids) in QUERIES.items():
             parameters = struct.pack("!H", len(oids)) + b"".join(struct.pack("!I", oid) for oid in oids)
             parse = name.encode() + b"\0" + statement.encode() + b"\0" + parameters
@@ -224,7 +233,15 @@ def work(socket, mode, requests, worker, workers, synchronize, stages):
         synchronize.wait()
         # All workers have finished their timed requests before the identity query.
         actual = backend_identity(wire, pid)
-        return rows, {"pid": pid, "rss_hwm_kib": hwm_kib, **writes, **actual}
+        actual["postgres_configuration"] = observed_configuration
+        actual["postgres_configuration_after"] = observe_configuration(wire, work_mem_kb, observed_configuration)
+        plans = data_rows(query(wire, "SELECT name, generic_plans, custom_plans FROM pg_prepared_statements"))
+        actual["prepared_plan_counts"] = {name.decode(): [int(generic), int(custom)] for name, generic, custom in plans}
+        expected = {name: [0, sum(requests[index][0] == name for index in range(worker, len(requests), workers))]
+                    for name in QUERIES}
+        if actual["prepared_plan_counts"] != expected:
+            raise ValueError("timed QIB backend used different prepared plan classes from the frozen workload")
+        return rows, {"pid": pid, "worker": worker, "rss_hwm_kib": hwm_kib, **writes, **actual}
 
 
 @contextmanager
@@ -280,13 +297,14 @@ def server(pilot, prefix, site, mode, clients, log, preload=None):
 
 
 def visit(pilot, prefix, site, block, mode, log, stages):
+    calibration = json.loads((site.parent / "calibration.json").read_text())
     with server(pilot, prefix, site, mode, block["clients"], log) as (socket, group):
         initial, prepared = prepare_cache(relation_paths(pilot), block["cache"])
         requests, workers = block["queries"], block["clients"]
         rows, process_stats = [], []
         synchronize = threading.Barrier(workers, timeout=300)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize, stages)
+            jobs = [executor.submit(work, socket, mode, requests, worker, workers, synchronize, stages, calibration)
                     for worker in range(workers)]
             try:
                 for job in concurrent.futures.as_completed(jobs):
@@ -348,8 +366,13 @@ def run_purpose(smoke, stages, cells):
 
 
 def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, attempt_id=None):
+    profile = json.loads(calibration.read_text())
+    configuration = calibration_configuration(profile)
+    if configuration is not None:
+        if scope_work_mem(site.parent) != calibration_work_mem(profile) or site_configuration(site.parent) != configuration:
+            raise ValueError("pilot site scope differs from the fitted memory/I/O profile")
     if attempt_id is not None:
-        seal = json.loads(calibration.read_text()).get("data_seal_sha256", "")
+        seal = profile.get("data_seal_sha256", "")
         if not isinstance(seal, str) or not re.fullmatch(r"[0-9a-f]{64}", seal):
             raise ValueError("a planned attempt requires the independently bound site seal")
     frozen = fixture_inputs(pilot)
@@ -367,7 +390,8 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
         "oltp": frozen["oltp.sql"],
         "calibration": contract.file_sha256(calibration),
         "driver": driver,
-        "postgres_session_settings": list(SETTINGS),
+        "postgres_session_settings": list(session_settings(profile)),
+        **({"postgres_configuration": configuration} if configuration is not None else {}),
         "protocol": {"simple": "analytic_literal", "extended": sorted(QUERIES),
                      "integer_parameters": "binary", "numeric_parameter": "text", "results": "text"},
         "host": {"kernel": platform.release(), "machine": platform.machine(), "python": platform.python_version(),

@@ -6,7 +6,8 @@ from math import comb
 from pathlib import Path
 
 from margin_evidence import MARGIN_CONFIDENCE, confirmed, heldout_margin, stage_summary, stage_times
-from measurement_plan import FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity
+from measurement_plan import (FORMS, INSTANCES, PROFILE_SCHEMA, group_name, measurement_groups, sample_affinity,
+                              sample_configuration, scope_work_mem, site_configuration)
 from seal_binding import read_binding, sample_binding
 
 
@@ -51,6 +52,10 @@ scope = tuple(f"#define {name} " for name in
               ("SITE_MAX_CONNECTIONS", "SITE_WORK_MEM", "SITE_RLIMIT_AS", "SITE_SPILL_BYTES"))
 caps = tuple(line for line in (root / "fixture-windows.h").read_text().splitlines() if line.startswith(scope))
 assert len(caps) == len(scope), caps
+work_mem_kb = scope_work_mem(root)
+configuration = sample_configuration(rows + validation_rows, work_mem_kb)
+if site_configuration(root) != configuration:
+    raise ValueError("fit samples differ from the prepared memory/I/O configuration")
 windows = []
 violations = []
 # Every latency the fit uses must carry the stage report of its own run.
@@ -71,6 +76,9 @@ if affinity is not None:
     report["cpu_affinity"] = list(affinity)
 if seal_id is not None:
     report["data_seal_sha256"] = seal_id
+if configuration is not None:
+    report["work_mem_kb"] = work_mem_kb
+    report["postgres_configuration"] = configuration
 classes = {instance: set() for instance in INSTANCES}
 structures = {form: set() for form in FORMS}
 concurrency_axis = features.index("concurrent_queries")
