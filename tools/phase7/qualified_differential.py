@@ -17,6 +17,8 @@ from tests.phase7.select_carrier.protocol import connect, data_rows, one_value, 
 from tests.phase7.select_carrier.qualified_timings import configure
 from tools.phase7.generated_differential import FIXED_SEEDS
 from tools.phase7.qib06 import contract, report, run
+from tools.phase7.select_site.measurement_plan import (calibration_configuration, calibration_work_mem,
+                                                      observe_configuration)
 
 
 SCHEMA = "pg_qi.qualified_differential.v1"
@@ -104,18 +106,21 @@ def observation(replies):
             "scan_notices": [notice for notice in notices if notice.startswith("(PGDuckDB/PostgresTableReader)")]}
 
 
-def sample(socket, case, mode, files):
+def sample(socket, case, mode, files, calibration):
     run.prepare_cache(files, "warm")
     with connect(socket, timeout=120) as wire:
         # Observe setup with routing off; no SQL between the subject and its
         # receipt.  Each lane starts a new backend on the guarded immutable heap.
-        configure(wire, "off", False)
+        work_mem_kb = calibration_work_mem(calibration)
+        configuration = calibration_configuration(calibration)
+        configure(wire, "off", False, work_mem_kb)
         query(wire, "SET duckdb.log_pg_explain=on")
         query(wire, "SET client_min_messages=notice")
         query(wire, f"SET plan_cache_mode={case.plan}")
         query(wire, f"SET default_transaction_read_only={'on' if case.read_only else 'off'}")
         wait_single(wire)
         pid = int(one_value(wire, "SELECT pg_backend_pid()"))
+        observed_configuration = observe_configuration(wire, work_mem_kb, configuration)
         query(wire, f"SET pg_qi.routing_mode={mode}")
         settings = {name: one_value(wire, f"SHOW {name}").decode() for name in (
             "pg_qi.enabled", "pg_qi.routing_mode", "duckdb.force_execution", "duckdb.log_pg_explain",
@@ -130,7 +135,9 @@ def sample(socket, case, mode, files):
         after = one_value(wire, "SHOW pg_qi.qualified_evidence").decode()
         capacity_after = one_value(wire, "SHOW qi_select_test.capacity").decode()
         recovered = one_value(wire, "SELECT 1").decode() if case.sqlstate != "00000" else None
-        return {"settings": settings, "backend_pid": pid, "cpu_affinity": sorted(os.sched_getaffinity(pid)),
+        observe_configuration(wire, work_mem_kb, observed_configuration)
+        return {"settings": settings, "postgres_configuration": observed_configuration,
+                "backend_pid": pid, "cpu_affinity": sorted(os.sched_getaffinity(pid)),
                 "capacity_before": capacity_before, "capacity_after": capacity_after, "receipt_before": before,
                 "receipt": after, "recovery": recovered, **observation(replies)}
 
@@ -142,6 +149,10 @@ def verify_lane(case, lane, mode, calibration):
                 "plan_cache_mode": case.plan, "default_transaction_read_only": "on" if case.read_only else "off"}
     require(lane["settings"] == settings and lane["cpu_affinity"] == calibration["cpu_affinity"],
             f"{case.name}/{mode}: live site or session settings differ")
+    configuration = calibration_configuration(calibration)
+    if configuration is not None:
+        require(lane.get("postgres_configuration") == configuration,
+                f"{case.name}/{mode}: memory/I/O settings differ from calibration")
     require(type(lane["backend_pid"]) is int and lane["backend_pid"] > 0 and
             lane["capacity_before"] == lane["capacity_after"] == "free", f"{case.name}/{mode}: backend or capacity")
     result = lane["result"]
@@ -252,8 +263,8 @@ def main():
     # run retains the completed prefix and cannot manufacture a passing report.
     with (args.output / "cases.jsonl").open("x") as stream:
         for case in corpus:
-            record = {"case": case.name, "native": sample(socket, case, "off", files),
-                      "qualified": sample(socket, case, "qualified", files)}
+            record = {"case": case.name, "native": sample(socket, case, "off", files, calibration),
+                      "qualified": sample(socket, case, "qualified", files, calibration)}
             document["cases"].append(record)
             stream.write(json.dumps(record, sort_keys=True) + "\n")
             stream.flush()

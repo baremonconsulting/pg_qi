@@ -10,7 +10,9 @@ from statistics import median
 from time import perf_counter_ns
 
 from measurement_plan import (CONFIRMATION_VALUES, LANES, backend_affinity, calibration_affinity,
-                              instance_confirmation_plan, instance_plan, measurement_groups)
+                              calibration_configuration, calibration_work_mem, instance_confirmation_plan,
+                              instance_plan, measurement_groups, observe_configuration, scope_work_mem,
+                              site_configuration, with_work_mem)
 from seal_binding import read_binding
 from session_load import Background, await_sessions
 from protocol import checked, connect, data_rows, message, one_value, query, send, sql
@@ -124,13 +126,17 @@ else:
             sys.exit(f"{required} is required: run-all.sh sets it for each phase")
     repeats = int(os.environ["PGQI_MEASURE_REPEATS"])
     randomizer = random.Random(int(os.environ["PGQI_MEASURE_SEED"]))
-settings = (
+work_mem_kb = scope_work_mem(directory)
+configuration = site_configuration(directory)
+if configuration is None:
+    raise ValueError("a new measurement needs the prepared memory/I/O configuration")
+settings = with_work_mem((
     "max_parallel_workers_per_gather=0", "enable_presorted_aggregate=off",
     "plan_cache_mode=force_custom_plan", "work_mem='4MB'", "jit=off",
     "default_transaction_read_only=on", "duckdb.force_execution=off",
     # Each lane reports the stages of its run (PQ-84), so the compared latency shows what it contains.
     "pg_qi.measure_select_stages=on"
-)
+), work_mem_kb)
 name = b"benchmark\0" + SUBJECT.encode().replace(AMOUNT + b"::numeric", b"$2") + b"$1\0"
 
 seal_id = read_binding(directory)["binding_sha256"]
@@ -142,8 +148,11 @@ with connect(directory / "socket") as wire:
             raise RuntimeError("confirmation backend CPU affinity differs from calibration")
         if calibration.get("data_seal_sha256") != seal_id:
             raise RuntimeError("confirmation data seal differs from calibration")
+        if calibration_work_mem(calibration) != work_mem_kb or calibration_configuration(calibration) != configuration:
+            raise RuntimeError("confirmation settings differ from calibration")
     for setting in settings:
         query(wire, "SET " + setting)
+    observe_configuration(wire, work_mem_kb, configuration)
     if one_value(wire, "SHOW qi_select_test.data_seal").decode() != seal_id:
         raise RuntimeError("the expected measured-site seal is unavailable")
     paths = data_rows(query(wire, (directory / "cache-files.sql").read_text()))
@@ -171,6 +180,7 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                     raise RuntimeError("measured PostgreSQL backend CPU affinity differs from the measurement plan")
                 for setting in settings:
                     query(wire, "SET " + setting)
+                observed_configuration = observe_configuration(wire, work_mem_kb, configuration)
                 parse_ms = None
                 if form == "bind":
                     # The Parse of the prepared statement, in the lane's routing mode, timed on its own.
@@ -181,6 +191,18 @@ for block, (instance, form, sessions, value, lanes) in enumerate(plan):
                 await_sessions(wire, sessions)
                 conditioning = condition_instance(wire, instance, form, lane, value)
                 sample = run(wire, form, lane, value)
+                observe_configuration(wire, work_mem_kb, observed_configuration)
+                sample["postgres_configuration"] = observed_configuration
+                if form == "bind":
+                    generic, custom = data_rows(query(wire, "SELECT generic_plans, custom_plans FROM "
+                                                        "pg_prepared_statements WHERE name='benchmark'"))[0]
+                    expected = 1 if instance == "fresh" else 2
+                    if (int(generic), int(custom)) != (0, expected):
+                        raise ValueError("measured Bind did not execute the planned custom preparation")
+                    sample["plan_class"] = {"kind": "custom_bind", "generic_plans": int(generic),
+                                            "custom_plans": int(custom)}
+                else:
+                    sample["plan_class"] = {"kind": "literal"}
                 sample["parse_ms"] = parse_ms
                 sample["instance"] = instance
                 sample["sessions"] = sessions

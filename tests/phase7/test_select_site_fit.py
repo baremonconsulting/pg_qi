@@ -11,7 +11,8 @@ from pathlib import Path
 
 from tools.phase7.select_site.margin_evidence import (MARGIN_CONFIDENCE, confirmed, heldout_margin, saving_met,
                                                       sign_test_p)
-from tools.phase7.select_site.measurement_plan import FORMS, GROUPS, INSTANCES
+from tools.phase7.select_site.measurement_plan import (FORMS, GROUPS, INSTANCES, calibration_work_mem,
+                                                      configure_site, point_read_spec, with_work_mem)
 from tools.phase7.select_site.seal_binding import SCHEMA, binding_digest
 
 SITE = Path(__file__).resolve().parents[2] / "tools/phase7/select_site"
@@ -76,10 +77,16 @@ def samples(pairs, first_block, native_ms=2000.0, provider_ms=600.0):
 
 
 class FitTest(unittest.TestCase):
-    def run_fit(self, training, validation, binding=None):
+    def run_fit(self, training, validation, binding=None, work_mem_kb=4096, configuration=None):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             shutil.copy(SITE / "fixture-windows.h", directory)
+            if work_mem_kb != 4096:
+                for name in ("fit-protocol.txt", "point-reads.json"):
+                    shutil.copy(SITE / name, directory)
+                configure_site(directory, str(work_mem_kb))
+            if configuration is not None:
+                (directory / "profile-configuration.json").write_text(json.dumps(configuration))
             (directory / "training-samples.json").write_text(json.dumps(training))
             (directory / "validation-samples.json").write_text(json.dumps(validation))
             if binding is not None:
@@ -134,6 +141,39 @@ class FitTest(unittest.TestCase):
         result, _, windows = self.run_fit(training, validation, binding)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("seal identity", result.stderr)
+        self.assertIsNone(windows)
+
+    def test_explicit_work_mem_profile_is_bound_to_all_fit_samples(self):
+        configuration = {
+            "work_mem": ["65536", "kB"], "shared_buffers": ["16384", "8kB"],
+            "temp_buffers": ["1024", "8kB"], "hash_mem_multiplier": ["2", None],
+            "effective_cache_size": ["524288", "8kB"], "effective_io_concurrency": ["16", None],
+            "maintenance_io_concurrency": ["16", None], "io_method": ["worker", None],
+            "io_workers": ["3", None],
+        }
+        training, validation = samples(12, 0), samples(18, 1000)
+        for row in training + validation:
+            row["postgres_configuration"] = configuration.copy()
+            row["plan_class"] = ({"kind": "literal"} if row["form"] == "literal" else
+                                 {"kind": "custom_bind", "generic_plans": 0,
+                                  "custom_plans": 1 if row["instance"] == "fresh" else 2})
+        result, calibration, windows = self.run_fit(training, validation, work_mem_kb=65536,
+                                                    configuration=configuration)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calibration_work_mem(calibration), 65536)
+        self.assertEqual(calibration["postgres_configuration"], configuration)
+        self.assertIn("#define SITE_WORK_MEM 65536", windows)
+        self.assertEqual(with_work_mem(("work_mem='4MB'", "jit=off"), calibration_work_mem(calibration)),
+                         ("work_mem='64MB'", "jit=off"))
+        original = json.loads((SITE / "point-reads.json").read_text())
+        variant = point_read_spec(original, 65536)
+        self.assertEqual(variant["limits"], original["limits"])
+        self.assertIn("work_mem 64 MB", variant["method"]["settings"])
+        validation[0]["postgres_configuration"] = {**configuration, "work_mem": ["4096", "kB"]}
+        result, calibration, windows = self.run_fit(training, validation, work_mem_kb=65536,
+                                                    configuration=configuration)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(calibration)
         self.assertIsNone(windows)
 
     def test_every_sample_needs_its_stage_report(self):

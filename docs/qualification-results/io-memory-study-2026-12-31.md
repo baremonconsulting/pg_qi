@@ -316,7 +316,10 @@ different from the private qualified instance.
 Before extending the qualified claim, fit and validate a separate site with
 `work_mem=64MB`, preserve the exact scope and identity checks, and run two
 complete, prospectively declared QIB-06 confirmations with the original
-limits. Explicitly record the relevant I/O configuration and actual plans.
+limits. (Added 1 January 2027: two such confirmations failed on a Standard
+HDD, two later ones passed on a memory-backed device with a constant response
+time. The [later record](40e29c7a.md) gives their scope.) Explicitly record
+the relevant I/O configuration and actual plans.
 Continue to enforce the full-occupancy veto, precise result and type checks,
 capacity and completion bounds, resource controls and native recovery.
 

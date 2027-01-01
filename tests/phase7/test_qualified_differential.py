@@ -1,5 +1,7 @@
 import copy
+from contextlib import nullcontext
 import unittest
+from unittest.mock import patch
 
 from tools.phase7 import qualified_differential as suite
 from tools.phase7.qib06 import run
@@ -94,6 +96,43 @@ class QualifiedDifferentialTest(unittest.TestCase):
         routed["receipt"] = routed["receipt"].replace("provider_scans=1", "provider_scans=0")
         with self.assertRaisesRegex(ValueError, "missing accepted fitted delegation"):
             self.check(data)
+
+    def test_configuration_probe_preserves_fresh_subject_receipt(self):
+        case = suite.cases()[0]
+        state = {"mode": "off", "receipt": "none"}
+
+        def query(wire, statement):
+            if statement.startswith("SET pg_qi.routing_mode="):
+                state["mode"] = statement.split("=", 1)[1]
+
+        def observe(wire, work_mem, expected):
+            if state["mode"] == "qualified":
+                state["receipt"] = "not_observed;reason=uncalibrated;engine=postgresql"
+            return {}
+
+        def one_value(wire, statement):
+            if statement == "SELECT pg_backend_pid()":
+                return b"123"
+            if statement == "SHOW pg_qi.qualified_evidence":
+                return state["receipt"].encode()
+            return b"free"
+
+        def send(wire, request):
+            state["receipt"] = lane(case, "qualified")["receipt"]
+            return []
+
+        with (patch.object(suite.run, "prepare_cache"),
+              patch.object(suite, "connect", return_value=nullcontext(object())),
+              patch.object(suite, "configure"), patch.object(suite, "wait_single"),
+              patch.object(suite, "query", side_effect=query),
+              patch.object(suite, "observe_configuration", side_effect=observe),
+              patch.object(suite, "one_value", side_effect=one_value),
+              patch.object(suite, "send", side_effect=send),
+              patch.object(suite, "observation", return_value={}),
+              patch.object(suite.os, "sched_getaffinity", return_value={0, 1})):
+            actual = suite.sample(None, case, "qualified", (), calibration())
+        self.assertEqual(actual["receipt_before"], "none")
+        self.assertEqual(actual["receipt"], lane(case, "qualified")["receipt"])
 
     def test_wrong_filter_or_numeric_projection_is_rejected_even_with_native_parity(self):
         data = document()

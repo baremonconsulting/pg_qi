@@ -31,7 +31,7 @@ sha256sum "$expected_lib/pg_duckdb.so" "$replacement_lib/pg_duckdb.so" >"$dir/re
 
 cat >"$dir/replacement-input.sql" <<'SQL'
 SET default_transaction_read_only=on;
-SET work_mem='4MB';
+SET work_mem=:'profile_work_mem';
 SET jit=off;
 SET enable_presorted_aggregate=off;
 SET max_parallel_workers_per_gather=0;
@@ -52,7 +52,8 @@ for phase in control-before replaced control-after; do
     bash "$dir/wait-seal.sh" "$dir/$phase-postmaster.log" ready >"$dir/$phase-seal-ready.txt"
     paths=$("$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" -f "$dir/cache-files.sql" postgres)
     while IFS= read -r path; do cat "$DATA/$path" >/dev/null; done <<<"$paths"
-    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -h "$dir/socket" postgres < "$dir/replacement-input.sql" >"$dir/$phase-result.txt"
+    "$pgbin/psql" -XqAt -v ON_ERROR_STOP=1 -v profile_work_mem="${PGQI_MEASURED_WORK_MEM_KB}kB" \
+        -h "$dir/socket" postgres < "$dir/replacement-input.sql" >"$dir/$phase-result.txt"
     trap - EXIT
     bash "$dir/stop-sealed.sh" "$pgctl" "$DATA" "$dir/$phase-postmaster.log" "$dir/replacement-cleanup.log"
 done

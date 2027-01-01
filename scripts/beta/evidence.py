@@ -277,10 +277,21 @@ def verify_measurement_seal(directory, reservation_sources=None):
     if (calibration.get("data_seal_sha256") != claimed or
             f'#define SITE_FITTED_SEAL_ID "{claimed}"' not in (directory / "windows.h").read_text().splitlines()):
         raise ValueError("fitted windows differ from the measured data seal")
+    configuration = calibration.get("postgres_configuration")
+    if configuration is not None or "work_mem_kb" in calibration:
+        work_mem_kb = calibration["work_mem_kb"]
+        if (configuration is None or work_mem_kb not in (4096, 65536) or
+                configuration.get("work_mem") != [str(work_mem_kb), "kB"] or
+                json.loads((directory / "profile-configuration.json").read_text()) != configuration or
+                f"#define SITE_WORK_MEM {work_mem_kb}" not in (directory / "windows.h").read_text().splitlines() or
+                f"#define SITE_WORK_MEM {work_mem_kb}" not in (directory / "fixture-windows.h").read_text().splitlines()):
+            raise ValueError("fitted site differs from the prepared memory/I/O profile")
     for phase in ("training", "validation", "confirmation"):
         samples = json.loads((directory / f"{phase}-samples.json").read_text())
         if not samples or any(sample.get("data_seal") != claimed for sample in samples):
             raise ValueError(f"{phase} samples differ from the measured data seal")
+        if configuration is not None and any(sample.get("postgres_configuration") != configuration for sample in samples):
+            raise ValueError(f"{phase} samples differ from the prepared memory/I/O profile")
     for name in MEASUREMENT_SEAL_FILES:
         if "/" not in name and name.endswith("-seal-ready.txt"):
             expected = ("pg_qi measured seal unavailable:" if name == "points-seal-ready.txt"
@@ -423,6 +434,7 @@ def collect(args):
         if not measured.is_relative_to((qualification / "measure").resolve()):
             raise ValueError("measured site is outside the qualification directory")
         retain(measured, "measurement", MEASUREMENT_FILES + MEASUREMENT_SEAL_FILES + SEAL_RESERVATION_FILES + CI_MEASUREMENT_FILES)
+        retain(measured, "measurement", ("profile-configuration.json",))
         retain(measured / "qualified-generated", "measurement/qualified-generated", CI_DIFFERENTIAL_FILES)
         if states["measurement"] == "PASS" and args.archive.is_file() and archive_needs_measurement_seal(args.archive):
             verify_measurement_seal(measured, archive_reservation_sources(args.archive))
@@ -543,6 +555,7 @@ def check_ci(args):
     """Verify one named check from its own exact workflow's retained artefact."""
     from scripts.beta import monitored_evidence as measured
     from tools.phase7 import qualified_differential
+    from tools.phase7.select_site.measurement_plan import calibration_configuration, calibration_work_mem, point_read_spec
 
     index = args.evidence
     directory = index.parent
@@ -608,7 +621,14 @@ def check_ci(args):
     for phase in ("fit", "report"):
         if measured.replay_decision(source, site, phase, 0)["status"] != "PASS":
             raise ValueError(f"{phase}: missing real measured qualification")
-    points = measured.verify_points(site, measured.read_json(source / "tools/phase7/select_site/point-reads.json"))
+    point_spec = point_read_spec(measured.read_json(source / "tools/phase7/select_site/point-reads.json"),
+                                 calibration_work_mem(calibration))
+    points = measured.verify_points(site, point_spec)
+    configuration = calibration_configuration(calibration)
+    if configuration is not None:
+        require_files(record, ("measurement/profile-configuration.json",))
+        if measured.read_json(site / "point-reads-report.json").get("postgres_configuration") != configuration:
+            raise ValueError("point-read memory/I/O settings differ from calibration")
     if not points["passed"]:
         raise ValueError("point-read measurement failed")
     installed = measured.binary_hashes(build / "install.sha256")

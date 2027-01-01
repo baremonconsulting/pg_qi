@@ -8,8 +8,9 @@ from pathlib import Path
 from statistics import median
 
 from margin_evidence import stage_summary
-from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, group_name,
-                              instance_confirmation_plan, measurement_groups, sample_affinity)
+from measurement_plan import (LANES, PROFILE_SCHEMA, calibration_affinity, calibration_configuration,
+                              calibration_work_mem, group_name, instance_confirmation_plan, measurement_groups,
+                              sample_affinity, sample_configuration)
 from seal_binding import read_binding, sample_binding
 
 
@@ -79,6 +80,8 @@ def confirm(calibration, rows):
     # Calibrations are per instance class, SQL form and session load (PQ-86); the per-form ones before it have no schema.
     if calibration.get("schema") != PROFILE_SCHEMA:
         raise ValueError("unsupported calibration schema")
+    if sample_configuration(rows, calibration_work_mem(calibration)) != calibration_configuration(calibration):
+        raise ValueError("confirmation uses different memory/I/O settings from the fitted profile")
     samples = pair_samples(rows, calibration_affinity(calibration))
     if sample_binding(rows) != calibration.get("data_seal_sha256"):
         raise ValueError("confirmation samples use a different data seal from calibration")

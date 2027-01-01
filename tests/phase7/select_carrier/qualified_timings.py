@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from tools.phase7.qib06 import report, run
+from tools.phase7.select_site.measurement_plan import measured_work_mem, with_work_mem
 from tests.phase7.select_carrier.protocol import batch, checked, connect, data_rows, message, one_value, query, send, sql
 
 
@@ -18,8 +19,10 @@ def observation(wire):
     return fields
 
 
-def configure(wire, mode, enabled):
-    for setting in run.SETTINGS:
+def configure(wire, mode, enabled, work_mem_kb=None):
+    if work_mem_kb is None:
+        work_mem_kb = measured_work_mem()
+    for setting in with_work_mem(run.SETTINGS, work_mem_kb):
         query(wire, "SET " + setting)
     query(wire, f"SET pg_qi.routing_mode={mode}")
     query(wire, "SET duckdb.force_execution=off")

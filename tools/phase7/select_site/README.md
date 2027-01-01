@@ -7,7 +7,7 @@ windows instead. Their latencies are not measurements.
 
 - `qi_measured_site.c` registers the calibration through `src/include/pg_qi/qi_select_route.h`. It reserves one
   cluster-wide capacity slot and refuses requests outside the configuration it was calibrated for: a read-only
-  transaction, a server that allows at most five connections, 4 MB work_mem and the 3 GiB RLIMIT_AS
+  transaction, a server that allows at most five connections, the exact fitted work_mem (4 MB by default) and the 3 GiB RLIMIT_AS
   (`site_scope.h`, checked by `tests/phase7/verify_site_scope.sh`). The connection limit is only an upper bound. For
   each request the site counts the client connections of the whole server, whatever database they use, and reports
   them as concurrent queries, and a confirmed window must hold that count. `SHOW qi_select_test.connections` gives
@@ -100,6 +100,17 @@ windows instead. Their latencies are not measurements.
   `PG_DUCKDB_CC` and `PG_DUCKDB_CXX` when preparing its replacement variant.
   The beta verifier reads the pair from the installed build manifest and checks
   their versions before preparing the site.
+  For a separate 64 MB measurement, set `PGQI_SITE_WORK_MEM_KB=65536` when preparing a new site
+  or invoking the beta qualification. The monitored qualification always uses 4 MB. The copied `fixture-windows.h`
+  supplies the exact scope. The preparation
+  records effective PostgreSQL memory and I/O settings; the fit, independent confirmation, point reads and
+  QIB-06 replay verify those settings. They refuse a server whose `io_max_combine_limit` is below `io_combine_limit`,
+  because PostgreSQL then reads with the smaller value and still shows the larger one.
+  `PGQI_EXPECTED_PROFILE_JSON` can name the settings of an earlier `profile-configuration.json` as its JSON text;
+  the preparation then stops if the server differs.
+  Changing work_mem in an already fitted site does not change its windows.
+  The new profile must pass its own fit, held-out confirmation and full qualification before it can support a
+  measured claim. The default 4 MB workflow and original limits are retained.
 - For the monitored pilot, use `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT top off`
   (or `top on`, `all off`, `all on`) and run that attempt's `run-all.sh`.
   The prefix must contain the stock PostgreSQL 18.7 pg_stat_statements binary

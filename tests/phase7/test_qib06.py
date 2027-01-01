@@ -1,10 +1,16 @@
+import contextlib
+import io
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.phase7.qib06 import contract, report, run
+from tests.phase7.select_carrier import protocol
+from tools.phase7.qib06 import contract, report, run, storage
+from tools.phase7.select_site import measurement_plan, seal_binding
 
 
 IDENTITY = "a" * 64
@@ -195,6 +201,137 @@ def timed(visits, latency):
                        first_row_ns=completion, sqlstate="00000")
             clock += completion + 1000
     return visits
+
+
+class FixtureStorageTest(unittest.TestCase):
+    """The cooler cells read evicted pages from the fixture's device, so a run has to say which device that was."""
+
+    def described(self, mount_id, other_mounts=b""):
+        """Describe a fixture on a simulated machine where the kernel reaches it through the given mount."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proc/self").mkdir(parents=True)
+            (root / "proc/self/mountinfo").write_bytes(
+                b"21 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard\n"
+                b"91 21 259:9 / /mnt/fast/pilot rw - xfs /dev/hidden rw\n"
+                b"90 21 259:5 / /mnt/fast rw,noatime shared:2 - ext4 /dev/disk2 rw\n"
+                b"92 90 0:40 / /mnt/fast/memory rw - tmpfs none rw,size=64k\n" + other_mounts)
+            disk = root / "sys/devices/disk2"
+            for folder, values in ((disk / "queue", {"read_ahead_kb": "65536", "rotational": "0", "nr_requests": "1023",
+                                                     "optimal_io_size": "33554432", "scheduler": "mq-deadline [none] bfq"}),
+                                   (disk / "part1", {"partition": "1"})):
+                folder.mkdir(parents=True)
+                for name, value in values.items():
+                    (folder / name).write_text(value + "\n")
+            (root / "sys/dev/block").mkdir(parents=True)
+            (root / "sys/dev/block/259:5").symlink_to(disk / "part1")
+            with patch.object(storage, "mount_id", return_value=mount_id):
+                return storage.describe(Path("/mnt/fast/pilot"), root)
+
+    def test_description_names_the_disk_of_the_mount_the_kernel_uses(self):
+        # The later mount on /mnt/fast hides the deeper one, and a scheduler loaded for another disk changes only the
+        # list of the available ones.
+        self.assertEqual(self.described("90"), {
+            "file_system": "ext4", "mount_options": "rw,noatime", "super_options": "rw", "source": "/dev/disk2",
+            "queue": {"nr_requests": "1023", "optimal_io_size": "33554432", "read_ahead_kb": "65536",
+                      "rotational": "0", "scheduler": "none"}})
+
+    def test_description_without_a_block_device_says_so(self):
+        described = self.described("92")
+        self.assertEqual((described["file_system"], described["queue"]), ("tmpfs", None))
+
+    def test_a_foreign_mount_with_any_name_does_not_cost_the_run(self):
+        # The kernel lists names as bytes.  The last description of a run comes after its visits, before the seal.
+        foreign = b"93 21 0:41 / /mnt/caf\xe9 rw - tmpfs none rw\n"
+        self.assertEqual(self.described("90", foreign), self.described("90"))
+
+    def test_a_mount_that_is_not_listed_is_an_error_and_not_a_verdict(self):
+        with self.assertRaises(ValueError):
+            self.described("99")
+
+    def test_description_asks_the_running_kernel(self):
+        self.assertEqual(storage.describe(Path("/proc/self"))["file_system"], "proc")
+
+    def test_only_a_narrow_distribution_is_steady(self):
+        constant = storage.summarize([210_000 + 50 * i for i in range(1000)])
+        self.assertEqual((constant["reads"], constant["steady"]), (1000, True))
+        network = [230_000] * 985 + [700_000] * 15
+        self.assertFalse(storage.summarize(network)["steady"])
+        one_stall = [210_000] * 999 + [20_922_000]
+        self.assertEqual(storage.summarize(one_stall)["p99_ns"], 210_000)
+        self.assertFalse(storage.summarize(one_stall)["steady"])
+
+    def test_probe_reads_the_largest_relation_file_past_the_page_cache(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
+            base = Path(tmp) / "data/base/5"
+            base.mkdir(parents=True)
+            (base / "100").write_bytes(bytes(64 * 8192))
+            (base / "101").write_bytes(bytes(8192))
+            try:
+                os.close(os.open(base / "100", os.O_RDONLY | os.O_DIRECT))
+            except OSError as error:
+                self.skipTest(f"the file system of the source tree has no direct reads: {error}")
+            self.assertEqual(storage.relation_file(Path(tmp)), base / "100")
+            latencies = storage.probe(base / "100", 20, 0)
+            self.assertEqual(len(latencies), 20)
+            self.assertGreater(min(latencies), 0)
+
+    def test_an_error_of_the_check_is_not_a_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "pilot/data/base/5"
+            base.mkdir(parents=True)
+            (base / "100").write_bytes(bytes(64 * 8192))
+            for arguments in ([f"{tmp}/missing"], [f"{tmp}/pilot", "--reads", "10"]):
+                with (self.subTest(arguments=arguments), patch.object(sys, "argv", ["storage", *arguments]),
+                      contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped):
+                    storage.main()
+                self.assertEqual(stopped.exception.code, 2)
+
+    def test_the_frozen_run_identity_covers_the_storage_of_the_data(self):
+        def manifest(kind):
+            with (patch.object(run, "installed_identity", return_value={}), patch.object(run, "relation_paths", return_value=[]),
+                  patch.object(run, "fixture_inputs", return_value={"corpus.json": IDENTITY, "oltp.sql": IDENTITY}),
+                  patch.object(contract, "seal", return_value={}),
+                  patch.object(storage, "describe", side_effect=lambda path: {"path": str(path), "file_system": kind})):
+                with tempfile.TemporaryDirectory() as tmp:
+                    calibration = Path(tmp) / "calibration.json"
+                    calibration.write_text("{}")
+                    return run.run_manifest(Path("/pilot"), Path("/build"), Path("/site/site.so"), calibration, False, False)
+        steady = manifest("ext4")
+        self.assertEqual(steady["fixture_storage"], {"path": "/pilot/data/base", "file_system": "ext4"})
+        self.assertNotEqual(contract.object_sha256(steady), contract.object_sha256(manifest("xfs")))
+        self.assertEqual(steady["driver"], run.driver_identity())
+
+
+class SharedSessionSettingsTest(unittest.TestCase):
+    """The settings module of the measured site also issues statements in every timed session of the pilot."""
+
+    def test_the_frozen_run_identity_covers_the_shared_modules(self):
+        driver = run.driver_identity()
+        for module in (protocol, measurement_plan, seal_binding):
+            path = Path(module.__file__)
+            self.assertEqual(driver[path.name], contract.file_sha256(path))
+        self.assertIn("storage.py", driver)
+
+    def test_a_server_cap_below_the_recorded_io_limit_is_refused(self):
+        # PostgreSQL 18 keeps showing io_combine_limit while io_max_combine_limit makes the reads smaller.
+        settings = {"work_mem": ("4096", "kB"), "shared_buffers": ("16384", "8kB"), "temp_buffers": ("1024", "8kB"),
+                    "hash_mem_multiplier": ("2", None), "effective_cache_size": ("524288", "8kB"),
+                    "effective_io_concurrency": ("16", None), "maintenance_io_concurrency": ("16", None),
+                    "io_combine_limit": ("16", "8kB")}
+
+        def observed(**changes):
+            rows = [(name.encode(), value.encode(), unit.encode() if unit else None)
+                    for name, (value, unit) in {**settings, **changes}.items()]
+            with patch.object(protocol, "query") as query, patch.object(protocol, "data_rows", return_value=rows):
+                observation = measurement_plan.observe_configuration(None, 4096)
+            self.assertIn("'io_max_combine_limit'", query.call_args.args[1])
+            return observation
+        recorded = {name: list(value) for name, value in settings.items()}
+        self.assertEqual(observed(), recorded)
+        self.assertEqual(observed(io_max_combine_limit=("16", "8kB")), recorded)
+        with self.assertRaisesRegex(ValueError, "io_max_combine_limit"):
+            observed(io_max_combine_limit=("8", "8kB"))
 
 
 class FocusedOverheadTest(unittest.TestCase):

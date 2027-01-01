@@ -1,8 +1,12 @@
 """PQ-89: attribute the per-read cost of each loaded layer on the pilot's short reads."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from tools.phase7.qib06 import attribution
+from tools.phase7.qib06 import attribution, contract, run
 
 
 class AttributionPlanTest(unittest.TestCase):
@@ -49,6 +53,24 @@ class AttributionPlanTest(unittest.TestCase):
         self.assertEqual(layers["receipt SHOW between reads (shadow)"]["median_delta_ns"], 1_000)
         self.assertEqual(layers["pg_qi shadow over off"]["rounds_higher"], 2)
         self.assertEqual(summary["configurations"]["shadow"]["vs_stock"]["p95_delta_ns"], 13_000)
+
+    def test_the_manifest_names_the_shared_modules_and_the_fitted_work_mem(self):
+        configuration = {name: ["1", None] for name in ("shared_buffers", "temp_buffers", "hash_mem_multiplier", "effective_cache_size",
+                                                        "effective_io_concurrency", "maintenance_io_concurrency")}
+        calibration = {"work_mem_kb": 65536, "postgres_configuration": {"work_mem": ["65536", "kB"], **configuration}}
+        with tempfile.TemporaryDirectory() as tmp:
+            pilot, site, output = (Path(tmp) / name for name in ("pilot", "site", "output"))
+            (pilot / "frozen").mkdir(parents=True)
+            site.mkdir()
+            (pilot / "frozen/corpus.json").write_text('{"blocks": []}')
+            (site / "calibration.json").write_text(json.dumps(calibration))
+            with (patch.object(contract, "schedule"), patch.object(contract, "seal", return_value={}),
+                  patch.object(run, "relation_paths", return_value=[]), patch.object(run, "installed_identity", return_value={}),
+                  patch.object(attribution, "plan", return_value=[]), patch.object(attribution, "summarize", return_value={"layers": {}})):
+                attribution.measure(pilot, Path(tmp) / "build", site / "site.so", output, 6)
+            manifest = json.loads((output / "manifest.json").read_text())
+        self.assertEqual(manifest["driver"], run.driver_identity())
+        self.assertIn("work_mem='64MB'", manifest["postgres_session_settings"])
 
 
 if __name__ == "__main__":
