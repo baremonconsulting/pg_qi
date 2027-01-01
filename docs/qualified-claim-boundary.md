@@ -64,9 +64,10 @@ same four-client cooler-cache `off` cell. The observed deltas were +153.160 µs
 and +162.097 µs against the 50 µs limit. The current schema 3 verifies complete
 routing receipts and calibrated private completion retries. All historical
 report outcomes retain their original scope. The current complete QIB-06
-outcome is **FAIL** and the cause of the tail excess remains open. Any broader
-measured claim requires its own passing qualification under the applicable
-unchanged gates.
+outcome is **FAIL**. A [later diagnosis](qualification-results/qib06-tail-2027-01-01.md)
+attributes the tail excess to measurement noise, with the storage of the host
+as its largest source, and changes no outcome. Any broader measured claim
+requires its own passing qualification under the applicable unchanged gates.
 
 The [PQ-105 measured result](qualification-results/fe38c6a4.md) records the
 exact 49-patch provider tree and unmonitored qualification of source

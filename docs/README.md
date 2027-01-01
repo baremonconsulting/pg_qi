@@ -74,6 +74,9 @@
   compares native sort spill, service and queueing latency, actual qualified
   routing, and general provider memory and scan settings, with recommendations
   for tuning and requalification.
+- [Short-read tail diagnosis](qualification-results/qib06-tail-2027-01-01.md)
+  explains the QIB-06 cooler-cache p99 failures with controlled storage
+  comparisons, kernel recordings and the cost of each loaded layer.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for
