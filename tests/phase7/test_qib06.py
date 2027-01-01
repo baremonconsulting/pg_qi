@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tests.phase7.select_carrier import protocol
 from tools.phase7.qib06 import contract, report, run, storage
-from tools.phase7.select_site import measurement_plan
+from tools.phase7.select_site import measurement_plan, seal_binding
 
 
 IDENTITY = "a" * 64
@@ -206,16 +206,16 @@ def timed(visits, latency):
 class FixtureStorageTest(unittest.TestCase):
     """The cooler cells read evicted pages from the fixture's device, so a run has to say which device that was."""
 
-    def described(self, mount_id):
+    def described(self, mount_id, other_mounts=b""):
         """Describe a fixture on a simulated machine where the kernel reaches it through the given mount."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "proc/self").mkdir(parents=True)
-            (root / "proc/self/mountinfo").write_text(
-                "21 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard\n"
-                "91 21 259:9 / /mnt/fast/pilot rw - xfs /dev/hidden rw\n"
-                "90 21 259:5 / /mnt/fast rw,noatime shared:2 - ext4 /dev/disk2 rw\n"
-                "92 90 0:40 / /mnt/fast/memory rw - tmpfs none rw,size=64k\n")
+            (root / "proc/self/mountinfo").write_bytes(
+                b"21 1 259:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard\n"
+                b"91 21 259:9 / /mnt/fast/pilot rw - xfs /dev/hidden rw\n"
+                b"90 21 259:5 / /mnt/fast rw,noatime shared:2 - ext4 /dev/disk2 rw\n"
+                b"92 90 0:40 / /mnt/fast/memory rw - tmpfs none rw,size=64k\n" + other_mounts)
             disk = root / "sys/devices/disk2"
             for folder, values in ((disk / "queue", {"read_ahead_kb": "65536", "rotational": "0", "nr_requests": "1023",
                                                      "optimal_io_size": "33554432", "scheduler": "mq-deadline [none] bfq"}),
@@ -239,6 +239,15 @@ class FixtureStorageTest(unittest.TestCase):
     def test_description_without_a_block_device_says_so(self):
         described = self.described("92")
         self.assertEqual((described["file_system"], described["queue"]), ("tmpfs", None))
+
+    def test_a_foreign_mount_with_any_name_does_not_cost_the_run(self):
+        # The kernel lists names as bytes.  The last description of a run comes after its visits, before the seal.
+        foreign = b"93 21 0:41 / /mnt/caf\xe9 rw - tmpfs none rw\n"
+        self.assertEqual(self.described("90", foreign), self.described("90"))
+
+    def test_a_mount_that_is_not_listed_is_an_error_and_not_a_verdict(self):
+        with self.assertRaises(ValueError):
+            self.described("99")
 
     def test_description_asks_the_running_kernel(self):
         self.assertEqual(storage.describe(Path("/proc/self"))["file_system"], "proc")
@@ -291,6 +300,7 @@ class FixtureStorageTest(unittest.TestCase):
         steady = manifest("ext4")
         self.assertEqual(steady["fixture_storage"], {"path": "/pilot/data/base", "file_system": "ext4"})
         self.assertNotEqual(contract.object_sha256(steady), contract.object_sha256(manifest("xfs")))
+        self.assertEqual(steady["driver"], run.driver_identity())
 
 
 class SharedSessionSettingsTest(unittest.TestCase):
@@ -298,7 +308,7 @@ class SharedSessionSettingsTest(unittest.TestCase):
 
     def test_the_frozen_run_identity_covers_the_shared_modules(self):
         driver = run.driver_identity()
-        for module in (protocol, measurement_plan):
+        for module in (protocol, measurement_plan, seal_binding):
             path = Path(module.__file__)
             self.assertEqual(driver[path.name], contract.file_sha256(path))
         self.assertIn("storage.py", driver)
@@ -313,13 +323,15 @@ class SharedSessionSettingsTest(unittest.TestCase):
         def observed(**changes):
             rows = [(name.encode(), value.encode(), unit.encode() if unit else None)
                     for name, (value, unit) in {**settings, **changes}.items()]
-            with patch.object(protocol, "query"), patch.object(protocol, "data_rows", return_value=rows):
-                return measurement_plan.observe_configuration(None, 4096)
+            with patch.object(protocol, "query") as query, patch.object(protocol, "data_rows", return_value=rows):
+                observation = measurement_plan.observe_configuration(None, 4096)
+            self.assertIn("'io_max_combine_limit'", query.call_args.args[1])
+            return observation
         recorded = {name: list(value) for name, value in settings.items()}
         self.assertEqual(observed(), recorded)
         self.assertEqual(observed(io_max_combine_limit=("16", "8kB")), recorded)
         with self.assertRaisesRegex(ValueError, "io_max_combine_limit"):
-            observed(io_max_combine_limit=("1", "8kB"))
+            observed(io_max_combine_limit=("8", "8kB"))
 
 
 class FocusedOverheadTest(unittest.TestCase):

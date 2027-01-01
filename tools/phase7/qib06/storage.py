@@ -38,7 +38,9 @@ def describe(path, root=Path("/")):
     queue is None where the mount has no block device number, as with tmpfs, overlay and btrfs.
     """
     wanted = mount_id(path)
-    entry = next(line for line in (root / "proc/self/mountinfo").read_text().splitlines() if line.split(" ", 1)[0] == wanted)
+    # Names of other mounts on the host are bytes in any encoding.
+    mounts = (root / "proc/self/mountinfo").read_text(errors="surrogateescape").splitlines()
+    entry, = (line for line in mounts if line.split(" ", 1)[0] == wanted)
     mount, _, origin = entry.partition(" - ")
     _, _, device, _, _, options, *_ = mount.split(" ")
     kind, source, super_options = origin.split(" ")

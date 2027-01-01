@@ -56,8 +56,10 @@ case "$action" in
         set_attribute power 1
         node=$(device_node)
         sudo -n mkfs.ext4 -q -E nodiscard "$node"
+        # A signal during the mount would remove the device below it.
+        trap '' HUP INT TERM
         sudo -n mount -o noatime -- "$node" "$directory"
-        trap - EXIT
+        trap - EXIT HUP INT TERM
         sudo -n chown -- "$(id -u):$(id -g)" "$directory"
         chmod -- 700 "$directory"
         printf '%s on %s, %s MiB, %s us\n' "$node" "$directory" "$size" "$latency"
@@ -75,9 +77,11 @@ case "$action" in
             fi
             sudo -n umount -- "$directory"
         fi
-        # The kernel would remove the device below a mounted file system.
-        if [[ -n $node ]] && findmnt -n --source "$node" >&2; then
-            printf '%s is still mounted\n' "$node" >&2
+        # The kernel would remove the device below a file system in use.  This entry
+        # also covers a lazy unmount and other mount namespaces, unlike findmnt.
+        if [[ -n $node && -e /sys/fs/ext4/${node##*/} ]]; then
+            findmnt -n --source "$node" >&2 || true
+            printf '%s is still in use\n' "$node" >&2
             exit 1
         fi
         remove_device

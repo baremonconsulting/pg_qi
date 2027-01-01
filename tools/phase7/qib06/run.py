@@ -367,7 +367,8 @@ def run_purpose(smoke, stages, cells):
 
 def driver_identity():
     """Hash every module that issues statements in a timed session or judges the run."""
-    shared = (Path(protocol.__file__), Path(__file__).parents[1] / "select_site/measurement_plan.py")
+    site = Path(__file__).parents[1] / "select_site"
+    shared = (Path(protocol.__file__), site / "measurement_plan.py", site / "seal_binding.py")
     return {path.name: contract.file_sha256(path) for path in (*sorted(Path(__file__).parent.glob("*.py")), *shared)}
 
 
