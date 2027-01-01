@@ -69,6 +69,17 @@ attributes the tail excess to measurement noise, with the storage of the host
 as its largest source, and changes no outcome. Any broader measured claim
 requires its own passing qualification under the applicable unchanged gates.
 
+The [64 MB profile on a memory-backed device](qualification-results/40e29c7a.md)
+records measured source `40e29c7a931dc2aaa52504babacd749f646ade97`, whose C
+and SQL sources equal main `fed8de8`, with a separately fitted `work_mem` of
+64 MB. Two complete QIB-06 confirmations in a row, declared in advance, passed
+all 13 unchanged gates on a device in memory that completes every request
+after a constant time. The qualification applies to that source, profile and
+storage only. The two confirmations of the same profile on a Standard HDD
+returned **FAIL**, as did those of PQ-100, and these outcomes stand. A real
+disk, another `work_mem` and the grouped query family require their own
+evidence.
+
 The [PQ-105 measured result](qualification-results/fe38c6a4.md) records the
 exact 49-patch provider tree and unmonitored qualification of source
 `fe38c6a49d7ffe42b7ffff529e835ce76857e3ac`. It includes a bounded private-attempt
@@ -121,7 +132,7 @@ retains its original evidence and recorded clock limitations.
 | Cache state | Fully cached relation files in the measured OS cache, within the fitted residency bounds. | [Measured site](../tools/phase7/select_site/README.md) |
 | One connected session | One client connection to the entire server, counting idle clients and connections to other databases. Separate windows cover fresh, reused and reinitialised private provider instances. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 | Four connected sessions | Separate fresh and reused instance windows may be fitted and confirmed only when the recorded backend CPU affinity contains more than four CPUs. On a four-CPU host, four connected sessions stay native. The reference site has one cluster-wide capacity slot. | [Measured site](../tools/phase7/select_site/README.md), [PQ-91 fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
-| Configuration and resources | A read-only transaction, at most five allowed connections, finite 3 GiB address-space limit, 4 MB `work_mem`, `duckdb.max_memory = 768`, one DuckDB calling thread, zero asynchronous threads and at most 512 MB of temporary files. Match the other fitted settings, provider permissions and hook preconditions. Keep external access and extension autoloading off. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [preconditions](production-decision-contract.md#preconditions) |
+| Configuration and resources | A read-only transaction, at most five allowed connections, finite 3 GiB address-space limit, 4 MB `work_mem` (the separately fitted 64 MB profile has [its own record](qualification-results/40e29c7a.md), on memory-backed storage only), `duckdb.max_memory = 768`, one DuckDB calling thread, zero asynchronous threads and at most 512 MB of temporary files. Match the other fitted settings, provider permissions and hook preconditions. Keep external access and extension autoloading off. | [Workload conditions](qualified-routing-candidate.md#workload-conditions), [preconditions](production-decision-contract.md#preconditions) |
 | Benefit | Positive semantic, transport and resource evidence, a unique current window, and a measured saving of at least 30 ms plus 5% for both first-row and completion latency, confirmed by its independent held-out pairs. | [Qualification contract](production-decision-contract.md#qualification-of-general-select-routing), [fit protocol](../tools/phase7/select_site/fit-protocol.txt) |
 
 ## Stays native

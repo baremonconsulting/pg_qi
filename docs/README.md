@@ -77,6 +77,11 @@
 - [Short-read tail diagnosis](qualification-results/qib06-tail-2027-01-01.md)
   explains the QIB-06 cooler-cache p99 failures with controlled storage
   comparisons, kernel recordings and the cost of each loaded layer.
+- [64 MB profile on a memory-backed device, and recommendations](qualification-results/40e29c7a.md)
+  records two complete QIB-06 confirmations on a device in memory with a
+  constant response time beside the two failed ones on a Standard HDD, with
+  recommendations for the storage, for `work_mem` and for a second version of
+  the gate.
 
 The historical qualified-routing lab at pg_qi `444292b` ran on
 30 November 2026. Its evidence index has a dated errata section for

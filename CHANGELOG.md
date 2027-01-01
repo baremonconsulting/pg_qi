@@ -36,11 +36,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   [Integrated qualification](docs/qualification-results/d599f796.md)
 - Let the measured-site lab and the QIB-06 pilot use a separately fitted
   `work_mem` of 64 MB, and bind the observed PostgreSQL memory and I/O settings
-  to the calibration and the evidence. The qualified claim stays at 4 MB.
+  to the calibration and the evidence. The default profile stays at 4 MB.
 - Record the storage of the QIB-06 fixture in the run manifest, with a check
-  for steady single reads and a helper for storage with a constant response
-  time. Gates, limits and workload are unchanged.
+  for steady single reads and a helper for a memory-backed device with a
+  constant response time. Gates, limits and workload are unchanged.
   [Storage of the fixture](tools/phase7/qib06/README.md#storage-of-the-fixture)
+- Report two passing QIB-06 confirmations of the 64 MB profile on a memory-backed
+  device with a constant response time. The FAIL results of the profile on a
+  Standard HDD stand.
+  [Record and recommendations](docs/qualification-results/40e29c7a.md)
 
 ## [0.1.0-beta.1] - 2026-12-03
 

@@ -110,13 +110,15 @@ bash tools/phase7/qib06/steady-storage.sh up "$directory" 6144 200
 bash tools/phase7/qib06/steady-storage.sh down "$directory"
 ```
 
-`up` hides the content of an existing directory until `down`. The written data
-stay in kernel memory, up to the size of the device, outside the memory limit
-of a cgroup. Calibrate the site and prepare the fixture below the directory.
+`up` hides the content of an existing directory until `down`, and `down` refuses
+while the file system is in use. The written data stay in kernel memory, up to
+the size of the device, outside the memory limit of a cgroup. Calibrate the
+site and prepare the fixture below the directory.
 Copy each finished attempt to a disk, because the device loses its data with
 `down` or a restart. A result on this device applies to storage with a constant
 response time. It does not transfer to a real disk and does not change an
-earlier outcome.
+earlier outcome. The [confirmations of 1 January
+2027](../../../docs/qualification-results/40e29c7a.md) ran on such a device.
 
 ## Focused overhead runs and layer attribution
 
