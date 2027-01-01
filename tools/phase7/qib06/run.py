@@ -24,7 +24,7 @@ from pathlib import Path
 from tests.phase7.select_carrier import protocol
 from tests.phase7.select_carrier.protocol import checked, connect, data_rows, message, one_value, query, send, sql
 
-from . import contract, report
+from . import contract, report, storage
 from ..select_site.measurement_plan import (calibration_configuration, calibration_work_mem, observe_configuration,
                                            scope_work_mem, site_configuration, with_work_mem)
 
@@ -365,6 +365,12 @@ def run_purpose(smoke, stages, cells):
     return "diagnostic-smoke" if stages else "smoke" if smoke else "confirmation"
 
 
+def driver_identity():
+    """Hash every module that issues statements in a timed session or judges the run."""
+    shared = (Path(protocol.__file__), Path(__file__).parents[1] / "select_site/measurement_plan.py")
+    return {path.name: contract.file_sha256(path) for path in (*sorted(Path(__file__).parent.glob("*.py")), *shared)}
+
+
 def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, attempt_id=None):
     profile = json.loads(calibration.read_text())
     configuration = calibration_configuration(profile)
@@ -377,8 +383,6 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
             raise ValueError("a planned attempt requires the independently bound site seal")
     frozen = fixture_inputs(pilot)
     files = [pilot / "relations.tsv", *relation_paths(pilot)]
-    driver = {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))}
-    driver["protocol.py"] = contract.file_sha256(Path(protocol.__file__))
     return {
         "schema": contract.RUN_SCHEMA,
         "purpose": run_purpose(smoke, stages, cells),
@@ -389,7 +393,7 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
         "corpus": frozen["corpus.json"],
         "oltp": frozen["oltp.sql"],
         "calibration": contract.file_sha256(calibration),
-        "driver": driver,
+        "driver": driver_identity(),
         "postgres_session_settings": list(session_settings(profile)),
         **({"postgres_configuration": configuration} if configuration is not None else {}),
         "protocol": {"simple": "analytic_literal", "extended": sorted(QUERIES),
@@ -404,6 +408,7 @@ def run_manifest(pilot, build, site, calibration, smoke, stages, cells=None, att
         "stock_baseline": "empty preloads, absent extension GUCs in actual timed backends",
         "cache_policy": "page-cache residency from mincore, evict first quarter for cool",
         "fixture_path": str(pilot),
+        "fixture_storage": storage.describe(pilot / "data/base"),
     }
 
 

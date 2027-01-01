@@ -160,9 +160,8 @@ def measure(pilot, build, site, output, cycles):
         "postgres_session_settings": list(run.session_settings(profile)),
         "cpu_affinity": affinity,
         "fixture": contract.seal(pilot, (str(path.relative_to(pilot)) for path in [pilot / "relations.tsv", *files])),
-        "driver": {path.name: contract.file_sha256(path) for path in sorted(Path(__file__).parent.glob("*.py"))},
+        "driver": run.driver_identity(),
     }
-    manifest["driver"]["protocol.py"] = contract.file_sha256(Path(run.protocol.__file__))
     output.mkdir(mode=0o700)
     (output / "logs").mkdir(mode=0o700)
     contract.write_json(output / "manifest.json", manifest)

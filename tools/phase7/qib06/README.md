@@ -73,6 +73,51 @@ and completion times to the same backend's V1 execution sequence. It
 reports the residual between the client clock and the observed planner and
 executor intervals. The individual provider intervals can overlap.
 
+## Storage of the fixture
+
+The cooler cells read evicted pages from the device below the fixture. The
+p99 of an arm is the 11th slowest of its 1,080 short reads and may exceed
+stock by 50 µs at most. On a device whose single reads vary more than that,
+the storage decides the verdict instead of the compared arms
+([diagnosis](../../../docs/qualification-results/qib06-tail-2027-01-01.md)).
+
+The run manifest records the mount of the fixture's data and the queue
+settings of its block device in `fixture_storage`. Devices with the same
+settings get the same record, so declare the type, the size and the response
+time of the device in the plan. The settings do not show how steady the device
+is either: a network-attached Standard HDD can report itself as non-rotational.
+Check it before freezing the plan:
+
+```sh
+python3 -m tools.phase7.qib06.storage "$fixture"
+```
+
+The check takes 2,000 single reads past the page cache in about ten seconds.
+It exits with 1 if p99 exceeds 1.5 times p50 or one read takes more than 2 ms,
+and with 2 if it cannot read the relations. The times include the wake-up of
+the reading process, so a host that shares its CPUs with others can fail the
+check on any device. A passed check does not show a spread below 50 µs. With
+four clients the competition for the CPUs can decide the verdict on steady
+storage as well. This is advice for planning a run and not a gate. Keep the
+output with the plan.
+
+A host without a steady disk can use a memory-backed device that completes
+every request after a constant time. It needs the Linux `null_blk` module and
+noninteractive sudo:
+
+```sh
+bash tools/phase7/qib06/steady-storage.sh up "$directory" 6144 200
+bash tools/phase7/qib06/steady-storage.sh down "$directory"
+```
+
+`up` hides the content of an existing directory until `down`. The written data
+stay in kernel memory, up to the size of the device, outside the memory limit
+of a cgroup. Calibrate the site and prepare the fixture below the directory.
+Copy each finished attempt to a disk, because the device loses its data with
+`down` or a restart. A result on this device applies to storage with a constant
+response time. It does not transfer to a real disk and does not change an
+earlier outcome.
+
 ## Focused overhead runs and layer attribution
 
 To recheck the short-read overhead of chosen cells without a full confirmation, replay only their confirmation visits

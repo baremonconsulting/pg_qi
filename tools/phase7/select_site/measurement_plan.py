@@ -105,10 +105,15 @@ def observe_configuration(wire, work_mem_kb, expected=None):
         from tests.phase7.select_carrier.protocol import data_rows, query
     else:
         from protocol import data_rows, query
-    names = ", ".join(f"'{name}'" for name in PROFILE_GUCS)
+    names = ", ".join(f"'{name}'" for name in (*PROFILE_GUCS, "io_max_combine_limit"))
     rows = data_rows(query(wire, f"SELECT name, setting, unit FROM pg_settings WHERE name IN ({names})"))
     configuration = {name.decode(): [value.decode(), unit.decode() if unit is not None else None]
                      for name, value, unit in rows}
+    # PostgreSQL 18 applies the smaller of both limits and shows io_combine_limit unchanged. With the cap out of the
+    # way the recorded value is the one in effect.
+    cap = configuration.pop("io_max_combine_limit", None)
+    if cap is not None and int(cap[0]) < int(configuration["io_combine_limit"][0]):
+        raise ValueError(f"io_max_combine_limit {cap[0]} is below io_combine_limit {configuration['io_combine_limit'][0]}")
     return check_configuration(configuration, work_mem_kb, expected)
 
 

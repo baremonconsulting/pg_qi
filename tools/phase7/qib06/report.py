@@ -9,9 +9,9 @@ import tarfile
 from pathlib import Path
 from statistics import median
 
-from ..select_site.measurement_plan import PROFILE_SCHEMA, group_name
+from ..select_site.measurement_plan import (PROFILE_SCHEMA, calibration_configuration, calibration_work_mem, group_name,
+                                            work_mem_setting)
 from . import contract
-from ..select_site.measurement_plan import calibration_configuration, calibration_work_mem, work_mem_setting
 from .contract import ANALYTIC, MODES
 
 

@@ -101,9 +101,14 @@ windows instead. Their latencies are not measurements.
   The beta verifier reads the pair from the installed build manifest and checks
   their versions before preparing the site.
   For a separate 64 MB measurement, set `PGQI_SITE_WORK_MEM_KB=65536` when preparing a new site
-  or invoking the beta qualification. The copied `fixture-windows.h` supplies the exact scope. The preparation
+  or invoking the beta qualification. The monitored qualification always uses 4 MB. The copied `fixture-windows.h`
+  supplies the exact scope. The preparation
   records effective PostgreSQL memory and I/O settings; the fit, independent confirmation, point reads and
-  QIB-06 replay verify those settings. Changing work_mem in an already fitted site does not change its windows.
+  QIB-06 replay verify those settings. They refuse a server whose `io_max_combine_limit` is below `io_combine_limit`,
+  because PostgreSQL then reads with the smaller value and still shows the larger one.
+  `PGQI_EXPECTED_PROFILE_JSON` can name the settings of an earlier `profile-configuration.json` as its JSON text;
+  the preparation then stops if the server differs.
+  Changing work_mem in an already fitted site does not change its windows.
   The new profile must pass its own fit, held-out confirmation and full qualification before it can support a
   measured claim. The default 4 MB workflow and original limits are retained.
 - For the monitored pilot, use `prepare.sh PG_PREFIX PG_DUCKDB_SOURCE WORK_ROOT top off`
